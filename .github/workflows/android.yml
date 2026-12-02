@@ -2,7 +2,7 @@ name: Android build
 
 on:
   push:
-    branches: [main, feature/continuous-text-editor, feature/livery-nct-data-view]
+    branches: [main, feature/continuous-text-editor, feature/livery-nct-data-view, fix/rr3-viewer-v335-gles]
   pull_request:
   workflow_dispatch:
     inputs:
