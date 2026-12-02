@@ -52,6 +52,7 @@ class ModelViewerActivity : Activity() {
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var lastPointerCount = 0
+    private var pendingRender: Runnable? = null
 
     private val scaleDetector by lazy {
         ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -444,10 +445,13 @@ class ModelViewerActivity : Activity() {
 
     private fun scheduleRender() {
         val generation = ++renderGeneration
-        mainHandler.removeCallbacksAndMessages(RENDER_TOKEN)
-        mainHandler.postAtTime({
+        pendingRender?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingRender = null
             renderFrame(generation)
-        }, RENDER_TOKEN, android.os.SystemClock.uptimeMillis() + 60)
+        }
+        pendingRender = task
+        mainHandler.postDelayed(task, 60L)
     }
 
     private fun renderFrame(generation: Int) {
@@ -544,7 +548,8 @@ class ModelViewerActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
-        mainHandler.removeCallbacksAndMessages(RENDER_TOKEN)
+        pendingRender?.let { mainHandler.removeCallbacks(it) }
+        pendingRender = null
         val handle = activeHandle
         activeHandle = 0L
         worker.execute {
@@ -554,7 +559,4 @@ class ModelViewerActivity : Activity() {
         super.onDestroy()
     }
 
-    companion object {
-        private val RENDER_TOKEN = Any()
-    }
 }
