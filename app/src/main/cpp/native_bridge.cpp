@@ -2856,6 +2856,8 @@ struct Rr3ViewerGpuMesh {
     float color[4] = {1, 1, 1, 1};
     bool textured = false;
     bool blended = false;
+    nfsnl::AlphaMode alphaMode = nfsnl::ALPHA_OPAQUE;
+    float alphaScale = 1.0f;
 };
 
 struct Rr3ViewerGpu {
@@ -2864,6 +2866,9 @@ struct Rr3ViewerGpu {
     GLint colorLocation = -1;
     GLint hasTextureLocation = -1;
     GLint blendedLocation = -1;
+    GLint alphaModeLocation = -1;
+    GLint alphaScaleLocation = -1;
+    GLint cameraForwardLocation = -1;
     GLint samplerLocation = -1;
     GLuint environmentProgram = 0;
     GLuint environmentTexture = 0;
@@ -2900,6 +2905,9 @@ void releaseViewerGpu(Rr3ViewerGpu& gpu) {
     gpu.program = 0;
     gpu.environmentProgram = 0;
     gpu.environmentTexture = 0;
+    gpu.alphaModeLocation = -1;
+    gpu.alphaScaleLocation = -1;
+    gpu.cameraForwardLocation = -1;
     gpu.environmentSamplerLocation = -1;
     gpu.environmentYawLocation = -1;
     gpu.environmentFovLocation = -1;
@@ -3346,35 +3354,45 @@ precision highp float;
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
-layout(location = 3) in vec4 aColor;
+layout(location = 3) in float aOcclusion;
 uniform mat4 uMvp;
+uniform vec3 uCameraForward;
 out vec2 vUv;
-out vec4 vColor;
-out float vLight;
+out float vShade;
 void main() {
     gl_Position = uMvp * vec4(aPosition, 1.0);
     vUv = aUv;
-    vColor = aColor;
-    vec3 normal = dot(aNormal, aNormal) > 0.0001 ? normalize(aNormal) : vec3(0.0, 1.0, 0.0);
-    vLight = max(dot(normal, normalize(vec3(0.4, 0.8, 0.45))), 0.0);
+    vec3 normal = aNormal;
+    float shade = 0.55;
+    if (dot(normal, normal) > 0.0001) {
+        vec3 keyDirection = normalize(vec3(0.18, 1.0, 0.14));
+        float key = max(dot(normal, keyDirection), 0.0);
+        float fill = abs(dot(normal, normalize(uCameraForward)));
+        float sky = 0.5 + 0.5 * normal.y;
+        shade = min(1.1, 0.22 + 0.5 * key + 0.35 * fill + 0.12 * sky);
+    }
+    vShade = shade * aOcclusion;
 }
 )GLSL";
     static const char* fragmentSource = R"GLSL(#version 300 es
 precision highp float;
 in vec2 vUv;
-in vec4 vColor;
-in float vLight;
+in float vShade;
 uniform sampler2D uTexture;
 uniform vec4 uMaterialColor;
 uniform int uHasTexture;
-uniform int uBlended;
+uniform int uAlphaMode;
+uniform float uAlphaScale;
 out vec4 fragColor;
 void main() {
-    vec4 base = uMaterialColor * vColor;
-    if (uHasTexture == 1) base *= texture(uTexture, vec2(vUv.x, 1.0 - vUv.y));
-    if (base.a < 0.12) discard;
-    float lighting = 0.58 + 0.42 * vLight;
-    fragColor = vec4(base.rgb * lighting, uBlended == 1 ? base.a : 1.0);
+    vec4 texel = uHasTexture == 1
+        ? texture(uTexture, vec2(vUv.x, 1.0 - vUv.y))
+        : vec4(1.0);
+    vec3 base = uHasTexture == 1 ? texel.rgb : uMaterialColor.rgb;
+    float alpha = uAlphaScale * (uHasTexture == 1 ? texel.a : 1.0);
+    if (uAlphaMode == 1 && alpha < 0.5) discard;
+    if (uAlphaMode == 2 && alpha <= 0.004) discard;
+    fragColor = vec4(base * vShade, uAlphaMode == 2 ? alpha : 1.0);
 }
 )GLSL";
 
@@ -3409,6 +3427,9 @@ void main() {
     gpu.colorLocation = glGetUniformLocation(program, "uMaterialColor");
     gpu.hasTextureLocation = glGetUniformLocation(program, "uHasTexture");
     gpu.blendedLocation = glGetUniformLocation(program, "uBlended");
+    gpu.alphaModeLocation = glGetUniformLocation(program, "uAlphaMode");
+    gpu.alphaScaleLocation = glGetUniformLocation(program, "uAlphaScale");
+    gpu.cameraForwardLocation = glGetUniformLocation(program, "uCameraForward");
     gpu.samplerLocation = glGetUniformLocation(program, "uTexture");
 
     const std::vector<uint8_t> visible = nfsnl::visibleMeshes(session->model, session->view);
@@ -3427,32 +3448,33 @@ void main() {
             float position[3];
             float normal[3];
             float uv[2];
-            float color[4];
+            float occlusion;
         };
         std::vector<ViewerVertex> vertices(vertexCount);
         for (size_t v = 0; v < vertexCount; ++v) {
             ViewerVertex& out = vertices[v];
             for (int k = 0; k < 3; ++k) {
                 out.position[k] = mesh.positions[v * 3 + static_cast<size_t>(k)];
-                out.normal[k] = mesh.normals.size() >= vertexCount * 3
+                out.normal[k] = mesh.normals.size() == vertexCount * 3
                     ? mesh.normals[v * 3 + static_cast<size_t>(k)]
-                    : (k == 1 ? 1.0f : 0.0f);
+                    : 0.0f;
             }
             out.uv[0] = mesh.uvs.size() >= vertexCount * 2 ? mesh.uvs[v * 2] : 0.0f;
             out.uv[1] = mesh.uvs.size() >= vertexCount * 2 ? mesh.uvs[v * 2 + 1] : 0.0f;
-            for (int k = 0; k < 4; ++k)
-                out.color[k] = mesh.colors.size() >= vertexCount * 4
-                    ? mesh.colors[v * 4 + static_cast<size_t>(k)] : 1.0f;
+            float occlusion = 1.0f;
+            if (session->view.vertexColors && mesh.colors.size() == vertexCount * 4) {
+                const size_t color = v * 4;
+                occlusion = 0.2126f * mesh.colors[color] +
+                            0.7152f * mesh.colors[color + 1] +
+                            0.0722f * mesh.colors[color + 2];
+            }
+            if (session->view.textured && mesh.light.size() == vertexCount)
+                occlusion *= mesh.light[v];
+            out.occlusion = std::isfinite(occlusion) ? std::max(0.0f, occlusion) : 1.0f;
         }
 
         Rr3ViewerGpuMesh gpuMesh;
         std::copy(mesh.color, mesh.color + 4, gpuMesh.color);
-        std::string materialName = viewerLower(mesh.material + " " + mesh.name);
-        gpuMesh.blended = materialName.find("glass") != std::string::npos ||
-                          materialName.find("window") != std::string::npos ||
-                          materialName.find("windscreen") != std::string::npos ||
-                          materialName.find("alpha") != std::string::npos;
-        if (gpuMesh.blended && gpuMesh.color[3] > 0.95f) gpuMesh.color[3] = 0.48f;
 
         const nfsnl::Image* texture = i < session->meshTextures.size()
             ? session->meshTextures[i] : nullptr;
@@ -3484,6 +3506,15 @@ void main() {
             }
         }
 
+        nfsnl::AlphaStats textureAlpha;
+        const nfsnl::AlphaStats* textureAlphaPtr = nullptr;
+        if (gpuMesh.textured && texture && texture->ok()) {
+            textureAlpha = nfsnl::alphaStats(*texture);
+            textureAlphaPtr = &textureAlpha;
+        }
+        gpuMesh.alphaMode = nfsnl::meshAlphaMode(mesh, textureAlphaPtr, &gpuMesh.alphaScale);
+        gpuMesh.blended = gpuMesh.alphaMode == nfsnl::ALPHA_BLEND;
+
         glGenVertexArrays(1, &gpuMesh.vao);
         glBindVertexArray(gpuMesh.vao);
         glGenBuffers(1, &gpuMesh.vertexBuffer);
@@ -3507,8 +3538,8 @@ void main() {
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride,
                               reinterpret_cast<const void*>(offsetof(ViewerVertex, uv)));
         glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(offsetof(ViewerVertex, color)));
+        glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, stride,
+                              reinterpret_cast<const void*>(offsetof(ViewerVertex, occlusion)));
         glBindVertexArray(0);
         gpuMesh.indexCount = static_cast<GLsizei>(mesh.indices.size());
         gpu.meshes.push_back(gpuMesh);
@@ -3684,6 +3715,24 @@ Java_com_sf12_rr3tool_NativeBridge_nativeDrawRr3ViewerGl(
     glDisable(GL_CULL_FACE);
     glUseProgram(session->gpu.program);
     glUniformMatrix4fv(session->gpu.mvpLocation, 1, GL_FALSE, mvp);
+    float cameraYaw = std::isfinite(yaw) ? yaw : 0.6f;
+    float cameraPitch = std::isfinite(pitch)
+        ? std::max(-1.2f, std::min(1.2f, pitch)) : 0.25f;
+    if (session->cameraPoseEnabled) {
+        const float dx = session->cameraTarget[0] - session->cameraEye[0];
+        const float dy = session->cameraTarget[1] - session->cameraEye[1];
+        const float dz = session->cameraTarget[2] - session->cameraEye[2];
+        const float poseDistance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (std::isfinite(poseDistance) && poseDistance > 0.001f) {
+            cameraYaw = std::atan2(dx, dz);
+            cameraPitch = -std::asin(std::max(-1.0f, std::min(1.0f, dy / poseDistance)));
+        }
+    }
+    const float cp = std::cos(cameraPitch);
+    const float cameraForward[3] = {
+        std::sin(cameraYaw) * cp, -std::sin(cameraPitch), std::cos(cameraYaw) * cp
+    };
+    glUniform3fv(session->gpu.cameraForwardLocation, 1, cameraForward);
     glUniform1i(session->gpu.samplerLocation, 0);
     glActiveTexture(GL_TEXTURE0);
 
@@ -3701,6 +3750,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeDrawRr3ViewerGl(
             glUniform4fv(session->gpu.colorLocation, 1, mesh.color);
             glUniform1i(session->gpu.hasTextureLocation, mesh.textured ? 1 : 0);
             glUniform1i(session->gpu.blendedLocation, blendedPass ? 1 : 0);
+            glUniform1i(session->gpu.alphaModeLocation, static_cast<GLint>(mesh.alphaMode));
+            glUniform1f(session->gpu.alphaScaleLocation, mesh.alphaScale);
             glBindTexture(GL_TEXTURE_2D, mesh.textured ? mesh.texture : 0);
             glBindVertexArray(mesh.vao);
             glDrawElements(GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_INT, nullptr);
