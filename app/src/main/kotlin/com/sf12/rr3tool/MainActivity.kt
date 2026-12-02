@@ -350,7 +350,8 @@ class MainActivity : Activity() {
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
     private lateinit var rr3ViewerStatus: TextView
-    private lateinit var rr3ViewerScreen: FrameLayout
+    private lateinit var rr3ViewerScreen: LinearLayout
+    private lateinit var rr3ViewerSidebar: LinearLayout
     private lateinit var rr3ViewerScreenHost: FrameLayout
     private lateinit var rr3ViewerScreenTitle: TextView
     private lateinit var rr3ViewerScreenStatus: TextView
@@ -427,56 +428,79 @@ class MainActivity : Activity() {
         appRoot.addView(editorScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        rr3ViewerScreen = FrameLayout(this).apply {
+        // Persistent split viewer layout: controls stay in a left rail and
+        // the 3D surface owns the remaining width on the right.
+        rr3ViewerScreen = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(UiPalette.background)
             visibility = View.GONE
         }
-        rr3ViewerScreenHost = FrameLayout(this).apply {
+        rr3ViewerSidebar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(8))
             setBackgroundColor(UiPalette.surface)
         }
-        rr3ViewerScreen.addView(rr3ViewerScreenHost, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        val viewerBackButton = compactOverlayButton("‹ Back") { closeRr3FullScreenViewer() }
-        rr3ViewerScreen.addView(viewerBackButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        ).apply {
-            topMargin = dp(14)
-            leftMargin = dp(14)
-        })
-        rr3ViewerScreenTitle = text("3D Viewer", 13, UiPalette.text, bold = true).apply {
-            maxLines = 1
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded(UiPalette.surfaceOverlay, dp(14).toFloat())
+        val viewerSidebarScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(rr3ViewerSidebar)
         }
-        rr3ViewerScreen.addView(rr3ViewerScreenTitle, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(14) })
-        val viewerMenuButton = compactOverlayButton("☰ Menu") { showRr3ViewerMenu() }
-        rr3ViewerScreen.addView(viewerMenuButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply {
-            topMargin = dp(14)
-            rightMargin = dp(14)
-        })
+        rr3ViewerScreen.addView(viewerSidebarScroll, LinearLayout.LayoutParams(
+            dp(264), LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+        rr3ViewerScreenHost = FrameLayout(this).apply {
+            setBackgroundColor(UiPalette.background)
+        }
+        rr3ViewerScreen.addView(rr3ViewerScreenHost, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
+        ))
+
+        val viewerBackButton = compactOverlayButton("‹ Back") { closeRr3FullScreenViewer() }
+        rr3ViewerSidebar.addView(viewerBackButton, matchWrap(bottom = 10))
+        rr3ViewerScreenTitle = text("3D Viewer", 14, UiPalette.text, bold = true).apply {
+            maxLines = 2
+            setPadding(dp(3), dp(5), dp(3), dp(8))
+        }
+        rr3ViewerSidebar.addView(rr3ViewerScreenTitle, matchWrap(bottom = 8))
+
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Camera modes / camTweaks") { openCamTweaksForViewer() },
+            matchWrap(bottom = 6)
+        )
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Live camera controls") { showRr3ViewerCameraControls() },
+            matchWrap(bottom = 6)
+        )
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Reset camera") {
+                preferences.edit()
+                    .remove("viewer_camera_pan_x")
+                    .remove("viewer_camera_pan_y")
+                    .remove("viewer_camera_fov")
+                    .remove("viewer_camera_yaw")
+                    .remove("viewer_camera_pitch")
+                    .remove("viewer_camera_zoom")
+                    .apply()
+                rr3ViewerSurface?.resetCamera()
+            },
+            matchWrap(bottom = 6)
+        )
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Toggle panorama") {
+                val enabled = !preferences.getBoolean("viewer_environment_enabled", true)
+                preferences.edit().putBoolean("viewer_environment_enabled", enabled).apply()
+                rr3ViewerSurface?.setEnvironmentEnabled(enabled)
+                rr3ViewerScreenStatus.text = if (enabled) "Panorama backdrop enabled" else "Panorama backdrop disabled"
+            },
+            matchWrap(bottom = 10)
+        )
         rr3ViewerScreenStatus = text(
             "Drag to rotate · Pinch to zoom",
-            10, UiPalette.text
+            10, UiPalette.textMuted
         ).apply {
-            maxLines = 1
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(UiPalette.surfaceOverlayLight, dp(12).toFloat())
+            setPadding(dp(3), dp(6), dp(3), dp(6))
         }
-        rr3ViewerScreen.addView(rr3ViewerScreenStatus, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.START
-        ).apply {
-            leftMargin = dp(14)
-            bottomMargin = dp(14)
-        })
+        rr3ViewerSidebar.addView(rr3ViewerScreenStatus, matchWrap(top = 4))
         appRoot.addView(rr3ViewerScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
@@ -2297,6 +2321,8 @@ class MainActivity : Activity() {
             (surface.parent as? ViewGroup)?.removeView(surface)
         }
         rr3ViewerScreenHost.removeAllViews()
+        camTweaksOverlay?.let { overlay -> (overlay.parent as? ViewGroup)?.removeView(overlay) }
+        camTweaksOverlay = null
         rr3ViewerScreen.visibility = View.GONE
         rootScrollView.visibility = View.VISIBLE
         requestedOrientation = viewerPreviousRequestedOrientation
@@ -5249,18 +5275,17 @@ class MainActivity : Activity() {
             camTweaksDialog?.dismiss()
             camTweaksDialog = null
             if (rr3ViewerScreen.visibility == View.VISIBLE && rr3ViewerSurface != null) {
-                camTweaksOverlay = panel
-                val panelWidth = minOf(
-                    dp(560),
-                    (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(240))
-                )
-                rr3ViewerScreenHost.addView(
-                    panel,
-                    FrameLayout.LayoutParams(panelWidth, dp(264), Gravity.BOTTOM or Gravity.START)
-                        .apply {
-                            leftMargin = dp(8)
-                            bottomMargin = dp(8)
-                        }
+                val panelScroll = ScrollView(this).apply {
+                    isFillViewport = false
+                    isVerticalScrollBarEnabled = true
+                    addView(panel)
+                }
+                camTweaksOverlay = panelScroll
+                rr3ViewerSidebar.addView(
+                    panelScroll,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                    ).apply { topMargin = dp(4) }
                 )
             } else {
                 camTweaksDialog = AlertDialog.Builder(this)
