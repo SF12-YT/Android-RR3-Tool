@@ -3504,14 +3504,21 @@ void main() {
         combinedVertices.insert(combinedVertices.end(),vertices.begin(),vertices.end());
         Rr3ViewerGpuMesh gpuMesh;
         std::copy(mesh.color,mesh.color+4,gpuMesh.color);
+        float materialAlpha=1.0f;
         for(const nfsnl::Material& material:session->model.materials) {
             if(material.name!=mesh.material)continue;
-            if(material.hasColor)std::copy(material.color,material.color+4,gpuMesh.color);
+            if(material.hasColor) {
+                std::copy(material.color,material.color+4,gpuMesh.color);
+                materialAlpha=material.color[3];
+            }
             gpuMesh.additive=material.additive;
             gpuMesh.depthWrite=!material.noDepthWrite;
             gpuMesh.layer=material.layer;
             break;
         }
+        // The mesh's own diffuse alpha is already folded into meshAlphaMode's
+        // alphaScale. Keep the shader colour alpha at 1 to avoid applying it twice.
+        gpuMesh.color[3]=1.0f;
         const std::string shaderFamily=nfsnl::rr3ShaderFor(mesh);
         gpuMesh.shaderStrength=shaderFamily.empty()?0.0f:nfsnl::rr3ShaderStrength(shaderFamily);
         if(shaderFamily=="chrome")gpuMesh.specularPower=72.0f;
@@ -3561,6 +3568,7 @@ void main() {
             textureAlphaPtr = &textureAlpha;
         }
         gpuMesh.alphaMode=nfsnl::meshAlphaMode(mesh,textureAlphaPtr,&gpuMesh.alphaScale);
+        gpuMesh.alphaScale*=std::max(0.0f,std::min(1.0f,materialAlpha));
         if(gpuMesh.additive){gpuMesh.alphaMode=nfsnl::ALPHA_BLEND;gpuMesh.alphaScale=std::min(gpuMesh.alphaScale,0.9f);}
         if(gpuMesh.alphaMode==nfsnl::ALPHA_BLEND)gpuMesh.depthWrite=false;
         gpuMesh.indexOffsetBytes=combinedIndices.size()*sizeof(uint32_t);
