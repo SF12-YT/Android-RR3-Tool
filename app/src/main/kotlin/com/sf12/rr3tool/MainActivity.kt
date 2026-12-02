@@ -258,7 +258,7 @@ class MainActivity : Activity() {
         )
 
         val tabNames = listOf(
-            "Game Data", "Save Editor", "Transform", "Data Editor",
+            "Game Data", "3D Viewer", "Save Editor", "Transform", "Data Editor",
             "Car Editor", "Career", "Track Inspector", "About"
         )
         val tabPages = linkedMapOf<String, LinearLayout>()
@@ -322,6 +322,7 @@ class MainActivity : Activity() {
         selectTab("Game Data")
 
         val gameDataPage = tabPages.getValue("Game Data")
+        val viewerPage = tabPages.getValue("3D Viewer")
         val savePage = tabPages.getValue("Save Editor")
         val transformPage = tabPages.getValue("Transform")
         val editorPage = tabPages.getValue("Data Editor")
@@ -548,13 +549,34 @@ class MainActivity : Activity() {
         }
         trackCard.addView(trackDetailsContainer, matchWrap(top = 12))
 
+        addSection(viewerPage, "REAL RACING 3 MODEL VIEWER")
+        val viewerCard = card(viewerPage)
+        viewerCard.addView(
+            text("Inspect RR3 cars in 3D", 17, Color.WHITE, bold = true),
+            matchWrap()
+        )
+        viewerCard.addView(
+            text(
+                "Loads the car's M3G model, hardpoints, shared wheels and available vehicle textures from your indexed .depot folder. The viewer opens in landscape; the rest of RR3 Tool remains portrait.",
+                13,
+                0xFF9BAFC5.toInt()
+            ),
+            matchWrap(top = 6)
+        )
+        viewerCard.addView(
+            actionButton("Open 3D Viewer (landscape)") {
+                startActivity(Intent(this, ModelViewerActivity::class.java))
+            },
+            matchWrap(top = 12)
+        )
+
         addSection(aboutPage, "NATIVE ENGINE")
         val engineCard = card(aboutPage)
         engineValue = text("Checking native engine…", 13, 0xFFB7C8D9.toInt())
         engineCard.addView(engineValue, matchWrap())
         engineCard.addView(
             text(
-                "3D model viewing and texture extraction/conversion are intentionally excluded.",
+                "3D model viewing is available in its own landscape screen. Texture extraction and conversion remain separate workflows.",
                 12,
                 0xFF7F93A9.toInt()
             ),
