@@ -64,4 +64,42 @@ internal object NativeBridge {
         fieldName: String,
         value: String
     ): String
+
+    external fun nativeRr3ViewerRelatedPaths(modelPath: String): Array<String>
+
+    external fun nativeRr3ViewerLastError(): String
+
+    external fun nativeCreateRr3ViewerModel(
+        modelPath: String,
+        modelData: ByteArray,
+        pointsData: ByteArray,
+        interiorPointsData: ByteArray,
+        sharedModelData: ByteArray,
+        interiorModelData: ByteArray,
+        driverAnimData: ByteArray,
+        wingAnimData: ByteArray,
+        liveryData: ByteArray,
+        assetPaths: Array<String>
+    ): Long
+
+    external fun nativeGetRr3ViewerTextures(handle: Long): Array<String>
+
+    external fun nativeSetRr3ViewerTexture(handle: Long, path: String, data: ByteArray): Boolean
+
+    external fun nativeRenderRr3Viewer(
+        handle: Long,
+        width: Int,
+        height: Int,
+        yaw: Float,
+        pitch: Float,
+        distanceScale: Float,
+        panX: Float,
+        panY: Float,
+        kit: String,
+        textured: Boolean
+    ): ByteArray?
+
+    external fun nativeGetRr3ViewerInfo(handle: Long): String
+
+    external fun nativeDestroyRr3ViewerModel(handle: Long)
 }
