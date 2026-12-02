@@ -350,7 +350,8 @@ class MainActivity : Activity() {
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
     private lateinit var rr3ViewerStatus: TextView
-    private lateinit var rr3ViewerScreen: FrameLayout
+    private lateinit var rr3ViewerScreen: LinearLayout
+    private lateinit var rr3ViewerSidebar: LinearLayout
     private lateinit var rr3ViewerScreenHost: FrameLayout
     private lateinit var rr3ViewerScreenTitle: TextView
     private lateinit var rr3ViewerScreenStatus: TextView
@@ -427,56 +428,74 @@ class MainActivity : Activity() {
         appRoot.addView(editorScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        rr3ViewerScreen = FrameLayout(this).apply {
+        // Persistent split viewer layout: controls stay in a left rail and
+        // the 3D surface owns the remaining width on the right.
+        rr3ViewerScreen = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(UiPalette.background)
             visibility = View.GONE
         }
-        rr3ViewerScreenHost = FrameLayout(this).apply {
+        rr3ViewerSidebar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(8))
             setBackgroundColor(UiPalette.surface)
         }
-        rr3ViewerScreen.addView(rr3ViewerScreenHost, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        rr3ViewerScreen.addView(rr3ViewerSidebar, LinearLayout.LayoutParams(
+            dp(264), LinearLayout.LayoutParams.MATCH_PARENT
         ))
-        val viewerBackButton = compactOverlayButton("‹ Back") { closeRr3FullScreenViewer() }
-        rr3ViewerScreen.addView(viewerBackButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        ).apply {
-            topMargin = dp(14)
-            leftMargin = dp(14)
-        })
-        rr3ViewerScreenTitle = text("3D Viewer", 13, UiPalette.text, bold = true).apply {
-            maxLines = 1
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded(UiPalette.surfaceOverlay, dp(14).toFloat())
+        rr3ViewerScreenHost = FrameLayout(this).apply {
+            setBackgroundColor(UiPalette.background)
         }
-        rr3ViewerScreen.addView(rr3ViewerScreenTitle, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(14) })
-        val viewerMenuButton = compactOverlayButton("☰ Menu") { showRr3ViewerMenu() }
-        rr3ViewerScreen.addView(viewerMenuButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply {
-            topMargin = dp(14)
-            rightMargin = dp(14)
-        })
+        rr3ViewerScreen.addView(rr3ViewerScreenHost, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
+        ))
+
+        val viewerBackButton = compactOverlayButton("‹ Back") { closeRr3FullScreenViewer() }
+        rr3ViewerSidebar.addView(viewerBackButton, matchWrap(bottom = 10))
+        rr3ViewerScreenTitle = text("3D Viewer", 14, UiPalette.text, bold = true).apply {
+            maxLines = 2
+            setPadding(dp(3), dp(5), dp(3), dp(8))
+        }
+        rr3ViewerSidebar.addView(rr3ViewerScreenTitle, matchWrap(bottom = 8))
+
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Camera modes / camTweaks") { openCamTweaksForViewer() },
+            matchWrap(bottom = 6)
+        )
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Live camera controls") { showRr3ViewerCameraControls() },
+            matchWrap(bottom = 6)
+        )
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Reset camera") {
+                preferences.edit()
+                    .remove("viewer_camera_pan_x")
+                    .remove("viewer_camera_pan_y")
+                    .remove("viewer_camera_fov")
+                    .remove("viewer_camera_yaw")
+                    .remove("viewer_camera_pitch")
+                    .remove("viewer_camera_zoom")
+                    .apply()
+                rr3ViewerSurface?.resetCamera()
+            },
+            matchWrap(bottom = 6)
+        )
+        rr3ViewerSidebar.addView(
+            compactOverlayButton("Toggle panorama") {
+                val enabled = !preferences.getBoolean("viewer_environment_enabled", true)
+                preferences.edit().putBoolean("viewer_environment_enabled", enabled).apply()
+                rr3ViewerSurface?.setEnvironmentEnabled(enabled)
+                rr3ViewerScreenStatus.text = if (enabled) "Panorama backdrop enabled" else "Panorama backdrop disabled"
+            },
+            matchWrap(bottom = 10)
+        )
         rr3ViewerScreenStatus = text(
             "Drag to rotate · Pinch to zoom",
-            10, UiPalette.text
+            10, UiPalette.textMuted
         ).apply {
-            maxLines = 1
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(UiPalette.surfaceOverlayLight, dp(12).toFloat())
+            setPadding(dp(3), dp(6), dp(3), dp(6))
         }
-        rr3ViewerScreen.addView(rr3ViewerScreenStatus, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.START
-        ).apply {
-            leftMargin = dp(14)
-            bottomMargin = dp(14)
-        })
+        rr3ViewerSidebar.addView(rr3ViewerScreenStatus, matchWrap(top = 4))
         appRoot.addView(rr3ViewerScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
@@ -2297,6 +2316,8 @@ class MainActivity : Activity() {
             (surface.parent as? ViewGroup)?.removeView(surface)
         }
         rr3ViewerScreenHost.removeAllViews()
+        camTweaksOverlay?.let { overlay -> (overlay.parent as? ViewGroup)?.removeView(overlay) }
+        camTweaksOverlay = null
         rr3ViewerScreen.visibility = View.GONE
         rootScrollView.visibility = View.VISIBLE
         requestedOrientation = viewerPreviousRequestedOrientation
@@ -4790,6 +4811,7 @@ class MainActivity : Activity() {
     private fun renderCamTweaksEditor(name: String, bytes: ByteArray) {
         try {
             val decoded = CamTweaksV5.parse(bytes)
+            rr3ViewerScreenStatus.text = "Loaded $name · ${decoded.modes.size} camera modes · ${decoded.transforms.size} car transforms"
             currentCamTweaksOriginal = bytes.copyOf()
             currentCamTweaksWorking = bytes.copyOf()
             currentCamTweaksDecoded = decoded
@@ -4887,8 +4909,6 @@ class MainActivity : Activity() {
             }
             var selectedTransform: CamTweaksV5.CarTransform? = null
             var selectedPreviewMode: CamTweaksV5.ModeDefinition? = null
-            var diagnosticVariant = 0
-            var diagnosticButton: TextView? = null
             var selectMode: ((CamTweaksV5.ModeDefinition, CamTweaksV5.CarTransform?) -> Unit)? = null
 
             fun cameraModeName(id: Int): String = when (id) {
@@ -4992,42 +5012,30 @@ class MainActivity : Activity() {
                 val qw = q[3] / qLength
                 val p = transform.position
 
-                // Diagnostic candidates: raw, /32, /256 and /2048 scales;
-                // model axes or RR3 file-to-model axes; local -Z/+Z forward;
-                // direct and inverse quaternion rotation.
-                // The (x, z, -y) conversion is proven for RR3 .points data,
-                // but remains a hypothesis for camTweaks.dat.
-                val scaleIndex = diagnosticVariant / 8
-                val poseVariant = diagnosticVariant % 8
-                val mappedCoordinates = poseVariant >= 4
-                val orientationVariant = poseVariant % 4
-                val inverseRotation = orientationVariant >= 2
-                val scale = when (scaleIndex) {
-                    0 -> 1f
-                    1 -> 1f / 32f
-                    2 -> 1f / 256f
-                    else -> 1f / 2048f
-                }
-                val forwardAxis = if (orientationVariant % 2 == 0) -1f else 1f
-                val rotationX = if (inverseRotation) -qx else qx
-                val rotationY = if (inverseRotation) -qy else qy
-                val rotationZ = if (inverseRotation) -qz else qz
+                // RR3's native camera diagnostics convert the stored camera
+                // position to 3ds Max as (x, -z, y) / 32. Monkey Tool's
+                // measured RR3 file-to-model conversion is the inverse basis:
+                // (x, z, -y) / 32. Apply that same measured conversion here.
+                // Direction is a vector, so it uses the same basis without
+                // the positional 1/32 scale.
+                //
+                // RR3 camera poses use the camera's local -Z viewing axis;
+                // rotate it by the stored X,Y,Z,W quaternion, then convert
+                // that direction into the viewer's model axes.
                 val rotatedForward = rotateByQuaternion(
-                    0f, 0f, forwardAxis,
-                    rotationX, rotationY, rotationZ, qw
+                    0f, 0f, -1f,
+                    qx, qy, qz, qw
                 )
-                val forward = if (mappedCoordinates) {
-                    floatArrayOf(rotatedForward[0], rotatedForward[2], -rotatedForward[1])
-                } else {
-                    rotatedForward
-                }
-                // Apply scale and, when selected, the RR3 file-to-model basis
-                // to the actual camera eye as well as to its forward vector.
-                val eye = if (mappedCoordinates) {
-                    floatArrayOf(p[0] * scale, p[2] * scale, -p[1] * scale)
-                } else {
-                    floatArrayOf(p[0] * scale, p[1] * scale, p[2] * scale)
-                }
+                val eye = floatArrayOf(
+                    p[0] / 32f,
+                    p[2] / 32f,
+                    -p[1] / 32f
+                )
+                val forward = floatArrayOf(
+                    rotatedForward[0],
+                    rotatedForward[2],
+                    -rotatedForward[1]
+                )
                 val forwardLength = kotlin.math.sqrt(
                     forward[0] * forward[0] +
                         forward[1] * forward[1] +
@@ -5065,29 +5073,12 @@ class MainActivity : Activity() {
                     transform.recordIndex + 1,
                     values[4]
                 )
-                val scaleLabel = when (scaleIndex) {
-                    0 -> "raw"
-                    1 -> "/32"
-                    2 -> "/256"
-                    else -> "/2048"
-                }
-                val axisLabel = if (orientationVariant % 2 == 0) "-Z" else "+Z"
                 camTweaksTransformStatus.text = String.format(
                     Locale.US,
-                    "TEST %d/32 · %s · %s axes · %s quaternion · forward %s · eye (%.3f, %.3f, %.3f) · target (%.3f, %.3f, %.3f) · Q (%.4f, %.4f, %.4f, %.4f)",
-                    diagnosticVariant + 1, scaleLabel,
-                    if (mappedCoordinates) "file→model" else "model",
-                    if (inverseRotation) "inverse" else "direct", axisLabel,
-                    eye[0], eye[1], eye[2], target[0], target[1], target[2],
-                    q[0], q[1], q[2], q[3]
+                    "RR3 model-space pose · position /32 · axes (x, z, -y) · local -Z · eye (%.3f, %.3f, %.3f) · target (%.3f, %.3f, %.3f)",
+                    eye[0], eye[1], eye[2], target[0], target[1], target[2]
                 )
             }
-            diagnosticButton = compactOverlayButton("Test pose 1/32") {
-                diagnosticVariant = (diagnosticVariant + 1) % 32
-                diagnosticButton?.text = "Test pose " + (diagnosticVariant + 1) + "/32"
-                selectedPreviewMode?.let { mode -> applyModePreview(mode, selectedTransform) }
-            }
-            panel.addView(diagnosticButton, matchWrap(top = 2, bottom = 2))
             selectMode = { mode, transformOverride ->
                 selectedPreviewMode = mode
                 selectedCamTweaksRecordOffset = mode.recordOffset
@@ -5249,18 +5240,17 @@ class MainActivity : Activity() {
             camTweaksDialog?.dismiss()
             camTweaksDialog = null
             if (rr3ViewerScreen.visibility == View.VISIBLE && rr3ViewerSurface != null) {
-                camTweaksOverlay = panel
-                val panelWidth = minOf(
-                    dp(560),
-                    (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(240))
-                )
-                rr3ViewerScreenHost.addView(
-                    panel,
-                    FrameLayout.LayoutParams(panelWidth, dp(264), Gravity.BOTTOM or Gravity.START)
-                        .apply {
-                            leftMargin = dp(8)
-                            bottomMargin = dp(8)
-                        }
+                val panelScroll = ScrollView(this).apply {
+                    isFillViewport = false
+                    isVerticalScrollBarEnabled = true
+                    addView(panel)
+                }
+                camTweaksOverlay = panelScroll
+                rr3ViewerSidebar.addView(
+                    panelScroll,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                    ).apply { topMargin = dp(4) }
                 )
             } else {
                 camTweaksDialog = AlertDialog.Builder(this)
