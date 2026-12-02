@@ -2848,27 +2848,33 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3ViewerPacket(
 
 namespace {
 struct Rr3ViewerGpuMesh {
-    GLuint vao = 0;
-    GLuint vertexBuffer = 0;
-    GLuint indexBuffer = 0;
     GLuint texture = 0;
     GLsizei indexCount = 0;
+    size_t indexOffsetBytes = 0;
     float color[4] = {1, 1, 1, 1};
     bool textured = false;
-    bool blended = false;
+    bool additive = false;
+    bool depthWrite = true;
+    int layer = 0;
     nfsnl::AlphaMode alphaMode = nfsnl::ALPHA_OPAQUE;
     float alphaScale = 1.0f;
+    float shaderStrength = 0.0f;
+    float specularPower = 18.0f;
 };
 
 struct Rr3ViewerGpu {
     GLuint program = 0;
+    GLuint vao = 0;
+    GLuint vertexBuffer = 0;
+    GLuint indexBuffer = 0;
     GLint mvpLocation = -1;
     GLint colorLocation = -1;
     GLint hasTextureLocation = -1;
-    GLint blendedLocation = -1;
     GLint alphaModeLocation = -1;
     GLint alphaScaleLocation = -1;
     GLint cameraForwardLocation = -1;
+    GLint shaderStrengthLocation = -1;
+    GLint specularPowerLocation = -1;
     GLint samplerLocation = -1;
     GLuint environmentProgram = 0;
     GLuint environmentTexture = 0;
@@ -2882,36 +2888,25 @@ struct Rr3ViewerGpu {
 };
 
 void releaseViewerGpu(Rr3ViewerGpu& gpu) {
-    if (gpu.program != 0) glDeleteProgram(gpu.program);
-    if (gpu.environmentProgram != 0) glDeleteProgram(gpu.environmentProgram);
-    if (gpu.environmentTexture != 0) glDeleteTextures(1, &gpu.environmentTexture);
-    std::vector<GLuint> vertexArrays;
-    std::vector<GLuint> buffers;
+    if (gpu.program) glDeleteProgram(gpu.program);
+    if (gpu.environmentProgram) glDeleteProgram(gpu.environmentProgram);
+    if (gpu.environmentTexture) glDeleteTextures(1, &gpu.environmentTexture);
+    if (gpu.vao) glDeleteVertexArrays(1, &gpu.vao);
+    GLuint buffers[2] = {gpu.vertexBuffer, gpu.indexBuffer};
+    if (buffers[0] || buffers[1]) glDeleteBuffers(2, buffers);
     std::set<GLuint> textures;
-    for (const Rr3ViewerGpuMesh& mesh : gpu.meshes) {
-        if (mesh.vao != 0) vertexArrays.push_back(mesh.vao);
-        if (mesh.vertexBuffer != 0) buffers.push_back(mesh.vertexBuffer);
-        if (mesh.indexBuffer != 0) buffers.push_back(mesh.indexBuffer);
-        if (mesh.texture != 0) textures.insert(mesh.texture);
-    }
-    if (!vertexArrays.empty())
-        glDeleteVertexArrays(static_cast<GLsizei>(vertexArrays.size()), vertexArrays.data());
-    if (!buffers.empty())
-        glDeleteBuffers(static_cast<GLsizei>(buffers.size()), buffers.data());
+    for (const Rr3ViewerGpuMesh& mesh : gpu.meshes)
+        if (mesh.texture) textures.insert(mesh.texture);
     if (!textures.empty()) {
-        std::vector<GLuint> textureIds(textures.begin(), textures.end());
-        glDeleteTextures(static_cast<GLsizei>(textureIds.size()), textureIds.data());
+        std::vector<GLuint> ids(textures.begin(), textures.end());
+        glDeleteTextures(static_cast<GLsizei>(ids.size()), ids.data());
     }
-    gpu.program = 0;
-    gpu.environmentProgram = 0;
-    gpu.environmentTexture = 0;
-    gpu.alphaModeLocation = -1;
-    gpu.alphaScaleLocation = -1;
-    gpu.cameraForwardLocation = -1;
-    gpu.environmentSamplerLocation = -1;
-    gpu.environmentYawLocation = -1;
-    gpu.environmentFovLocation = -1;
-    gpu.environmentAspectLocation = -1;
+    gpu.program = gpu.vao = gpu.vertexBuffer = gpu.indexBuffer = 0;
+    gpu.environmentProgram = gpu.environmentTexture = 0;
+    gpu.environmentSamplerLocation = gpu.environmentYawLocation = -1;
+    gpu.environmentFovLocation = gpu.environmentAspectLocation = -1;
+    gpu.alphaModeLocation = gpu.alphaScaleLocation = gpu.cameraForwardLocation = -1;
+    gpu.shaderStrengthLocation = gpu.specularPowerLocation = -1;
     gpu.meshes.clear();
     gpu.ready = false;
 }
@@ -3354,49 +3349,65 @@ precision highp float;
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
-layout(location = 3) in float aOcclusion;
+layout(location = 3) in vec4 aVertexColor;
+layout(location = 4) in float aBakedLight;
 uniform mat4 uMvp;
-uniform vec3 uCameraForward;
 out vec2 vUv;
-out float vShade;
+out vec3 vNormal;
+out vec4 vVertexColor;
+out float vBakedLight;
 void main() {
     gl_Position = uMvp * vec4(aPosition, 1.0);
     vUv = aUv;
-    vec3 normal = aNormal;
-    float shade = 0.55;
-    if (dot(normal, normal) > 0.0001) {
-        vec3 keyDirection = normalize(vec3(0.18, 1.0, 0.14));
-        float key = max(dot(normal, keyDirection), 0.0);
-        float fill = abs(dot(normal, normalize(uCameraForward)));
-        float sky = 0.5 + 0.5 * normal.y;
-        shade = min(1.1, 0.22 + 0.5 * key + 0.35 * fill + 0.12 * sky);
-    }
-    vShade = shade * aOcclusion;
+    vNormal = dot(aNormal, aNormal) > 0.0001 ? normalize(aNormal) : vec3(0.0, 1.0, 0.0);
+    vVertexColor = aVertexColor;
+    vBakedLight = aBakedLight;
 }
 )GLSL";
     static const char* fragmentSource = R"GLSL(#version 300 es
 precision highp float;
 in vec2 vUv;
-in float vShade;
+in vec3 vNormal;
+in vec4 vVertexColor;
+in float vBakedLight;
 uniform sampler2D uTexture;
 uniform vec4 uMaterialColor;
 uniform int uHasTexture;
 uniform int uAlphaMode;
 uniform float uAlphaScale;
+uniform float uShaderStrength;
+uniform float uSpecularPower;
+uniform vec3 uCameraForward;
 out vec4 fragColor;
 void main() {
     vec4 texel = uHasTexture == 1
-        ? texture(uTexture, vec2(vUv.x, 1.0 - vUv.y))
-        : vec4(1.0);
-    vec3 base = uHasTexture == 1 ? texel.rgb : uMaterialColor.rgb;
-    float alpha = uAlphaScale * (uHasTexture == 1 ? texel.a : 1.0);
+        ? texture(uTexture, vec2(vUv.x, 1.0 - vUv.y)) : vec4(1.0);
+    vec3 base = texel.rgb * uMaterialColor.rgb * vVertexColor.rgb;
+    float alpha = uAlphaScale * uMaterialColor.a * vVertexColor.a *
+                  (uHasTexture == 1 ? texel.a : 1.0);
     if (uAlphaMode == 1 && alpha < 0.5) discard;
     if (uAlphaMode == 2 && alpha <= 0.004) discard;
-    fragColor = vec4(base * vShade, uAlphaMode == 2 ? alpha : 1.0);
+    vec3 N = normalize(vNormal);
+    vec3 L = normalize(vec3(0.18, 1.0, 0.14));
+    vec3 V = normalize(-uCameraForward);
+    vec3 H = normalize(L + V);
+    float key = max(dot(N, L), 0.0);
+    float fill = abs(dot(N, V));
+    float sky = 0.5 + 0.5 * N.y;
+    float diffuse = min(1.1, 0.22 + 0.5 * key + 0.35 * fill + 0.12 * sky);
+    vec3 lit = base * diffuse * max(vBakedLight, 0.0);
+    float ndv = max(dot(N, V), 0.0);
+    float ndh = max(dot(N, H), 0.0);
+    float fresnel = pow(1.0 - ndv, 5.0);
+    float specular = pow(ndh, max(1.0, uSpecularPower)) * 0.60 + fresnel * 0.25;
+    vec3 environment = mix(vec3(0.25, 0.28, 0.32), vec3(0.90, 0.94, 1.0),
+                           clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    lit += environment * specular * uShaderStrength;
+    fragColor = vec4(lit, uAlphaMode == 2 ? alpha : 1.0);
 }
 )GLSL";
 
-    std::string shaderError;
+    std::string shaderError;    std::string shaderError;
     GLuint vertex = compileViewerShader(GL_VERTEX_SHADER, vertexSource, shaderError);
     if (!vertex) return toJava(env, shaderError);
     GLuint fragment = compileViewerShader(GL_FRAGMENT_SHADER, fragmentSource, shaderError);
@@ -3426,12 +3437,16 @@ void main() {
     gpu.mvpLocation = glGetUniformLocation(program, "uMvp");
     gpu.colorLocation = glGetUniformLocation(program, "uMaterialColor");
     gpu.hasTextureLocation = glGetUniformLocation(program, "uHasTexture");
-    gpu.blendedLocation = glGetUniformLocation(program, "uBlended");
     gpu.alphaModeLocation = glGetUniformLocation(program, "uAlphaMode");
     gpu.alphaScaleLocation = glGetUniformLocation(program, "uAlphaScale");
     gpu.cameraForwardLocation = glGetUniformLocation(program, "uCameraForward");
+    gpu.shaderStrengthLocation = glGetUniformLocation(program, "uShaderStrength");
+    gpu.specularPowerLocation = glGetUniformLocation(program, "uSpecularPower");
     gpu.samplerLocation = glGetUniformLocation(program, "uTexture");
 
+    struct ViewerVertex { float position[3], normal[3], uv[2], color[4], bakedLight; };
+    std::vector<ViewerVertex> combinedVertices;
+    std::vector<uint32_t> combinedIndices;
     const std::vector<uint8_t> visible = nfsnl::visibleMeshes(session->model, session->view);
     std::map<const nfsnl::Image*, GLuint> uploadedTextures;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -3444,38 +3459,71 @@ void main() {
             mesh.indices.size() > static_cast<size_t>(std::numeric_limits<GLsizei>::max()))
             continue;
 
-        struct ViewerVertex {
-            float position[3];
-            float normal[3];
-            float uv[2];
-            float occlusion;
-        };
-        std::vector<ViewerVertex> vertices(vertexCount);
-        for (size_t v = 0; v < vertexCount; ++v) {
-            ViewerVertex& out = vertices[v];
-            for (int k = 0; k < 3; ++k) {
-                out.position[k] = mesh.positions[v * 3 + static_cast<size_t>(k)];
-                out.normal[k] = mesh.normals.size() == vertexCount * 3
-                    ? mesh.normals[v * 3 + static_cast<size_t>(k)]
-                    : 0.0f;
-            }
-            out.uv[0] = mesh.uvs.size() >= vertexCount * 2 ? mesh.uvs[v * 2] : 0.0f;
-            out.uv[1] = mesh.uvs.size() >= vertexCount * 2 ? mesh.uvs[v * 2 + 1] : 0.0f;
-            float occlusion = 1.0f;
-            if (session->view.vertexColors && mesh.colors.size() == vertexCount * 4) {
-                const size_t color = v * 4;
-                occlusion = 0.2126f * mesh.colors[color] +
-                            0.7152f * mesh.colors[color + 1] +
-                            0.0722f * mesh.colors[color + 2];
-            }
-            if (session->view.textured && mesh.light.size() == vertexCount)
-                occlusion *= mesh.light[v];
-            out.occlusion = std::isfinite(occlusion) ? std::max(0.0f, occlusion) : 1.0f;
+
+        if (vertexCount > static_cast<size_t>(std::numeric_limits<uint32_t>::max()) ||
+            combinedVertices.size() > static_cast<size_t>(std::numeric_limits<uint32_t>::max()) - vertexCount) {
+            releaseViewerGpu(gpu);
+            return toJava(env, "The RR3 model has too many vertices for a combined 32-bit index buffer.");
         }
-
+        const bool hasNormals = mesh.normals.size() == vertexCount * 3;
+        std::vector<float> generatedNormals;
+        if (!hasNormals) {
+            generatedNormals.assign(vertexCount * 3, 0.0f);
+            for (size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
+                const uint32_t ia=mesh.indices[k], ib=mesh.indices[k+1], ic=mesh.indices[k+2];
+                if (ia>=vertexCount || ib>=vertexCount || ic>=vertexCount) continue;
+                const float ax=mesh.positions[ib*3]-mesh.positions[ia*3];
+                const float ay=mesh.positions[ib*3+1]-mesh.positions[ia*3+1];
+                const float az=mesh.positions[ib*3+2]-mesh.positions[ia*3+2];
+                const float bx=mesh.positions[ic*3]-mesh.positions[ia*3];
+                const float by=mesh.positions[ic*3+1]-mesh.positions[ia*3+1];
+                const float bz=mesh.positions[ic*3+2]-mesh.positions[ia*3+2];
+                const float nx=ay*bz-az*by, ny=az*bx-ax*bz, nz=ax*by-ay*bx;
+                for (uint32_t id : {ia,ib,ic}) {
+                    generatedNormals[id*3]+=nx; generatedNormals[id*3+1]+=ny; generatedNormals[id*3+2]+=nz;
+                }
+            }
+        }
+        const uint32_t vertexBase=static_cast<uint32_t>(combinedVertices.size());
+        std::vector<ViewerVertex> vertices(vertexCount);
+        for (size_t v=0; v<vertexCount; ++v) {
+            ViewerVertex& out=vertices[v];
+            for(int k=0;k<3;++k) out.position[k]=mesh.positions[v*3+static_cast<size_t>(k)];
+            for(int k=0;k<3;++k) out.normal[k]=hasNormals ? mesh.normals[v*3+static_cast<size_t>(k)]
+                                                          : generatedNormals[v*3+static_cast<size_t>(k)];
+            const float nl=std::sqrt(out.normal[0]*out.normal[0]+out.normal[1]*out.normal[1]+out.normal[2]*out.normal[2]);
+            if(nl>0.0001f) for(float& c:out.normal)c/=nl;
+            else {out.normal[0]=0;out.normal[1]=1;out.normal[2]=0;}
+            out.uv[0]=mesh.uvs.size()>=vertexCount*2?mesh.uvs[v*2]:0.0f;
+            out.uv[1]=mesh.uvs.size()>=vertexCount*2?mesh.uvs[v*2+1]:0.0f;
+            for(int k=0;k<4;++k) out.color[k]=session->view.vertexColors && mesh.colors.size()==vertexCount*4
+                ? mesh.colors[v*4+static_cast<size_t>(k)] : 1.0f;
+            const float baked=session->view.textured && mesh.light.size()==vertexCount?mesh.light[v]:1.0f;
+            out.bakedLight=std::isfinite(baked)?std::max(0.0f,baked):1.0f;
+        }
+        combinedVertices.insert(combinedVertices.end(),vertices.begin(),vertices.end());
         Rr3ViewerGpuMesh gpuMesh;
-        std::copy(mesh.color, mesh.color + 4, gpuMesh.color);
-
+        std::copy(mesh.color,mesh.color+4,gpuMesh.color);
+        for(const nfsnl::Material& material:session->model.materials) {
+            if(material.name!=mesh.material)continue;
+            if(material.hasColor)std::copy(material.color,material.color+4,gpuMesh.color);
+            gpuMesh.additive=material.additive;
+            gpuMesh.depthWrite=!material.noDepthWrite;
+            gpuMesh.layer=material.layer;
+            break;
+        }
+        const std::string shaderFamily=nfsnl::rr3ShaderFor(mesh);
+        gpuMesh.shaderStrength=shaderFamily.empty()?0.0f:nfsnl::rr3ShaderStrength(shaderFamily);
+        if(shaderFamily=="chrome")gpuMesh.specularPower=72.0f;
+        else if(shaderFamily=="gloss")gpuMesh.specularPower=56.0f;
+        else if(shaderFamily=="wheel_alloy")gpuMesh.specularPower=42.0f;
+        else if(shaderFamily=="glass")gpuMesh.specularPower=48.0f;
+        else if(shaderFamily=="light_housing")gpuMesh.specularPower=36.0f;
+        else if(shaderFamily=="carbon_fibre")gpuMesh.specularPower=24.0f;
+        else if(shaderFamily=="rotor")gpuMesh.specularPower=18.0f;
+        else if(shaderFamily=="tires")gpuMesh.specularPower=8.0f;
+        else if(shaderFamily=="cloth"||shaderFamily=="dash_matte")gpuMesh.specularPower=10.0f;
+        else if(shaderFamily=="matte")gpuMesh.specularPower=12.0f;
         const nfsnl::Image* texture = i < session->meshTextures.size()
             ? session->meshTextures[i] : nullptr;
         if (texture && texture->ok()) {
@@ -3512,40 +3560,39 @@ void main() {
             textureAlpha = nfsnl::alphaStats(*texture);
             textureAlphaPtr = &textureAlpha;
         }
-        gpuMesh.alphaMode = nfsnl::meshAlphaMode(mesh, textureAlphaPtr, &gpuMesh.alphaScale);
-        gpuMesh.blended = gpuMesh.alphaMode == nfsnl::ALPHA_BLEND;
-
-        glGenVertexArrays(1, &gpuMesh.vao);
-        glBindVertexArray(gpuMesh.vao);
-        glGenBuffers(1, &gpuMesh.vertexBuffer);
-        glGenBuffers(1, &gpuMesh.indexBuffer);
-        glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
-        glBufferData(GL_ARRAY_BUFFER,
-                     static_cast<GLsizeiptr>(vertices.size() * sizeof(ViewerVertex)),
-                     vertices.data(), GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gpuMesh.indexBuffer);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                     static_cast<GLsizeiptr>(mesh.indices.size() * sizeof(uint32_t)),
-                     mesh.indices.data(), GL_STATIC_DRAW);
-        const GLsizei stride = static_cast<GLsizei>(sizeof(ViewerVertex));
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(offsetof(ViewerVertex, position)));
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(offsetof(ViewerVertex, normal)));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(offsetof(ViewerVertex, uv)));
-        glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(offsetof(ViewerVertex, occlusion)));
-        glBindVertexArray(0);
-        gpuMesh.indexCount = static_cast<GLsizei>(mesh.indices.size());
+        gpuMesh.alphaMode=nfsnl::meshAlphaMode(mesh,textureAlphaPtr,&gpuMesh.alphaScale);
+        if(gpuMesh.additive){gpuMesh.alphaMode=nfsnl::ALPHA_BLEND;gpuMesh.alphaScale=std::min(gpuMesh.alphaScale,0.9f);}
+        if(gpuMesh.alphaMode==nfsnl::ALPHA_BLEND)gpuMesh.depthWrite=false;
+        gpuMesh.indexOffsetBytes=combinedIndices.size()*sizeof(uint32_t);
+        gpuMesh.indexCount=static_cast<GLsizei>(mesh.indices.size());
+        combinedIndices.reserve(combinedIndices.size()+mesh.indices.size());
+        for(uint32_t index:mesh.indices){
+            if(index>=vertexCount){releaseViewerGpu(gpu);return toJava(env,"RR3 mesh index is outside its vertex range.");}
+            combinedIndices.push_back(vertexBase+index);
+        }
         gpu.meshes.push_back(gpuMesh);
     }
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if(combinedVertices.empty()||combinedIndices.empty()||
+       combinedVertices.size()>static_cast<size_t>(std::numeric_limits<GLsizeiptr>::max())/sizeof(ViewerVertex)||
+       combinedIndices.size()>static_cast<size_t>(std::numeric_limits<GLsizeiptr>::max())/sizeof(uint32_t)){
+        releaseViewerGpu(gpu);return toJava(env,"The RR3 combined buffers exceed supported device size.");
+    }
+    // M3GModel_Internal in libRealRacing3 creates master VBO/IBO objects.
+    // Meshes remain separate material batches over the packed GPU geometry.
+    glGenVertexArrays(1,&gpu.vao); glBindVertexArray(gpu.vao);
+    glGenBuffers(1,&gpu.vertexBuffer); glGenBuffers(1,&gpu.indexBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER,gpu.vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER,static_cast<GLsizeiptr>(combinedVertices.size()*sizeof(ViewerVertex)),combinedVertices.data(),GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,gpu.indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,static_cast<GLsizeiptr>(combinedIndices.size()*sizeof(uint32_t)),combinedIndices.data(),GL_STATIC_DRAW);
+    const GLsizei stride=static_cast<GLsizei>(sizeof(ViewerVertex));
+    glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<const void*>(offsetof(ViewerVertex,position)));
+    glEnableVertexAttribArray(1);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<const void*>(offsetof(ViewerVertex,normal)));
+    glEnableVertexAttribArray(2);glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<const void*>(offsetof(ViewerVertex,uv)));
+    glEnableVertexAttribArray(3);glVertexAttribPointer(3,4,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<const void*>(offsetof(ViewerVertex,color)));
+    glEnableVertexAttribArray(4);glVertexAttribPointer(4,1,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<const void*>(offsetof(ViewerVertex,bakedLight)));
+    glBindVertexArray(0);glBindTexture(GL_TEXTURE_2D,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    std::stable_sort(gpu.meshes.begin(),gpu.meshes.end(),[](const Rr3ViewerGpuMesh&a,const Rr3ViewerGpuMesh&b){return a.layer<b.layer;});
     if (gpu.meshes.empty()) {
         releaseViewerGpu(gpu);
         return toJava(env, "OpenGL could not upload any drawable RR3 meshes.");
@@ -3736,29 +3783,25 @@ Java_com_sf12_rr3tool_NativeBridge_nativeDrawRr3ViewerGl(
     glUniform1i(session->gpu.samplerLocation, 0);
     glActiveTexture(GL_TEXTURE0);
 
-    auto drawPass = [&](bool blendedPass) {
-        for (const Rr3ViewerGpuMesh& mesh : session->gpu.meshes) {
-            if (mesh.blended != blendedPass) continue;
-            if (blendedPass) {
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                glDepthMask(GL_FALSE);
-            } else {
-                glDisable(GL_BLEND);
-                glDepthMask(GL_TRUE);
-            }
-            glUniform4fv(session->gpu.colorLocation, 1, mesh.color);
-            glUniform1i(session->gpu.hasTextureLocation, mesh.textured ? 1 : 0);
-            glUniform1i(session->gpu.blendedLocation, blendedPass ? 1 : 0);
-            glUniform1i(session->gpu.alphaModeLocation, static_cast<GLint>(mesh.alphaMode));
-            glUniform1f(session->gpu.alphaScaleLocation, mesh.alphaScale);
-            glBindTexture(GL_TEXTURE_2D, mesh.textured ? mesh.texture : 0);
-            glBindVertexArray(mesh.vao);
-            glDrawElements(GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_INT, nullptr);
+    glBindVertexArray(session->gpu.vao);
+    auto drawPass=[&](int pass){
+        for(const Rr3ViewerGpuMesh& mesh:session->gpu.meshes){
+            const int meshPass=mesh.alphaMode==nfsnl::ALPHA_BLEND?(mesh.additive?2:1):0;
+            if(meshPass!=pass)continue;
+            if(pass==0){glDisable(GL_BLEND);glDepthMask(mesh.depthWrite?GL_TRUE:GL_FALSE);}
+            else{glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,pass==2?GL_ONE:GL_ONE_MINUS_SRC_ALPHA);glDepthMask(GL_FALSE);}
+            glUniform4fv(session->gpu.colorLocation,1,mesh.color);
+            glUniform1i(session->gpu.hasTextureLocation,mesh.textured?1:0);
+            glUniform1i(session->gpu.alphaModeLocation,static_cast<GLint>(mesh.alphaMode));
+            glUniform1f(session->gpu.alphaScaleLocation,mesh.alphaScale);
+            glUniform1f(session->gpu.shaderStrengthLocation,mesh.shaderStrength);
+            glUniform1f(session->gpu.specularPowerLocation,mesh.specularPower);
+            glBindTexture(GL_TEXTURE_2D,mesh.textured?mesh.texture:0);
+            glDrawElements(GL_TRIANGLES,mesh.indexCount,GL_UNSIGNED_INT,
+                reinterpret_cast<const void*>(static_cast<uintptr_t>(mesh.indexOffsetBytes)));
         }
     };
-    drawPass(false);
-    drawPass(true);
+    drawPass(0);drawPass(1);drawPass(2);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glBindVertexArray(0);
