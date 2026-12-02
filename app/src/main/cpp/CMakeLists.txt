@@ -56,6 +56,7 @@ set(MONKEY_TOOL_CORE_SOURCES
 
 add_library(monkeytool_android SHARED
     native_bridge.cpp
+    rr3_viewer_bridge.cpp
     ${MONKEY_TOOL_CORE_SOURCES}
     ${LZHAM_SOURCES}
     ${THIRDPARTY_SOURCES}
