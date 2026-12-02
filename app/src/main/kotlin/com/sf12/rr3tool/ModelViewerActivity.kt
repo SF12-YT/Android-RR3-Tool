@@ -154,7 +154,7 @@ class ModelViewerActivity : Activity() {
         worker.execute {
             try {
                 val found = if (!rootPath.isNullOrBlank()) {
-                    val listing = runRootCommand("find \${shellQuote(rootPath)} -type f -print")
+                    val listing = runRootCommand("find ${shellQuote(rootPath)} -type f -print")
                     GameDataBrowser.fromRootListingForViewer(rootPath, listing)
                 } else {
                     GameDataBrowser.scanViewer(contentResolver, Uri.parse(tree!!))
@@ -167,7 +167,7 @@ class ModelViewerActivity : Activity() {
                     assets = found
                     carModels = models
                     showProgress(false)
-                    setStatus("Indexed \${found.size} model and texture assets · \${models.size} exterior models")
+                    setStatus("Indexed ${found.size} model and texture assets · ${models.size} exterior models")
                     if (models.isEmpty()) {
                         detailView.text = "No exterior .m3g car models were found. Check that the selected folder is the RR3 .depot."
                     } else {
@@ -221,7 +221,7 @@ class ModelViewerActivity : Activity() {
         imageView.setImageDrawable(null)
         detailView.text = entry.relativePath
         showProgress(true)
-        setStatus("Loading \${entry.name}…")
+        setStatus("Loading ${entry.name}…")
         worker.execute {
             var newHandle = 0L
             try {
@@ -290,7 +290,7 @@ class ModelViewerActivity : Activity() {
                 mainHandler.post {
                     if (destroyed) return@post
                     showProgress(false)
-                    setStatus("Loaded \${entry.name}")
+                    setStatus("Loaded ${entry.name}")
                     detailView.text = "$info · textures ready: $loadedTextures" +
                         if (skippedTextures > 0) " · unavailable: $skippedTextures" else ""
                     scheduleRender()
@@ -313,7 +313,7 @@ class ModelViewerActivity : Activity() {
         val carName = modelPath.substringAfterLast('/').removeSuffix(".m3g").removeSuffix("_a")
         return assets.firstOrNull {
             it.name.equals("$carName.liveries.bin", ignoreCase = true) ||
-                it.name.equals("\${carName}_a.liveries.bin", ignoreCase = true)
+                it.name.equals("${carName}_a.liveries.bin", ignoreCase = true)
         } ?: assets.firstOrNull {
             it.name.contains(carName, ignoreCase = true) &&
                 it.name.endsWith(".liveries.bin", ignoreCase = true)
@@ -354,23 +354,23 @@ class ModelViewerActivity : Activity() {
     private fun readAsset(entry: GameDataFile): ByteArray {
         val rootPath = entry.rootPath
         if (!rootPath.isNullOrBlank()) {
-            val process = ProcessBuilder("su", "-c", "cat -- \${shellQuote(rootPath)}").start()
+            val process = ProcessBuilder("su", "-c", "cat -- ${shellQuote(rootPath)}").start()
             val bytes = process.inputStream.use { it.readBytes() }
             val error = process.errorStream.bufferedReader().use { it.readText() }
             val exitCode = process.waitFor()
             if (exitCode != 0) {
                 throw IllegalStateException(
-                    error.trim().ifBlank { "Could not read \${entry.relativePath} with root." }
+                    error.trim().ifBlank { "Could not read ${entry.relativePath} with root." }
                 )
             }
             return bytes
         }
 
         val uri = entry.uri ?: throw IllegalStateException(
-            "No readable URI was stored for \${entry.relativePath}."
+            "No readable URI was stored for ${entry.relativePath}."
         )
         return contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Could not open \${entry.relativePath}.")
+            ?: throw IllegalStateException("Could not open ${entry.relativePath}.")
     }
 
     private fun runRootCommand(command: String): String {
