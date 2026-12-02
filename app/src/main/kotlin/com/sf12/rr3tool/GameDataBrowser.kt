@@ -69,6 +69,100 @@ internal object GameDataBrowser {
         return result.sortedBy { it.relativePath.lowercase() }
     }
 
+    /**
+     * Viewer-only scan. Unlike the normal data browser, the renderer needs the
+     * hidden model, hardpoint, animation and texture assets as well.
+     */
+    fun fromRootListingForViewer(rootPath: String, listing: String): List<GameDataFile> {
+        val root = rootPath.trimEnd('/')
+        val result = ArrayList<GameDataFile>()
+        for (rawLine in listing.lineSequence()) {
+            val absolutePath = rawLine.trim()
+            if (absolutePath.isEmpty() || !absolutePath.startsWith(root + "/")) continue
+            val relativePath = absolutePath.removePrefix(root + "/")
+            if (relativePath.isEmpty()) continue
+            val name = relativePath.substringAfterLast('/')
+            if (!isViewerAsset(name)) continue
+            result.add(
+                GameDataFile(
+                    name = name,
+                    relativePath = relativePath,
+                    uri = null,
+                    sizeBytes = -1L,
+                    rootPath = absolutePath
+                )
+            )
+            if (result.size >= MAX_FILES) {
+                throw IllegalStateException("The RR3 depot contains more than $MAX_FILES viewer assets.")
+            }
+        }
+        return result.sortedBy { it.relativePath.lowercase() }
+    }
+
+    fun scanViewer(resolver: ContentResolver, treeUri: Uri): List<GameDataFile> {
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
+        val depot = if (rootName.equals(".depot", ignoreCase = true)) {
+            Folder(rootId, "", 0)
+        } else {
+            findDepotFolder(resolver, treeUri, rootId)
+                ?: throw IllegalStateException(
+                    "No .depot folder was found below the selected folder. Select the RR3 files/.depot folder directly."
+                )
+        }
+
+        val result = ArrayList<GameDataFile>()
+        val queue = ArrayDeque<Folder>()
+        val visitedFolders = HashSet<String>()
+        queue.add(depot)
+
+        while (queue.isNotEmpty()) {
+            val folder = queue.removeFirst()
+            if (!visitedFolders.add(folder.documentId)) continue
+
+            for (child in children(resolver, treeUri, folder.documentId)) {
+                val path = if (folder.path.isEmpty()) child.name else folder.path + "/" + child.name
+                if (child.isDirectory) {
+                    if (folder.depth < 128) queue.add(Folder(child.documentId, path, folder.depth + 1))
+                    continue
+                }
+                if (!isViewerAsset(child.name)) continue
+                result.add(
+                    GameDataFile(
+                        name = child.name,
+                        relativePath = path,
+                        uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId),
+                        sizeBytes = child.sizeBytes
+                    )
+                )
+                if (result.size >= MAX_FILES) {
+                    throw IllegalStateException(
+                        "The RR3 folder contains more than $MAX_FILES viewer assets. Select the .depot folder directly."
+                    )
+                }
+            }
+        }
+        return result.sortedBy { it.relativePath.lowercase() }
+    }
+
+    private fun isViewerAsset(name: String): Boolean {
+        val lower = name.lowercase()
+        if (lower.endsWith(".liveries.bin")) return true
+
+        var effective = lower
+        repeat(2) {
+            when {
+                effective.endsWith(".bin") -> effective = effective.removeSuffix(".bin")
+                effective.endsWith(".z") -> effective = effective.removeSuffix(".z")
+            }
+        }
+        val extension = effective.substringAfterLast('.', "")
+        return extension in setOf(
+            "m3g", "points", "banim",
+            "dds", "pvr", "png", "jpg", "jpeg", "bmp", "tga", "ktx", "astc"
+        )
+    }
+
     fun scan(resolver: ContentResolver, treeUri: Uri): List<GameDataFile> {
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
