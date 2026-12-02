@@ -3407,7 +3407,7 @@ void main() {
 }
 )GLSL";
 
-    std::string shaderError;    std::string shaderError;
+    std::string shaderError;
     GLuint vertex = compileViewerShader(GL_VERTEX_SHADER, vertexSource, shaderError);
     if (!vertex) return toJava(env, shaderError);
     GLuint fragment = compileViewerShader(GL_FRAGMENT_SHADER, fragmentSource, shaderError);
