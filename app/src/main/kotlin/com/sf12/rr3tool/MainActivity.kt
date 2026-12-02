@@ -440,12 +440,7 @@ class MainActivity : Activity() {
             setPadding(dp(10), dp(10), dp(10), dp(8))
             setBackgroundColor(UiPalette.surface)
         }
-        val viewerSidebarScroll = ScrollView(this).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            addView(rr3ViewerSidebar)
-        }
-        rr3ViewerScreen.addView(viewerSidebarScroll, LinearLayout.LayoutParams(
+        rr3ViewerScreen.addView(rr3ViewerSidebar, LinearLayout.LayoutParams(
             dp(264), LinearLayout.LayoutParams.MATCH_PARENT
         ))
         rr3ViewerScreenHost = FrameLayout(this).apply {
@@ -4816,6 +4811,7 @@ class MainActivity : Activity() {
     private fun renderCamTweaksEditor(name: String, bytes: ByteArray) {
         try {
             val decoded = CamTweaksV5.parse(bytes)
+            rr3ViewerScreenStatus.text = "Loaded $name · ${decoded.modes.size} camera modes · ${decoded.transforms.size} car transforms"
             currentCamTweaksOriginal = bytes.copyOf()
             currentCamTweaksWorking = bytes.copyOf()
             currentCamTweaksDecoded = decoded
