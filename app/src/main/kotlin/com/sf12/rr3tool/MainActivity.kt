@@ -4909,8 +4909,6 @@ class MainActivity : Activity() {
             }
             var selectedTransform: CamTweaksV5.CarTransform? = null
             var selectedPreviewMode: CamTweaksV5.ModeDefinition? = null
-            var diagnosticVariant = 0
-            var diagnosticButton: TextView? = null
             var selectMode: ((CamTweaksV5.ModeDefinition, CamTweaksV5.CarTransform?) -> Unit)? = null
 
             fun cameraModeName(id: Int): String = when (id) {
@@ -5014,42 +5012,30 @@ class MainActivity : Activity() {
                 val qw = q[3] / qLength
                 val p = transform.position
 
-                // Diagnostic candidates: raw, /32, /256 and /2048 scales;
-                // model axes or RR3 file-to-model axes; local -Z/+Z forward;
-                // direct and inverse quaternion rotation.
-                // The (x, z, -y) conversion is proven for RR3 .points data,
-                // but remains a hypothesis for camTweaks.dat.
-                val scaleIndex = diagnosticVariant / 8
-                val poseVariant = diagnosticVariant % 8
-                val mappedCoordinates = poseVariant >= 4
-                val orientationVariant = poseVariant % 4
-                val inverseRotation = orientationVariant >= 2
-                val scale = when (scaleIndex) {
-                    0 -> 1f
-                    1 -> 1f / 32f
-                    2 -> 1f / 256f
-                    else -> 1f / 2048f
-                }
-                val forwardAxis = if (orientationVariant % 2 == 0) -1f else 1f
-                val rotationX = if (inverseRotation) -qx else qx
-                val rotationY = if (inverseRotation) -qy else qy
-                val rotationZ = if (inverseRotation) -qz else qz
+                // RR3's native camera diagnostics convert the stored camera
+                // position to 3ds Max as (x, -z, y) / 32. Monkey Tool's
+                // measured RR3 file-to-model conversion is the inverse basis:
+                // (x, z, -y) / 32. Apply that same measured conversion here.
+                // Direction is a vector, so it uses the same basis without
+                // the positional 1/32 scale.
+                //
+                // RR3 camera poses use the camera's local -Z viewing axis;
+                // rotate it by the stored X,Y,Z,W quaternion, then convert
+                // that direction into the viewer's model axes.
                 val rotatedForward = rotateByQuaternion(
-                    0f, 0f, forwardAxis,
-                    rotationX, rotationY, rotationZ, qw
+                    0f, 0f, -1f,
+                    qx, qy, qz, qw
                 )
-                val forward = if (mappedCoordinates) {
-                    floatArrayOf(rotatedForward[0], rotatedForward[2], -rotatedForward[1])
-                } else {
-                    rotatedForward
-                }
-                // Apply scale and, when selected, the RR3 file-to-model basis
-                // to the actual camera eye as well as to its forward vector.
-                val eye = if (mappedCoordinates) {
-                    floatArrayOf(p[0] * scale, p[2] * scale, -p[1] * scale)
-                } else {
-                    floatArrayOf(p[0] * scale, p[1] * scale, p[2] * scale)
-                }
+                val eye = floatArrayOf(
+                    p[0] / 32f,
+                    p[2] / 32f,
+                    -p[1] / 32f
+                )
+                val forward = floatArrayOf(
+                    rotatedForward[0],
+                    rotatedForward[2],
+                    -rotatedForward[1]
+                )
                 val forwardLength = kotlin.math.sqrt(
                     forward[0] * forward[0] +
                         forward[1] * forward[1] +
@@ -5087,29 +5073,12 @@ class MainActivity : Activity() {
                     transform.recordIndex + 1,
                     values[4]
                 )
-                val scaleLabel = when (scaleIndex) {
-                    0 -> "raw"
-                    1 -> "/32"
-                    2 -> "/256"
-                    else -> "/2048"
-                }
-                val axisLabel = if (orientationVariant % 2 == 0) "-Z" else "+Z"
                 camTweaksTransformStatus.text = String.format(
                     Locale.US,
-                    "TEST %d/32 · %s · %s axes · %s quaternion · forward %s · eye (%.3f, %.3f, %.3f) · target (%.3f, %.3f, %.3f) · Q (%.4f, %.4f, %.4f, %.4f)",
-                    diagnosticVariant + 1, scaleLabel,
-                    if (mappedCoordinates) "file→model" else "model",
-                    if (inverseRotation) "inverse" else "direct", axisLabel,
-                    eye[0], eye[1], eye[2], target[0], target[1], target[2],
-                    q[0], q[1], q[2], q[3]
+                    "RR3 model-space pose · position /32 · axes (x, z, -y) · local -Z · eye (%.3f, %.3f, %.3f) · target (%.3f, %.3f, %.3f)",
+                    eye[0], eye[1], eye[2], target[0], target[1], target[2]
                 )
             }
-            diagnosticButton = compactOverlayButton("Test pose 1/32") {
-                diagnosticVariant = (diagnosticVariant + 1) % 32
-                diagnosticButton?.text = "Test pose " + (diagnosticVariant + 1) + "/32"
-                selectedPreviewMode?.let { mode -> applyModePreview(mode, selectedTransform) }
-            }
-            panel.addView(diagnosticButton, matchWrap(top = 2, bottom = 2))
             selectMode = { mode, transformOverride ->
                 selectedPreviewMode = mode
                 selectedCamTweaksRecordOffset = mode.recordOffset
