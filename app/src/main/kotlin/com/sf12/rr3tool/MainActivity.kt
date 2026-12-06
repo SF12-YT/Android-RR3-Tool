@@ -1200,7 +1200,7 @@ class MainActivity : Activity() {
                         donorEntry = selected
                         donorLabel.text = selected.relativePath
                         val guessedFolder = selected.name.substringAfter('_').substringBefore(".bin.nct")
-                        if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_\${guessedFolder}_new")
+                        if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
                         Thread {
                             try {
                                 val identity = readCarIdentity(selected)
@@ -1284,7 +1284,7 @@ class MainActivity : Activity() {
                 val rootPath = preferences.getString("game_data_root_dir", null)
                 val stored = preferences.getString("game_data_tree", null)
                 val allAssets = if (!rootPath.isNullOrBlank()) {
-                    val listing = runRootCommand("find \${shellQuote(rootPath)} -type f -print")
+                    val listing = runRootCommand("find ${shellQuote(rootPath)} -type f -print")
                     GameDataBrowser.fromRootListing(rootPath, listing, includeVisualAssets = true)
                 } else if (!stored.isNullOrBlank()) {
                     GameDataBrowser.scan(contentResolver, Uri.parse(stored), includeVisualAssets = true)
@@ -1294,12 +1294,12 @@ class MainActivity : Activity() {
                 val donorId = donorEntry.name.substringBefore('_')
                 val required = allAssets.filter { entry ->
                     val path = entry.relativePath.replace('\\', '/')
-                    path.startsWith("vehicles/data/") || path.startsWith("vehicles/\${donorFolder}/") ||
+                    path.startsWith("vehicles/data/") || path.startsWith("vehicles/${donorFolder}/") ||
                         path == "gametext.txt" || path == "asset_list_base.txtCache.txt" ||
                         (!path.contains('/') && path.substringAfterLast('/').lowercase().let { it.startsWith("text_") && it.endsWith(".txt") }) ||
-                        (path.startsWith("audio/Vehicles/") && path.substringAfterLast('/').contains("id_\${donorId}_"))
+                        (path.startsWith("audio/Vehicles/") && path.substringAfterLast('/').contains("id_${donorId}_"))
                 }
-                if (required.none { it.relativePath.startsWith("vehicles/\${donorFolder}/") }) {
+                if (required.none { it.relativePath.startsWith("vehicles/${donorFolder}/") }) {
                     throw IllegalStateException("The donor's complete vehicle folder was not found. Re-index the full .depot folder, including model and texture assets.")
                 }
                 assetRoot.mkdirs(); outputRoot.mkdirs()
@@ -1319,12 +1319,12 @@ class MainActivity : Activity() {
                 pendingTransformedData = null
                 pendingTransformedFile?.delete()
                 pendingTransformedFile = zipFile
-                pendingTransformedName = "\${folder}_rr3_car_package.zip"
+                pendingTransformedName = "${folder}_rr3_car_package.zip"
                 pendingOutputForDataEditor = false
                 pendingOutputForBrowser = false
                 pendingOutputForCarEditor = true
                 runOnUiThread {
-                    carEditorStatus.text = "Created \${result.optInt("files")} files. Choose where to save the ZIP package.\n" + result.optString("report")
+                    carEditorStatus.text = "Created ${result.optInt("files")} files. Choose where to save the ZIP package.\n" + result.optString("report")
                     launchRr3OutputPicker()
                 }
             } catch (e: Exception) {
