@@ -38,7 +38,7 @@ internal object GameDataBrowser {
         "png", "jpg", "jpeg", "bmp", "tga", "points", "banim"
     )
 
-    fun fromRootListing(rootPath: String, listing: String): List<GameDataFile> {
+    fun fromRootListing(rootPath: String, listing: String, includeVisualAssets: Boolean = false): List<GameDataFile> {
         val root = rootPath.trimEnd('/')
         val result = ArrayList<GameDataFile>()
         for (rawLine in listing.lineSequence()) {
@@ -50,7 +50,7 @@ internal object GameDataBrowser {
             val effectiveName = name.removeSuffixIgnoreCase(".bin")
                 .removeSuffixIgnoreCase(".z")
             val extension = effectiveName.substringAfterLast('.', "").lowercase()
-            if (extension in excludedExtensions) continue
+            if (!includeVisualAssets && extension in excludedExtensions) continue
             result.add(
                 GameDataFile(
                     name = name,
@@ -69,7 +69,7 @@ internal object GameDataBrowser {
         return result.sortedBy { it.relativePath.lowercase() }
     }
 
-    fun scan(resolver: ContentResolver, treeUri: Uri): List<GameDataFile> {
+    fun scan(resolver: ContentResolver, treeUri: Uri, includeVisualAssets: Boolean = false): List<GameDataFile> {
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
         val depot = if (rootName.equals(".depot", ignoreCase = true)) {
@@ -102,7 +102,7 @@ internal object GameDataBrowser {
                 val effectiveName = child.name.removeSuffixIgnoreCase(".bin")
                     .removeSuffixIgnoreCase(".z")
                 val extension = effectiveName.substringAfterLast('.', "").lowercase()
-                if (extension in excludedExtensions) continue
+                if (!includeVisualAssets && extension in excludedExtensions) continue
 
                 result.add(
                     GameDataFile(
