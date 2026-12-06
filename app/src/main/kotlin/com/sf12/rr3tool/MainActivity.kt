@@ -27,6 +27,8 @@ import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.io.BufferedReader
 import java.io.Closeable
 import java.text.SimpleDateFormat
@@ -489,6 +491,10 @@ class MainActivity : Activity() {
         carCard.addView(
             actionButton("Choose car data (.bin.nct)") { chooseCarEditorFile() },
             matchWrap(top = 12)
+        )
+        carCard.addView(
+            actionButton("Create a new car") { showNewCarCreatorDialog() },
+            matchWrap(top = 9)
         )
         carEditorStatus = text("No car data file opened.", 12, 0xFF9BAFC5.toInt())
         carCard.addView(carEditorStatus, matchWrap(top = 10))
@@ -1167,6 +1173,170 @@ class MainActivity : Activity() {
             row.addView(text(label, 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap())
             row.addView(text(value.ifBlank { "—" }, 14, Color.WHITE), matchWrap(top = 3))
         }
+    }
+
+    private fun showNewCarCreatorDialog() {
+        val candidates = indexedGameFiles.filter {
+            it.relativePath.replace('\\', '/').lowercase().matches(Regex("""vehicles/data/\d+_.+\.bin\.nct"""))
+        }
+        if (candidates.isEmpty()) {
+            carEditorStatus.text = "Index the RR3 .depot folder first. The new-car creator needs the vehicle registry and donor assets."
+            return
+        }
+        var donorEntry: GameDataFile? = null
+        val folderInput = EditText(this).apply { setSingleLine(true); setText("2026_new_car"); hint = "2026_make_model" }
+        val makeInput = EditText(this).apply { setSingleLine(true); hint = "Manufacturer / brand" }
+        val makeKeyInput = EditText(this).apply { setSingleLine(true); hint = "Manufacturer key (optional)" }
+        val modelInput = EditText(this).apply { setSingleLine(true); hint = "Model name" }
+        val donorLabel = text("No donor selected", 12, 0xFFB7C8D9.toInt())
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(text("A donor supplies the base data, vehicle assets, liveries and supporting records. The new car receives its own registry entry.", 12, 0xFF9BAFC5.toInt()), matchWrap(bottom = 10))
+            addView(actionButton("Choose donor vehicle") {
+                AlertDialog.Builder(this@MainActivity).setTitle("Choose donor vehicle")
+                    .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
+                        val selected = candidates[which]
+                        donorEntry = selected
+                        donorLabel.text = selected.relativePath
+                        val guessedFolder = selected.name.substringAfter('_').substringBefore(".bin.nct")
+                        if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_\${guessedFolder}_new")
+                        Thread {
+                            try {
+                                val identity = readCarIdentity(selected)
+                                runOnUiThread {
+                                    if (makeInput.text.isNullOrBlank()) makeInput.setText(identity.first)
+                                    if (makeKeyInput.text.isNullOrBlank()) makeKeyInput.setText(identity.second)
+                                }
+                            } catch (_: Exception) {}
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }, matchWrap(bottom = 5))
+            addView(donorLabel, matchWrap(bottom = 10))
+            addView(text("New vehicle folder", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
+            addView(folderInput, matchWrap(bottom = 9))
+            addView(text("Brand", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
+            addView(makeInput, matchWrap(bottom = 5))
+            addView(actionButton("Select an existing brand") {
+                AlertDialog.Builder(this@MainActivity).setTitle("Choose a vehicle whose brand to reuse")
+                    .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
+                        Thread {
+                            try {
+                                val identity = readCarIdentity(candidates[which])
+                                runOnUiThread { makeInput.setText(identity.first); makeKeyInput.setText(identity.second) }
+                            } catch (e: Exception) {
+                                runOnUiThread { carEditorStatus.text = e.message ?: "Could not read the selected brand." }
+                            }
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }, matchWrap(bottom = 5))
+            addView(text("Manufacturer key (optional for an existing brand)", 11, 0xFF8FA4BA.toInt()), matchWrap(bottom = 3))
+            addView(makeKeyInput, matchWrap(bottom = 9))
+            addView(text("Model name", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
+            addView(modelInput, matchWrap(bottom = 8))
+            addView(text("For a new brand, enter a unique manufacturer key. Its localized display strings will need validation against the game's language files.", 11, 0xFF8FA4BA.toInt()), matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Create a new RR3 car")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Build car package", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val donor = donorEntry
+                val folder = folderInput.text.toString().trim().lowercase(Locale.ROOT)
+                val make = makeInput.text.toString().trim()
+                val makeKey = makeKeyInput.text.toString().trim()
+                val model = modelInput.text.toString().trim()
+                if (donor == null) { carEditorStatus.text = "Choose a donor vehicle first."; return@setOnClickListener }
+                if (!folder.matches(Regex("""\d{4}_[a-z0-9_-]+"""))) {
+                    carEditorStatus.text = "Folder must use YYYY_make_model with lowercase letters, numbers, underscores or hyphens."
+                    return@setOnClickListener
+                }
+                if (model.isBlank()) { carEditorStatus.text = "Enter the new car's model name."; return@setOnClickListener }
+                dialog.dismiss()
+                createNewCarPackage(donor, folder, make, makeKey, model)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun readCarIdentity(entry: GameDataFile): Pair<String, String> {
+        val payload = JSONObject(NativeBridge.nativeInspectRr3Car(readGameFile(entry)))
+        if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not inspect the selected vehicle."))
+        var make = ""; var key = ""
+        val fields = payload.optJSONArray("fields") ?: return make to key
+        for (i in 0 until fields.length()) {
+            val field = fields.optJSONObject(i) ?: continue
+            when (field.optString("key")) {
+                "make" -> make = field.optString("value")
+                "make_key" -> key = field.optString("value")
+            }
+        }
+        return make to key
+    }
+
+    private fun createNewCarPackage(donorEntry: GameDataFile, folder: String, make: String, makeKey: String, model: String) {
+        carEditorStatus.text = "Preparing the complete RR3 asset index…"
+        Thread {
+            val assetRoot = newCacheFile("rr3-newcar-assets")
+            val outputRoot = newCacheFile("rr3-newcar-output")
+            val zipFile = newCacheFile("rr3-newcar-package", ".zip")
+            try {
+                val rootPath = preferences.getString("game_data_root_dir", null)
+                val stored = preferences.getString("game_data_tree", null)
+                val allAssets = if (!rootPath.isNullOrBlank()) {
+                    val listing = runRootCommand("find \${shellQuote(rootPath)} -type f -print")
+                    GameDataBrowser.fromRootListing(rootPath, listing, includeVisualAssets = true)
+                } else if (!stored.isNullOrBlank()) {
+                    GameDataBrowser.scan(contentResolver, Uri.parse(stored), includeVisualAssets = true)
+                } else throw IllegalStateException("Choose and index the RR3 .depot folder first.")
+
+                val donorFolder = donorEntry.name.substringAfter('_').substringBefore(".bin.nct")
+                val donorId = donorEntry.name.substringBefore('_')
+                val required = allAssets.filter { entry ->
+                    val path = entry.relativePath.replace('\\', '/')
+                    path.startsWith("vehicles/data/") || path.startsWith("vehicles/\${donorFolder}/") ||
+                        path == "gametext.txt" || path == "asset_list_base.txtCache.txt" ||
+                        (!path.contains('/') && path.substringAfterLast('/').lowercase().let { it.startsWith("text_") && it.endsWith(".txt") }) ||
+                        (path.startsWith("audio/Vehicles/") && path.substringAfterLast('/').contains("id_\${donorId}_"))
+                }
+                if (required.none { it.relativePath.startsWith("vehicles/\${donorFolder}/") }) {
+                    throw IllegalStateException("The donor's complete vehicle folder was not found. Re-index the full .depot folder, including model and texture assets.")
+                }
+                assetRoot.mkdirs(); outputRoot.mkdirs()
+                for (entry in required) copyGameFileToFile(entry, File(assetRoot, entry.relativePath))
+                val assetPaths = allAssets.map { it.relativePath.replace('\\', '/') }.distinct().toTypedArray()
+                val result = JSONObject(NativeBridge.nativeCreateRr3CarPackage(
+                    assetRoot.absolutePath, assetPaths, donorFolder, folder, make, makeKey, model, outputRoot.absolutePath
+                ))
+                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "The RR3 new-car creator failed."))
+                ZipOutputStream(FileOutputStream(zipFile)).use { zip ->
+                    outputRoot.walkTopDown().filter { it.isFile }.forEach { file ->
+                        zip.putNextEntry(ZipEntry(file.relativeTo(outputRoot).invariantSeparatorsPath))
+                        FileInputStream(file).use { it.copyTo(zip, 512 * 1024) }
+                        zip.closeEntry()
+                    }
+                }
+                pendingTransformedData = null
+                pendingTransformedFile?.delete()
+                pendingTransformedFile = zipFile
+                pendingTransformedName = "\${folder}_rr3_car_package.zip"
+                pendingOutputForDataEditor = false
+                pendingOutputForBrowser = false
+                pendingOutputForCarEditor = true
+                runOnUiThread {
+                    carEditorStatus.text = "Created \${result.optInt("files")} files. Choose where to save the ZIP package.\n" + result.optString("report")
+                    launchRr3OutputPicker()
+                }
+            } catch (e: Exception) {
+                zipFile.delete()
+                runOnUiThread { carEditorStatus.text = e.message ?: "Could not create the new car package." }
+            } catch (e: OutOfMemoryError) {
+                zipFile.delete()
+                runOnUiThread { carEditorStatus.text = "Android ran out of memory while preparing donor assets. No game files were changed." }
+            } finally {
+                assetRoot.deleteRecursively(); outputRoot.deleteRecursively()
+            }
+        }.start()
     }
 
     private fun chooseCarEditorFile() {
