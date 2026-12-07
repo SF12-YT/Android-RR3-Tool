@@ -1150,7 +1150,8 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
     jstring donorText, jstring folderText, jstring makeText, jstring makeKeyText,
-    jstring modelText, jstring outputRootText) {
+    jstring modelText, jstring outputRootText, jstring exteriorModelText,
+    jstring interiorModelText) {
     const std::string assetRoot = fromJava(env, assetRootText);
     const std::string donor = fromJava(env, donorText);
     const std::string folder = fromJava(env, folderText);
@@ -1158,6 +1159,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
     const std::string makeKey = fromJava(env, makeKeyText);
     const std::string model = fromJava(env, modelText);
     const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string exteriorModel = fromJava(env, exteriorModelText);
+    const std::string interiorModel = fromJava(env, interiorModelText);
     if (assetRoot.empty() || outputRoot.empty() || donor.empty() || folder.empty())
         return toJava(env, errorJson("The donor, new folder name, or working directory is missing."));
     if (!assetPathsArray)
@@ -1208,6 +1211,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
             job.makeKey = "CAR_MANUFACTURER_" + slug;
         }
         job.modelName = model;
+        job.modelPath = exteriorModel;
+        job.interiorPath = interiorModel;
 
         std::vector<nfsnl::Rr3CarOutput> outputs;
         std::string report;

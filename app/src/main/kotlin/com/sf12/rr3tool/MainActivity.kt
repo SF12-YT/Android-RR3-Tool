@@ -37,6 +37,15 @@ import java.util.Locale
 
 class MainActivity : Activity() {
     private data class CareerTextPage(val label: String, val text: String)
+    private data class NewCarDraft(
+        val donor: GameDataFile,
+        val folder: String,
+        val make: String,
+        val makeKey: String,
+        val model: String,
+        var exteriorModel: File? = null,
+        var interiorModel: File? = null
+    )
 
     /**
      * Reads the editable career text file in small record groups. The original
@@ -169,6 +178,8 @@ class MainActivity : Activity() {
     private val requestCarEditorInput = 1106
     private val requestCareerInspectorInput = 1107
     private val requestTrackInspectorInput = 1108
+    private val requestNewCarExteriorModel = 1109
+    private val requestNewCarInteriorModel = 1110
 
     private lateinit var gameDataValue: TextView
     private lateinit var gameFilesStatus: TextView
@@ -206,6 +217,7 @@ class MainActivity : Activity() {
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
     private val carFieldInputs = linkedMapOf<String, EditText>()
+    private var pendingNewCarDraft: NewCarDraft? = null
 
     private val preferences by lazy {
         getSharedPreferences("rr3_tool", MODE_PRIVATE)
@@ -1217,6 +1229,11 @@ class MainActivity : Activity() {
             addView(folderInput, matchWrap(bottom = 9))
             addView(text("Brand", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
             addView(makeInput, matchWrap(bottom = 5))
+            addView(actionButton("Add a new brand") {
+                makeInput.setText("")
+                makeKeyInput.setText("")
+                makeInput.requestFocus()
+            }, matchWrap(bottom = 5))
             addView(actionButton("Select an existing brand") {
                 AlertDialog.Builder(this@MainActivity).setTitle("Choose a vehicle whose brand to reuse")
                     .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
@@ -1253,10 +1270,95 @@ class MainActivity : Activity() {
                 }
                 if (model.isBlank()) { carEditorStatus.text = "Enter the new car's model name."; return@setOnClickListener }
                 dialog.dismiss()
-                createNewCarPackage(donor, folder, make, makeKey, model)
+                pendingNewCarDraft = NewCarDraft(donor, folder, make, makeKey, model)
+                showNewCarModelOptions()
             }
         }
         dialog.show()
+    }
+
+    private fun showNewCarModelOptions() {
+        val draft = pendingNewCarDraft ?: return
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(
+                text(
+                    "Import OBJ or FBX models to replace the donor's exterior and/or interior. Leave either one empty to retain that donor model. The importer builds RR3 M3G output using the donor's material and mesh structure.",
+                    12,
+                    0xFF9BAFC5.toInt()
+                ),
+                matchWrap(bottom = 12)
+            )
+            addView(text("Exterior: " + (draft.exteriorModel?.name ?: "donor model retained"), 12, 0xFFB7C8D9.toInt()), matchWrap(bottom = 5))
+            addView(actionButton("Import exterior model (.obj / .fbx)") {
+                chooseNewCarModel(requestNewCarExteriorModel)
+            }, matchWrap(bottom = 10))
+            addView(text("Interior: " + (draft.interiorModel?.name ?: "donor interior retained"), 12, 0xFFB7C8D9.toInt()), matchWrap(bottom = 5))
+            addView(actionButton("Import interior model (.obj / .fbx)") {
+                chooseNewCarModel(requestNewCarInteriorModel)
+            }, matchWrap(bottom = 8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Optional model imports")
+            .setView(content)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Build car package", null)
+            .create()
+        dialog.setOnCancelListener {
+            pendingNewCarDraft?.exteriorModel?.delete()
+            pendingNewCarDraft?.interiorModel?.delete()
+            pendingNewCarDraft = null
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                pendingNewCarDraft = null
+                dialog.dismiss()
+                createNewCarPackage(draft, draft.exteriorModel, draft.interiorModel)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun chooseNewCarModel(requestCode: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(intent, requestCode)
+    }
+
+    private fun importNewCarModel(uri: Uri, requestCode: Int) {
+        val draft = pendingNewCarDraft ?: return
+        Thread {
+            var staged: File? = null
+            try {
+                val name = displayName(uri)
+                val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (extension !in setOf("obj", "fbx")) {
+                    throw IllegalArgumentException("Choose an OBJ or FBX model file.")
+                }
+                staged = newCacheFile("rr3-newcar-model", ".$extension")
+                copyUriToFile(uri, staged!!)
+                runOnUiThread {
+                    if (requestCode == requestNewCarExteriorModel) {
+                        draft.exteriorModel?.delete()
+                        draft.exteriorModel = staged
+                    } else {
+                        draft.interiorModel?.delete()
+                        draft.interiorModel = staged
+                    }
+                    showNewCarModelOptions()
+                }
+            } catch (e: Exception) {
+                staged?.delete()
+                runOnUiThread {
+                    carEditorStatus.text = e.message ?: "Could not import the selected model."
+                    showNewCarModelOptions()
+                }
+            }
+        }.start()
     }
 
     private fun readCarIdentity(entry: GameDataFile): Pair<String, String> {
@@ -1274,7 +1376,15 @@ class MainActivity : Activity() {
         return make to key
     }
 
-    private fun createNewCarPackage(donorEntry: GameDataFile, folder: String, make: String, makeKey: String, model: String) {
+    private fun createNewCarPackage(
+        donorEntry: GameDataFile,
+        folder: String,
+        make: String,
+        makeKey: String,
+        model: String,
+        exteriorModel: File?,
+        interiorModel: File?
+    ) {
         carEditorStatus.text = "Preparing the complete RR3 asset index…"
         Thread {
             val assetRoot = newCacheFile("rr3-newcar-assets")
@@ -1306,7 +1416,8 @@ class MainActivity : Activity() {
                 for (entry in required) copyGameFileToFile(entry, File(assetRoot, entry.relativePath))
                 val assetPaths = allAssets.map { it.relativePath.replace('\\', '/') }.distinct().toTypedArray()
                 val result = JSONObject(NativeBridge.nativeCreateRr3CarPackage(
-                    assetRoot.absolutePath, assetPaths, donorFolder, folder, make, makeKey, model, outputRoot.absolutePath
+                    assetRoot.absolutePath, assetPaths, donorFolder, folder, make, makeKey, model,
+                    outputRoot.absolutePath, exteriorModel?.absolutePath ?: "", interiorModel?.absolutePath ?: ""
                 ))
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "The RR3 new-car creator failed."))
                 ZipOutputStream(FileOutputStream(zipFile)).use { zip ->
@@ -1335,6 +1446,8 @@ class MainActivity : Activity() {
                 runOnUiThread { carEditorStatus.text = "Android ran out of memory while preparing donor assets. No game files were changed." }
             } finally {
                 assetRoot.deleteRecursively(); outputRoot.deleteRecursively()
+                exteriorModel?.delete()
+                interiorModel?.delete()
             }
         }.start()
     }
@@ -2436,6 +2549,10 @@ class MainActivity : Activity() {
         }
         if (requestCode == requestTrackInspectorInput) {
             openTrackInspectorFile(uri)
+            return
+        }
+        if (requestCode == requestNewCarExteriorModel || requestCode == requestNewCarInteriorModel) {
+            importNewCarModel(uri, requestCode)
             return
         }
         val accessFlags = data.flags and (

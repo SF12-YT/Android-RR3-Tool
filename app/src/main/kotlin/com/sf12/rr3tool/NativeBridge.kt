@@ -33,7 +33,9 @@ internal object NativeBridge {
         make: String,
         makeKey: String,
         model: String,
-        outputRoot: String
+        outputRoot: String,
+        exteriorModelPath: String,
+        interiorModelPath: String
     ): String
 
     external fun nativeSetRr3CarField(input: ByteArray, key: String, value: String): ByteArray?
