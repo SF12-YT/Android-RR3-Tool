@@ -5471,14 +5471,14 @@ class MainActivity : Activity() {
 
     private fun confirmRemoveCar(car: Rr3IndexedCar) {
         val folder = car.modelFolder.trim().replace('\\', '/')
-        if (folder.isBlank() || '/' in folder || folder.contains("..")) {
+        if (folder.isBlank() || folder in setOf("data", "livery") || '/' in folder || folder.contains("..")) {
             carEditorStatus.text = "Removal blocked: this car has an invalid model-folder mapping."
             return
         }
         AlertDialog.Builder(this)
             .setTitle("Remove ${car.displayName}?")
             .setMessage(
-                "This permanently removes the car's folders:\n\n" +
+                "This permanently removes the car's folders and data file:\n\n" +
                     "vehicles/$folder/\n" +
                     "vehicles/livery/$folder/\n" +
                     "vehicles/data/${car.id}_${car.dataFolder.substringAfterLast('/')}.bin.nct\n\n" +
