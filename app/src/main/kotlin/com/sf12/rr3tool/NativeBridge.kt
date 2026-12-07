@@ -25,6 +25,19 @@ internal object NativeBridge {
 
     external fun nativeInspectRr3Car(input: ByteArray): String
 
+    external fun nativeCreateRr3CarPackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        donor: String,
+        folder: String,
+        make: String,
+        makeKey: String,
+        model: String,
+        outputRoot: String,
+        exteriorModelPath: String,
+        interiorModelPath: String
+    ): String
+
     external fun nativeSetRr3CarField(input: ByteArray, key: String, value: String): ByteArray?
 
     external fun nativeGetRr3CarError(): String

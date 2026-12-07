@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -1141,3 +1144,171 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Track(
     return toJava(env, out.str());
 }
 
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jstring donorText, jstring folderText, jstring makeText, jstring makeKeyText,
+    jstring modelText, jstring outputRootText, jstring exteriorModelText,
+    jstring interiorModelText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string donor = fromJava(env, donorText);
+    const std::string folder = fromJava(env, folderText);
+    const std::string make = fromJava(env, makeText);
+    const std::string makeKey = fromJava(env, makeKeyText);
+    const std::string model = fromJava(env, modelText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string exteriorModel = fromJava(env, exteriorModelText);
+    const std::string interiorModel = fromJava(env, interiorModelText);
+    if (assetRoot.empty() || outputRoot.empty() || donor.empty() || folder.empty())
+        return toJava(env, errorJson("The donor, new folder name, or working directory is missing."));
+    if (!assetPathsArray)
+        return toJava(env, errorJson("The indexed RR3 asset list is missing."));
+
+    try {
+        std::vector<std::string> assets;
+        const jsize count = env->GetArrayLength(assetPathsArray);
+        assets.reserve(static_cast<size_t>(count));
+        for (jsize i = 0; i < count; ++i) {
+            auto item = static_cast<jstring>(env->GetObjectArrayElement(assetPathsArray, i));
+            std::string path = fromJava(env, item);
+            if (item) env->DeleteLocalRef(item);
+            if (path.empty() || path[0] == '/' || path.find("..") != std::string::npos)
+                continue;
+            std::replace(path.begin(), path.end(), '\\', '/');
+            assets.push_back(std::move(path));
+        }
+
+        auto read = [&](const std::string& rel, nfsnl::Bytes& bytes) -> bool {
+            if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos) return false;
+            std::string safe = rel;
+            std::replace(safe.begin(), safe.end(), '\\', '/');
+            const std::filesystem::path path = std::filesystem::path(assetRoot) / safe;
+            std::ifstream input(path, std::ios::binary);
+            if (!input) return false;
+            input.seekg(0, std::ios::end);
+            const std::streamoff size = input.tellg();
+            if (size < 0 || static_cast<uint64_t>(size) > (uint64_t(1) << 31)) return false;
+            input.seekg(0, std::ios::beg);
+            bytes.resize(static_cast<size_t>(size));
+            if (size && !input.read(reinterpret_cast<char*>(bytes.data()), size)) return false;
+            return true;
+        };
+
+        nfsnl::Rr3NewCarJob job;
+        job.donor = donor;
+        job.folder = folder;
+        job.make = make;
+        job.makeKey = makeKey;
+        if (job.makeKey.empty() && !make.empty()) {
+            std::string slug;
+            for (unsigned char ch : make) {
+                if (std::isalnum(ch)) slug.push_back(static_cast<char>(std::toupper(ch)));
+                else if (!slug.empty() && slug.back() != '_') slug.push_back('_');
+            }
+            while (!slug.empty() && slug.back() == '_') slug.pop_back();
+            job.makeKey = "CAR_MANUFACTURER_" + slug;
+        }
+        job.modelName = model;
+        job.modelPath = exteriorModel;
+        job.interiorPath = interiorModel;
+
+        std::vector<nfsnl::Rr3CarOutput> outputs;
+        std::string report;
+        if (!nfsnl::rr3AddCar(job, assets, read, outputs, report))
+            return toJava(env, errorJson(report.empty() ? "Monkey Tool could not create the new vehicle." : report));
+
+        // A newly introduced manufacturer needs its own game-text key and
+        // localized value. Existing manufacturer keys are left untouched.
+        if (!job.make.empty() && !job.makeKey.empty()) {
+            auto findOutput = [&](const std::string& path) -> nfsnl::Rr3CarOutput* {
+                for (auto& item : outputs) if (item.path == path) return &item;
+                return nullptr;
+            };
+            auto decodeText = [&](const nfsnl::Bytes& raw, nfsnl::Bytes& plain, bool& wasPlain) -> bool {
+                wasPlain = nfsnl::rr3TextIsPlain(raw.data(), raw.size());
+                if (wasPlain) { plain = raw; return true; }
+                return nfsnl::rr3TextTransform(raw.data(), raw.size(), plain);
+            };
+            auto appendTextLine = [&](nfsnl::Bytes& raw, const std::string& line) -> bool {
+                nfsnl::Bytes plain;
+                bool wasPlain = false;
+                if (!decodeText(raw, plain, wasPlain)) return false;
+                std::string text(plain.begin(), plain.end());
+                bool found = false;
+                size_t start = 0;
+                while (start <= text.size()) {
+                    size_t end = text.find('\n', start);
+                    if (end == std::string::npos) end = text.size();
+                    size_t last = end;
+                    if (last > start && text[last - 1] == '\r') --last;
+                    if (text.compare(start, last - start, line) == 0) { found = true; break; }
+                    if (end == text.size()) break;
+                    start = end + 1;
+                }
+                if (!found) {
+                    if (!text.empty() && text.back() != '\n') text.push_back('\n');
+                    text += line;
+                    text.push_back('\n');
+                }
+                nfsnl::Bytes updated(text.begin(), text.end());
+                if (wasPlain) raw = std::move(updated);
+                else if (!nfsnl::rr3TextTransform(updated.data(), updated.size(), raw)) return false;
+                return true;
+            };
+
+            const std::string makeTextKey = "GAMETEXT_" + job.makeKey;
+            nfsnl::Rr3CarOutput* gameText = findOutput("gametext.txt");
+            if (!gameText) {
+                nfsnl::Bytes original;
+                if (read("gametext.txt", original)) {
+                    outputs.push_back({"gametext.txt", std::move(original), "changed"});
+                    gameText = &outputs.back();
+                }
+            }
+            bool newBrandKey = false;
+            if (gameText) {
+                nfsnl::Bytes before = gameText->data;
+                if (!appendTextLine(gameText->data, makeTextKey))
+                    return toJava(env, errorJson("Could not update the manufacturer key in gametext.txt."));
+                newBrandKey = gameText->data != before;
+            }
+            if (newBrandKey) {
+                for (auto& item : outputs) {
+                    const std::string leaf = std::filesystem::path(item.path).filename().string();
+                    if (item.path.find('/') != std::string::npos ||
+                        leaf.size() < 9 || leaf.compare(0, 5, "text_") != 0 ||
+                        leaf.compare(leaf.size() - 4, 4, ".txt") != 0) continue;
+                    if (!appendTextLine(item.data, job.make))
+                        return toJava(env, errorJson("Could not add the new manufacturer name to " + leaf + "."));
+                }
+                report += "Manufacturer: added " + makeTextKey + " and its display name to available language files.\n";
+            }
+        }
+
+        const std::filesystem::path destination(outputRoot);
+        std::filesystem::create_directories(destination);
+        for (const auto& item : outputs) {
+            if (item.path.empty() || item.path[0] == '/' || item.path.find("..") != std::string::npos)
+                return toJava(env, errorJson("The native creator returned an unsafe output path."));
+            const std::filesystem::path target = destination / item.path;
+            std::filesystem::create_directories(target.parent_path());
+            std::ofstream file(target, std::ios::binary | std::ios::trunc);
+            if (!file || (!item.data.empty() &&
+                !file.write(reinterpret_cast<const char*>(item.data.data()),
+                            static_cast<std::streamsize>(item.data.size()))))
+                return toJava(env, errorJson("Could not write generated file: " + item.path));
+        }
+        std::ostringstream result;
+        result << "{\"ok\":true,\"files\":" << outputs.size()
+               << ",\"report\":" << jsonString(report) << '}';
+        return toJava(env, result.str());
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Not enough memory to create the new car. No game files were changed."));
+    } catch (const std::exception& e) {
+        return toJava(env, errorJson(std::string("New-car creation failed: ") + e.what()));
+    } catch (...) {
+        return toJava(env, errorJson("New-car creation failed unexpectedly. No game files were changed."));
+    }
+}
