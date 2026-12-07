@@ -58,7 +58,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
     private data class CareerTextPage(val label: String, val text: String)
-    private data class Rr3ViewerCar(
+    private data class NewCarDraft(val donor: GameDataFile, val folder: String, val make: String, val makeKey: String, val model: String, var exteriorModel: File? = null, var interiorModel: File? = null)
+    private data class Rr3IndexedCar(
         val id: Int,
         val dataFolder: String,
         val modelFolder: String,
@@ -227,6 +228,8 @@ class MainActivity : Activity() {
     private val requestManualLiveryInput = 1109
     private val requestLiverySwatchInput = 1110
     private val requestCamTweaksInput = 1111
+    private val requestNewCarExteriorModel = 1112
+    private val requestNewCarInteriorModel = 1113
     private lateinit var gameDataValue: TextView
     private lateinit var gameFilesStatus: TextView
     private lateinit var setupStatus: TextView
@@ -237,7 +240,7 @@ class MainActivity : Activity() {
     private lateinit var indexGameFilesButton: TextView
     private lateinit var locateRootGameDataButton: TextView
     private var indexedGameFiles: List<GameDataFile> = emptyList()
-    private var rr3ViewerCatalogStatus: String = "The RR3 car catalogue has not been indexed yet."
+    private var rr3CarCatalogStatus: String = "The RR3 car catalogue has not been indexed yet."
     private val expandedGameDataFolders = mutableSetOf<String>()
     private lateinit var saveFolderValue: TextView
     private lateinit var rootSaveValue: TextView
@@ -307,7 +310,7 @@ class MainActivity : Activity() {
     private var camTweaksOverlay: View? = null
     private var selectedCamTweaksRecordOffset: Int? = null
     private var selectedCamTweaksTransformOffset: Int? = null
-    private var activeRr3ViewerCarId: Int? = null
+    private var activeRr3IndexedCarId: Int? = null
     private lateinit var camTweaksTransformStatus: TextView
     private var currentCamTweaksName: String = "camTweaks.dat"
     private val camTweaksInputs = linkedMapOf<Int, EditText>()
@@ -332,6 +335,7 @@ class MainActivity : Activity() {
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
     private val carFieldInputs = linkedMapOf<String, EditText>()
+    private var pendingNewCarDraft: NewCarDraft? = null
     private lateinit var liveryStatus: TextView
     private lateinit var liveryCarListContainer: LinearLayout
     private lateinit var liverySlotsContainer: LinearLayout
@@ -342,21 +346,9 @@ class MainActivity : Activity() {
     private lateinit var liveryDecodedContainer: LinearLayout
     private val expandedLiveryBrands = mutableSetOf<String>()
     private val expandedCarEditorBrands = mutableSetOf<String>()
-    private val expandedViewerBrands = mutableSetOf<String>()
-    private var rr3ViewerCars: List<Rr3ViewerCar> = emptyList()
-    private var rr3ViewerCatalogLoading = false
-    private var rr3ViewerLoading = false
-    private lateinit var rr3ViewerCarListContainer: LinearLayout
+    private var rr3IndexedCars: List<Rr3IndexedCar> = emptyList()
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
-    private lateinit var rr3ViewerStatus: TextView
-    private lateinit var rr3ViewerScreen: FrameLayout
-    private lateinit var rr3ViewerScreenHost: FrameLayout
-    private lateinit var rr3ViewerScreenTitle: TextView
-    private lateinit var rr3ViewerScreenStatus: TextView
-    private var rr3ViewerSurface: Rr3ModelViewer? = null
-    private var viewerPreviousRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    private var viewerPreviousSystemUiVisibility = 0
     private var selectedLiveryEntry: GameDataFile? = null
     private var selectedLiveryCarFolder: String = ""
     private var selectedLiveryBytes: ByteArray? = null
@@ -427,59 +419,6 @@ class MainActivity : Activity() {
         appRoot.addView(editorScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        rr3ViewerScreen = FrameLayout(this).apply {
-            setBackgroundColor(UiPalette.background)
-            visibility = View.GONE
-        }
-        rr3ViewerScreenHost = FrameLayout(this).apply {
-            setBackgroundColor(UiPalette.surface)
-        }
-        rr3ViewerScreen.addView(rr3ViewerScreenHost, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        val viewerBackButton = compactOverlayButton("‹ Back") { closeRr3FullScreenViewer() }
-        rr3ViewerScreen.addView(viewerBackButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        ).apply {
-            topMargin = dp(14)
-            leftMargin = dp(14)
-        })
-        rr3ViewerScreenTitle = text("3D Viewer", 13, UiPalette.text, bold = true).apply {
-            maxLines = 1
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded(UiPalette.surfaceOverlay, dp(14).toFloat())
-        }
-        rr3ViewerScreen.addView(rr3ViewerScreenTitle, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(14) })
-        val viewerMenuButton = compactOverlayButton("☰ Menu") { showRr3ViewerMenu() }
-        rr3ViewerScreen.addView(viewerMenuButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply {
-            topMargin = dp(14)
-            rightMargin = dp(14)
-        })
-        rr3ViewerScreenStatus = text(
-            "Drag to rotate · Pinch to zoom",
-            10, UiPalette.text
-        ).apply {
-            maxLines = 1
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(UiPalette.surfaceOverlayLight, dp(12).toFloat())
-        }
-        rr3ViewerScreen.addView(rr3ViewerScreenStatus, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.START
-        ).apply {
-            leftMargin = dp(14)
-            bottomMargin = dp(14)
-        })
-        appRoot.addView(rr3ViewerScreen, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         page.addView(
             text("ANDROID EDITION  •  REAL RACING 3", 11, UiPalette.accent).apply {
@@ -501,7 +440,7 @@ class MainActivity : Activity() {
         )
         val tabNames = listOf(
             "Index", "Save Editor", "Data Editor", "Car Editor",
-            "Liveries", "Career", "Track Inspector", "3D Viewer", "About", "Settings"
+            "Liveries", "Career", "Track Inspector", "About", "Settings"
         )
         val tabPages = linkedMapOf<String, LinearLayout>()
         for (name in tabNames) {
@@ -566,7 +505,6 @@ class MainActivity : Activity() {
         val liveryPage = tabPages.getValue("Liveries")
         val careerPage = tabPages.getValue("Career")
         val trackPage = tabPages.getValue("Track Inspector")
-        val viewerPage = tabPages.getValue("3D Viewer")
         val aboutPage = tabPages.getValue("About")
         addSection(gameDataPage, "DEPOT INDEX")
         val gameCard = card(gameDataPage)
@@ -690,7 +628,6 @@ class MainActivity : Activity() {
         )
         dataEditorStatus = text("No data file opened.", 12, UiPalette.textMuted)
         editorCard.addView(dataEditorStatus, matchWrap(top = 10))
-        // Camera tweaks are edited from the 3D Viewer menu, alongside the live preview.
         addSection(carPage, "RR3 CAR EDITOR")
         val carCard = card(carPage)
         carCard.addView(
@@ -709,6 +646,16 @@ class MainActivity : Activity() {
             actionButton("Open my own car file (.bin.nct)") { chooseCarEditorFile() },
             matchWrap(top = 12)
         )
+        carCard.addView(
+            actionButton("Create a new car package") { showNewCarCreatorDialog() },
+            matchWrap(top = 8)
+        )
+        carCard.addView(
+            actionButton("Edit camTweaks.dat") { openCamTweaksForCarEditor() },
+            matchWrap(top = 8)
+        )
+        camTweaksStatus = text("No camTweaks.dat opened.", 12, UiPalette.textMuted)
+        carCard.addView(camTweaksStatus, matchWrap(top = 8))
         carEditorStatus = text("Choose an indexed car or open your own .bin.nct file.", 12, UiPalette.textMuted)
         carCard.addView(carEditorStatus, matchWrap(top = 10))
         carCard.addView(text("INDEXED CARS", 11, UiPalette.accent, bold = true), matchWrap(top = 14, bottom = 7))
@@ -892,35 +839,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         trackCard.addView(trackDetailsContainer, matchWrap(top = 12))
-        addSection(viewerPage, "RR3 3D VIEWER")
-        val viewerCard = card(viewerPage)
-        viewerCard.addView(
-            text("Load a car from the installed RR3 depot", 17, UiPalette.text, bold = true),
-            matchWrap()
-        )
-        viewerCard.addView(
-            text(
-                "Choose a cached car model and preview it in the landscape GPU viewer with a panoramic environment backdrop. Game files remain unchanged by the preview.",
-                13, UiPalette.textMuted
-            ),
-            matchWrap(top = 6)
-        )
-        rr3ViewerCarListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        viewerCard.addView(rr3ViewerCarListContainer, matchWrap(top = 12))
-        rr3ViewerStatus = text(
-            "Expand a manufacturer to browse its car models.",
-            12, UiPalette.textMuted
-        )
-        viewerCard.addView(rr3ViewerStatus, matchWrap(top = 10, bottom = 8))
         addSection(aboutPage, "NATIVE ENGINE")
         val engineCard = card(aboutPage)
         engineValue = text("Checking native engine…", 13, UiPalette.text)
         engineCard.addView(engineValue, matchWrap())
         engineCard.addView(
             text(
-                "The standalone 3D Viewer reads installed RR3 car models and available textures. Model editing and replacement are separate future work.",
+                "The new-car package workflow imports and converts replacement models. The standalone viewer has been removed.",
                 12,
                 UiPalette.textSubtle
             ),
@@ -1059,10 +984,10 @@ class MainActivity : Activity() {
             setupScreen.visibility = View.GONE
             rootScrollView.visibility = View.VISIBLE
             gameFilesStatus.text =
-                "Restored ${indexedGameFiles.size} indexed files. ${rr3ViewerCatalogStatus} Use Settings → Scan for new files after updating RR3."
+                "Restored ${indexedGameFiles.size} indexed files. ${rr3CarCatalogStatus} Use Settings → Scan for new files after updating RR3."
             renderGameFiles()
             renderLiveryCarChoices()
-            renderRr3ViewerCarChoices()
+            renderRr3IndexedCarChoices()
             renderCarEditorIndexedChoices()
         } else {
             setupScreen.visibility = View.VISIBLE
@@ -1276,7 +1201,7 @@ class MainActivity : Activity() {
         rootPath: String,
         backend: String,
         files: List<GameDataFile>,
-        cars: List<Rr3ViewerCar>,
+        cars: List<Rr3IndexedCar>,
         catalogStatus: String
     ) {
         val root = JSONObject()
@@ -1350,14 +1275,14 @@ class MainActivity : Activity() {
                 )
             } ?: return false
             val carArray = cached.optJSONArray("cars") ?: org.json.JSONArray()
-            val restoredCars = ArrayList<Rr3ViewerCar>(carArray.length())
+            val restoredCars = ArrayList<Rr3IndexedCar>(carArray.length())
             for (index in 0 until carArray.length()) {
                 val item = carArray.optJSONObject(index) ?: continue
                 val dataFolder = item.optString("dataFolder").trim()
                 val modelFolder = item.optString("modelFolder").trim()
                 if (dataFolder.isBlank() || modelFolder.isBlank()) continue
                 restoredCars.add(
-                    Rr3ViewerCar(
+                    Rr3IndexedCar(
                         item.optInt("id"),
                         dataFolder,
                         modelFolder,
@@ -1373,14 +1298,14 @@ class MainActivity : Activity() {
             // An empty cached catalogue is not a completed Car Editor index.
             // Force a fresh depot scan so the first launch cannot silently skip cars.
             if (restoredCars.isEmpty()) return false
-            rr3ViewerCars = restoredCars.sortedWith(
-                compareBy<Rr3ViewerCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
+            rr3IndexedCars = restoredCars.sortedWith(
+                compareBy<Rr3IndexedCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
             )
-            rr3ViewerCatalogStatus = cached.optString(
+            rr3CarCatalogStatus = cached.optString(
                 "catalogStatus", "Restored the cached RR3 car catalogue."
             )
             if (::carEditorStatus.isInitialized) {
-                carEditorStatus.text = "Loaded ${rr3ViewerCars.size} cached cars. ${rr3ViewerCatalogStatus}"
+                carEditorStatus.text = "Loaded ${rr3IndexedCars.size} cached cars. ${rr3CarCatalogStatus}"
             }
             true
         } catch (_: Exception) {
@@ -1442,12 +1367,12 @@ class MainActivity : Activity() {
     }
 
     /** Parses RR3 registries and per-car records during the depot index operation. */
-    private fun buildRr3ViewerCarCatalog(
+    private fun buildRr3IndexedCarCatalog(
         files: List<GameDataFile>,
         onlyDataPaths: Set<String>? = null,
-        previousCars: List<Rr3ViewerCar> = emptyList(),
+        previousCars: List<Rr3IndexedCar> = emptyList(),
         onProgress: ((String) -> Unit)? = null
-    ): Pair<List<Rr3ViewerCar>, String> {
+    ): Pair<List<Rr3IndexedCar>, String> {
         fun normalPath(entry: GameDataFile) =
             entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
 
@@ -1472,7 +1397,7 @@ class MainActivity : Activity() {
             return if (onlyDataPaths != null) {
                 previousCars to "No new per-car records were found; the cached car catalogue was retained."
             } else {
-                emptyList<Rr3ViewerCar>() to
+                emptyList<Rr3IndexedCar>() to
                     "No per-car .bin.nct files were found directly under vehicles/data."
             }
         }
@@ -1480,7 +1405,7 @@ class MainActivity : Activity() {
         val registryEntries = listOfNotNull(cardesc, appearances)
         val registryPaths = registryEntries.map(::normalPath).toTypedArray()
         val registryData = registryEntries.map(::readGameFile)
-        val carsByDataFolder = LinkedHashMap<String, Rr3ViewerCar>()
+        val carsByDataFolder = LinkedHashMap<String, Rr3IndexedCar>()
         for (car in previousCars) {
             carsByDataFolder[car.dataFolder.lowercase(Locale.ROOT)] = car
         }
@@ -1544,7 +1469,7 @@ class MainActivity : Activity() {
 
                 carsByDataFolder.putIfAbsent(
                     dataFolder.lowercase(Locale.ROOT),
-                    Rr3ViewerCar(
+                    Rr3IndexedCar(
                         item.optInt("id"),
                         dataFolder,
                         modelFolder,
@@ -1557,7 +1482,7 @@ class MainActivity : Activity() {
         }
 
         val sorted = carsByDataFolder.values.sortedWith(
-            compareBy<Rr3ViewerCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
+            compareBy<Rr3IndexedCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
         )
         val baseStatus = if (onlyDataPaths == null) {
             "Indexed ${sorted.size} readable RR3 car records from ${carDataFiles.size} source files (${batches.size} batches)."
@@ -1610,12 +1535,12 @@ class MainActivity : Activity() {
                 )
                 updateIndexingOverlay("Indexing Car Editor vehicle files and registries…")
                 val catalogue = try {
-                    buildRr3ViewerCarCatalog(files) { updateIndexingOverlay(it) }
+                    buildRr3IndexedCarCatalog(files) { updateIndexingOverlay(it) }
                 } catch (error: OutOfMemoryError) {
-                    emptyList<Rr3ViewerCar>() to
+                    emptyList<Rr3IndexedCar>() to
                         "The depot file index completed, but Android ran out of memory while caching the car catalogue. Re-index after closing other apps."
                 } catch (error: Exception) {
-                    emptyList<Rr3ViewerCar>() to
+                    emptyList<Rr3IndexedCar>() to
                         "The depot file index completed, but the car catalogue could not be cached: " +
                         (error.message ?: "Unknown catalogue error.")
                 }
@@ -1629,12 +1554,12 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     indexedGameFiles = files
-                    rr3ViewerCars = catalogue.first
-                    rr3ViewerCatalogStatus = catalogue.second
-                    carEditorStatus.text = if (rr3ViewerCars.isEmpty()) {
-                        "Car catalogue unavailable. ${rr3ViewerCatalogStatus}"
+                    rr3IndexedCars = catalogue.first
+                    rr3CarCatalogStatus = catalogue.second
+                    carEditorStatus.text = if (rr3IndexedCars.isEmpty()) {
+                        "Car catalogue unavailable. ${rr3CarCatalogStatus}"
                     } else {
-                        "Indexed ${rr3ViewerCars.size} cars. ${rr3ViewerCatalogStatus}"
+                        "Indexed ${rr3IndexedCars.size} cars. ${rr3CarCatalogStatus}"
                     }
                     gameFilesSearch.setText("")
                     setGameDataStatus(
@@ -1643,7 +1568,7 @@ class MainActivity : Activity() {
                     )
                     renderGameFiles()
                     renderLiveryCarChoices()
-                    renderRr3ViewerCarChoices()
+                    renderRr3IndexedCarChoices()
                     renderCarEditorIndexedChoices()
                     dismissIndexingOverlay()
                     setIndexButtonsEnabled(true)
@@ -1720,18 +1645,18 @@ class MainActivity : Activity() {
                     .toSet()
                 updateIndexingOverlay("Updating Car Editor vehicle index…")
                 val catalogue = if (newCarPaths.isNotEmpty()) {
-                    buildRr3ViewerCarCatalog(merged, newCarPaths, rr3ViewerCars) { updateIndexingOverlay(it) }
+                    buildRr3IndexedCarCatalog(merged, newCarPaths, rr3IndexedCars) { updateIndexingOverlay(it) }
                 } else {
-                    rr3ViewerCars to rr3ViewerCatalogStatus
+                    rr3IndexedCars to rr3CarCatalogStatus
                 }
                 saveRr3IndexCache(rootPath, backend, merged, catalogue.first, catalogue.second)
                 runOnUiThread {
                     indexedGameFiles = merged
-                    rr3ViewerCars = catalogue.first
-                    rr3ViewerCatalogStatus = catalogue.second
+                    rr3IndexedCars = catalogue.first
+                    rr3CarCatalogStatus = catalogue.second
                     renderGameFiles()
                     renderLiveryCarChoices()
-                    renderRr3ViewerCarChoices()
+                    renderRr3IndexedCarChoices()
                     renderCarEditorIndexedChoices()
                     settingsIndexStatus.text = if (newFiles.isEmpty()) {
                         "No new files found. The existing ${indexedGameFiles.size}-file index was kept."
@@ -1739,7 +1664,7 @@ class MainActivity : Activity() {
                         "Added ${newFiles.size} new file(s). The index now contains ${indexedGameFiles.size} files. ${catalogue.second}"
                     }
                     gameFilesStatus.text =
-                        "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3ViewerCatalogStatus}"
+                        "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3CarCatalogStatus}"
                     dismissIndexingOverlay()
                     scanNewFilesButton.isEnabled = true
                 }
@@ -2048,7 +1973,7 @@ class MainActivity : Activity() {
             addNode(gameFilesContainer, child, 0)
         }
         gameFilesStatus.text = if (query.isEmpty()) {
-            "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3ViewerCatalogStatus}"
+            "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3CarCatalogStatus}"
         } else {
             "Showing ${matches.size} file(s) matching “${gameFilesSearch.text}”. Matching folders are expanded."
         }
@@ -2104,459 +2029,6 @@ class MainActivity : Activity() {
             }
         }
     /** The catalogue is populated only by indexGameDataFiles(); this method never reads depot files. */
-    private fun renderRr3ViewerCarChoices() {
-        if (!::rr3ViewerCarListContainer.isInitialized) return
-        rr3ViewerCarListContainer.removeAllViews()
-        if (indexedGameFiles.isEmpty()) {
-            rr3ViewerCars = emptyList()
-            rr3ViewerStatus.text = "Complete the depot index before loading a car."
-            rr3ViewerCarListContainer.addView(
-                text("Index the depot to load cars.", 12, UiPalette.textSubtle),
-                matchWrap()
-            )
-            return
-        }
-        if (rr3ViewerCars.isEmpty()) {
-            rr3ViewerStatus.text = rr3ViewerCatalogStatus
-            rr3ViewerCarListContainer.addView(
-                text("No cached car records.", 12, UiPalette.textSubtle),
-                matchWrap()
-            )
-            return
-        }
-        val groups = rr3ViewerCars.groupBy { it.brand.ifBlank { "Other" } }
-            .toSortedMap(compareBy<String> { it.lowercase(Locale.ROOT) })
-        for ((brand, cars) in groups) {
-            val expanded = brand in expandedViewerBrands
-            val header = text(
-                (if (expanded) "▾  " else "▸  ") + brand + "  ·  " + cars.size + " model(s)",
-                14, UiPalette.text, bold = true
-            ).apply {
-                setPadding(dp(12), dp(12), dp(10), dp(12))
-                background = rounded(UiPalette.surface, dp(9).toFloat())
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    if (brand in expandedViewerBrands) expandedViewerBrands.remove(brand)
-                    else expandedViewerBrands.add(brand)
-                    renderRr3ViewerCarChoices()
-                }
-            }
-            rr3ViewerCarListContainer.addView(header, matchWrap(bottom = 5))
-            if (!expanded) continue
-            for (car in cars.sortedWith(
-                compareBy<Rr3ViewerCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
-            )) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = rounded(UiPalette.background, dp(9).toFloat())
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { loadRr3ViewerCar(car) }
-                }
-                rr3ViewerCarListContainer.addView(row, matchWrap(bottom = 5))
-                row.addView(text(car.displayName, 13, UiPalette.text, bold = true), matchWrap())
-                row.addView(
-                    text(car.modelFolder + "  ·  Tap to load", 10, UiPalette.textSecondary),
-                    matchWrap(top = 2)
-                )
-            }
-        }
-        rr3ViewerStatus.text =
-            "Loaded ${rr3ViewerCars.size} car choices from the Index cache. Expand a brand and tap a model to load it."
-    }
-    private fun loadRr3ViewerCar(car: Rr3ViewerCar) {
-        if (indexedGameFiles.isEmpty()) { rr3ViewerStatus.text = "Index the RR3 .depot in Index first."; return }
-        if (rr3ViewerLoading) return
-        rr3ViewerLoading = true
-        rr3ViewerStatus.text = "Finding " + car.displayName + " (" + car.modelFolder + ") exterior model and sidecars…"
-        Thread {
-            try {
-                val assets = scanLiveryCarAssets(car.liveryEntry, car.modelFolder)
-                fun plainName(name: String): String = name.removeSuffixIgnoreCaseLocal(".bin").removeSuffixIgnoreCaseLocal(".z")
-                val expectedStem = car.modelFolder.lowercase(Locale.ROOT)
-                val candidates = assets.filter { entry ->
-                    val leaf = plainName(entry.name).substringAfterLast('/').lowercase(Locale.ROOT)
-                    val ext = leaf.substringAfterLast('.', "")
-                    (ext == "m3g" || ext == "sb3d") && !leaf.contains("_int") && !leaf.contains("_shared") && !leaf.contains("_wheels") && !leaf.contains("driver_lod")
-                }
-                val modelEntry = candidates.sortedWith(compareBy<GameDataFile> { entry ->
-                    val leaf = plainName(entry.name).substringAfterLast('/').lowercase(Locale.ROOT)
-                    when { leaf == expectedStem + "_a.m3g" -> 0; leaf == expectedStem + "_a.sb3d" -> 1; leaf.startsWith(expectedStem) && leaf.endsWith("_a.m3g") -> 2; leaf.startsWith(expectedStem) && leaf.endsWith(".m3g") -> 3; leaf.endsWith("_a.m3g") -> 4; else -> 5 }
-                }.thenBy { it.relativePath.lowercase(Locale.ROOT) }).firstOrNull() ?: throw IllegalStateException("No exterior model for " + car.displayName + " was found in vehicles/" + car.modelFolder + ".")
-                val modelSource = readGameFile(modelEntry)
-                val (innerModelName, modelBytes) = unwrappedGameFile(modelEntry, modelSource)
-                val modelExtension = innerModelName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (modelExtension != "m3g" && modelExtension != "sb3d") throw IllegalStateException("The selected file did not unwrap to a supported RR3 3D model.")
-                val modelPath = plainName(modelEntry.relativePath)
-                val supportPaths = ArrayList<String>()
-                val supportData = ArrayList<ByteArray>()
-                var supportBytes = 0L
-                var skippedTextures = 0
-                val wantedLivery = "vehicles/data/liveries/" + car.dataFolder + ".liveries.bin.nct"
-                indexedGameFiles.firstOrNull { it.relativePath.equals(wantedLivery, ignoreCase = true) }?.let {
-                    val bytes = readGameFile(it); supportPaths.add(it.relativePath.replace('\\', '/')); supportData.add(bytes); supportBytes += bytes.size.toLong()
-                }
-                for (entry in assets) {
-                    if (entry.relativePath == modelEntry.relativePath) continue
-                    val leaf = plainName(entry.name).substringAfterLast('/').lowercase(Locale.ROOT)
-                    val ext = leaf.substringAfterLast('.', "")
-                    val isPoint = ext == "points"
-                    val isShared = ext == "m3g" && leaf.contains("_shared")
-                    val isTexture = ext in setOf("sba", "pvr", "dds", "png", "jpg", "jpeg")
-                    if (!isPoint && !isShared && !isTexture) continue
-                    try {
-                        val raw = readGameFile(entry); val (innerName, bytes) = unwrappedGameFile(entry, raw)
-                        val innerExt = innerName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                        if (innerExt !in setOf("points", "m3g", "sba", "pvr", "dds", "png", "jpg", "jpeg")) continue
-                        val tex = innerExt in setOf("sba", "pvr", "dds", "png", "jpg", "jpeg")
-                        if (tex && bytes.size > 16 * 1024 * 1024) { skippedTextures++; continue }
-                        if (supportBytes + bytes.size > 64L * 1024L * 1024L) { if (tex) { skippedTextures++; continue }; throw IllegalStateException("This car's model sidecars exceed the 64 MiB preview limit.") }
-                        supportBytes += bytes.size.toLong(); supportPaths.add(plainName(entry.relativePath)); supportData.add(bytes)
-                    } catch (error: Exception) { if (isPoint || isShared) throw error; skippedTextures++ }
-                }
-                val result = JSONObject(NativeBridge.nativeCreateRr3Viewer(modelPath, car.dataFolder, modelBytes, supportPaths.toTypedArray(), supportData.toTypedArray()))
-                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Monkey Tool could not prepare this RR3 model."))
-                val handle = result.optLong("handle", 0L)
-                if (handle == 0L) throw IllegalStateException("The native viewer did not create a model session.")
-                val meshes = result.optInt("meshes"); val triangles = result.optInt("triangles"); val textures = result.optInt("textures")
-                if (meshes <= 0 || triangles <= 0) { NativeBridge.nativeFreeRr3Viewer(handle); throw IllegalStateException("The model parser found no drawable exterior triangles in " + modelEntry.relativePath + ".") }
-                runOnUiThread {
-                    rr3ViewerSurface?.dispose()
-                    val surface = Rr3ModelViewer(this, handle) { frameStatus ->
-                        val detail = car.displayName + " · " + meshes + " mesh(es) · " + triangles + " triangles · " + textures + " texture(s) · " + frameStatus + if (skippedTextures > 0) " · " + skippedTextures + " texture file(s) skipped" else ""
-                        rr3ViewerStatus.text = detail
-                        rr3ViewerScreenStatus.text = detail
-                    }
-                    rr3ViewerSurface = surface
-                    activeRr3ViewerCarId = car.id
-                    surface.setCameraTuning(
-                        preferences.getFloat("viewer_camera_pan_x", 0f),
-                        preferences.getFloat("viewer_camera_pan_y", 0f),
-                        preferences.getFloat("viewer_camera_fov", 0.75f)
-                    )
-                    surface.setCameraAngles(
-                        preferences.getFloat("viewer_camera_yaw", 0.6f),
-                        preferences.getFloat("viewer_camera_pitch", 0.25f)
-                    )
-                    surface.setCameraZoom(preferences.getFloat("viewer_camera_zoom", 1f))
-                    surface.setEnvironmentEnabled(preferences.getBoolean("viewer_environment_enabled", true))
-                    rr3ViewerScreenTitle.text = car.displayName
-                    rr3ViewerScreenStatus.text = meshes.toString() + " mesh(es) · " + triangles + " triangles · " + textures + " texture(s)"
-                    rr3ViewerStatus.text = "Loaded " + car.displayName + "."
-                    rr3ViewerLoading = false
-                    openRr3FullScreenViewer()
-                }
-            } catch (error: Exception) { runOnUiThread {
-                rr3ViewerStatus.text = error.message ?: "Could not load this car in the 3D viewer."
-                rr3ViewerLoading = false
-            } }
-            catch (error: OutOfMemoryError) { runOnUiThread {
-                rr3ViewerStatus.text = "Android ran out of memory while loading this car. Close other apps and try again."
-                rr3ViewerLoading = false
-            } }
-        }.start()
-    }
-    private fun openRr3FullScreenViewer() {
-        val surface = rr3ViewerSurface
-        if (surface == null) {
-            rr3ViewerStatus.text = "Load a car before opening the 3D viewer."
-            return
-        }
-        if (rr3ViewerScreen.visibility == View.VISIBLE) return
-
-        viewerPreviousRequestedOrientation = requestedOrientation
-        viewerPreviousSystemUiVisibility = window.decorView.systemUiVisibility
-
-        (surface.parent as? ViewGroup)?.removeView(surface)
-        rr3ViewerScreenHost.removeAllViews()
-        rr3ViewerScreenHost.addView(surface, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        rootScrollView.visibility = View.GONE
-        editorScreen.visibility = View.GONE
-        rr3ViewerScreen.visibility = View.VISIBLE
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        surface.requestLayout()
-    }
-
-    private fun closeRr3FullScreenViewer() {
-        if (!::rr3ViewerScreen.isInitialized || rr3ViewerScreen.visibility != View.VISIBLE) return
-        rr3ViewerSurface?.let { surface ->
-            (surface.parent as? ViewGroup)?.removeView(surface)
-        }
-        rr3ViewerScreenHost.removeAllViews()
-        rr3ViewerScreen.visibility = View.GONE
-        rootScrollView.visibility = View.VISIBLE
-        requestedOrientation = viewerPreviousRequestedOrientation
-        window.decorView.systemUiVisibility = viewerPreviousSystemUiVisibility
-        rr3ViewerSurface?.refresh()
-    }
-
-    private fun showRr3ViewerMenu() {
-        val actions = arrayOf(
-            "Live camera controls",
-            "Toggle panorama backdrop",
-            "Reset camera",
-            "Edit camTweaks.dat"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("3D Viewer menu")
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> showRr3ViewerCameraControls()
-                    1 -> {
-                        val enabled = !preferences.getBoolean("viewer_environment_enabled", true)
-                        preferences.edit().putBoolean("viewer_environment_enabled", enabled).apply()
-                        rr3ViewerSurface?.setEnvironmentEnabled(enabled)
-                        rr3ViewerScreenStatus.text = if (enabled) "Panorama backdrop enabled" else "Panorama backdrop disabled"
-                    }
-                    2 -> {
-                        rr3ViewerSurface?.resetCamera()
-                        rr3ViewerSurface?.setCameraTuning(0f, 0f, 0.75f)
-                    }
-                    3 -> openCamTweaksForViewer()
-                }
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun showRr3ViewerCameraControls() {
-        var panX = preferences.getFloat("viewer_camera_pan_x", 0f)
-        var panY = preferences.getFloat("viewer_camera_pan_y", 0f)
-        var fovDegrees = (preferences.getFloat("viewer_camera_fov", 0.75f) * 180f / Math.PI.toFloat()).coerceIn(25f, 110f)
-        var yawDegrees = (preferences.getFloat("viewer_camera_yaw", 0.6f) * 180f / Math.PI.toFloat()).let {
-            ((it % 360f) + 360f) % 360f
-        }
-        var pitchDegrees = (preferences.getFloat("viewer_camera_pitch", 0.25f) * 180f / Math.PI.toFloat()).coerceIn(-63f, 63f)
-        var zoom = preferences.getFloat("viewer_camera_zoom", 1f).coerceIn(0.55f, 3f)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(4))
-        }
-        fun addCameraSlider(
-            title: String,
-            min: Float,
-            max: Float,
-            initial: Float,
-            onValue: (Float) -> Unit
-        ) {
-            val label = text("$title · ${"%.1f".format(Locale.ROOT, initial)}", 12, UiPalette.text)
-            root.addView(label, matchWrap(top = 7))
-            val seek = SeekBar(this).apply {
-                this.max = 1000
-                progress = (((initial - min) / (max - min)) * 1000f).toInt().coerceIn(0, 1000)
-            }
-            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = min + (max - min) * progress / 1000f
-                    label.text = "$title · ${"%.1f".format(Locale.ROOT, value)}"
-                    onValue(value)
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-            })
-            root.addView(seek, matchWrap(bottom = 2))
-        }
-        fun updateCamera() {
-            rr3ViewerSurface?.setCameraTuning(panX, panY, fovDegrees * Math.PI.toFloat() / 180f)
-            rr3ViewerSurface?.setCameraAngles(
-                yawDegrees * Math.PI.toFloat() / 180f,
-                pitchDegrees * Math.PI.toFloat() / 180f
-            )
-            rr3ViewerSurface?.setCameraZoom(zoom)
-        }
-        addCameraSlider("Camera position X", -2f, 2f, panX) { panX = it; updateCamera() }
-        addCameraSlider("Camera position Y", -2f, 2f, panY) { panY = it; updateCamera() }
-        addCameraSlider("Camera yaw (degrees)", 0f, 360f, yawDegrees) { yawDegrees = it; updateCamera() }
-        addCameraSlider("Camera pitch (degrees)", -63f, 63f, pitchDegrees) { pitchDegrees = it; updateCamera() }
-        addCameraSlider("Field of view (degrees)", 25f, 110f, fovDegrees) { fovDegrees = it; updateCamera() }
-        addCameraSlider("Camera distance", 0.55f, 3f, zoom) { zoom = it; updateCamera() }
-        AlertDialog.Builder(this)
-            .setTitle("Live viewer camera preview")
-            .setMessage("Changes update the preview immediately. Save stores a local viewer preset, not game camTweaks.dat.")
-            .setView(root)
-            .setPositiveButton("Save preview preset") { _, _ ->
-                preferences.edit()
-                    .putFloat("viewer_camera_pan_x", panX)
-                    .putFloat("viewer_camera_pan_y", panY)
-                    .putFloat("viewer_camera_fov", fovDegrees * Math.PI.toFloat() / 180f)
-                    .putFloat("viewer_camera_yaw", yawDegrees * Math.PI.toFloat() / 180f)
-                    .putFloat("viewer_camera_pitch", pitchDegrees * Math.PI.toFloat() / 180f)
-                    .putFloat("viewer_camera_zoom", zoom)
-                    .apply()
-                rr3ViewerScreenStatus.text = "Local viewer camera preset saved"
-            }
-            .setNeutralButton("Reset") { _, _ ->
-                preferences.edit()
-                    .remove("viewer_camera_pan_x")
-                    .remove("viewer_camera_pan_y")
-                    .remove("viewer_camera_fov")
-                    .remove("viewer_camera_yaw")
-                    .remove("viewer_camera_pitch")
-                    .remove("viewer_camera_zoom")
-                    .apply()
-                panX = 0f; panY = 0f
-                fovDegrees = 0.75f * 180f / Math.PI.toFloat()
-                yawDegrees = 0.6f * 180f / Math.PI.toFloat()
-                pitchDegrees = 0.25f * 180f / Math.PI.toFloat()
-                zoom = 1f
-                updateCamera()
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun renderSelectedLiveryDecodedData() {
-        if (!::liveryDecodedContainer.isInitialized) return
-        liveryDecodedContainer.removeAllViews()
-        val payload = selectedLiveryPayload
-        if (payload == null) {
-            liveryDecodedContainer.addView(
-                text(
-                    "Select a car in Cars, or load a .bin.nct file in Manual, then return here to inspect its decoded data.",
-                    12, UiPalette.textMuted
-                ),
-                matchWrap()
-            )
-            return
-        }
-        fun addDetail(parent: LinearLayout, label: String, value: String) {
-            parent.addView(
-                text(label, 10, UiPalette.accent, bold = true),
-                matchWrap(top = 9)
-            )
-            parent.addView(
-                text(value.ifBlank { "—" }, 12, UiPalette.text).apply {
-                    setTextIsSelectable(true)
-                },
-                matchWrap(top = 2)
-            )
-        }
-        fun stringValue(item: JSONObject, key: String): String {
-            return if (item.has(key) && !item.isNull(key)) item.optString(key).trim() else ""
-        }
-        val title = selectedLiverySourceName.ifBlank { "Livery NCT" }
-        liveryDecodedContainer.addView(
-            text(title, 15, UiPalette.text, bold = true),
-            matchWrap(bottom = 4)
-        )
-        addDetail(liveryDecodedContainer, "INTERNAL CAR IDENTIFIER", payload.optString("car"))
-        addDetail(liveryDecodedContainer, "SOURCE FILE", title)
-        addDetail(liveryDecodedContainer, "ENCRYPTED FILE SIZE", "$selectedLiverySourceSize bytes")
-        val liveries = payload.optJSONArray("liveries")
-        val count = liveries?.length() ?: 0
-        addDetail(
-            liveryDecodedContainer,
-            "PARSED LIVERY RECORDS",
-            payload.optInt("count", count).toString()
-        )
-        if (count == 0) {
-            liveryDecodedContainer.addView(
-                text("The parser decoded the container but found no livery records.", 12, UiPalette.accent),
-                matchWrap(top = 12)
-            )
-        }
-        for (index in 0 until count) {
-            val item = liveries?.optJSONObject(index) ?: continue
-            val red = item.optInt("red").coerceIn(0, 255)
-            val green = item.optInt("green").coerceIn(0, 255)
-            val blue = item.optInt("blue").coerceIn(0, 255)
-            val hex = String.format(Locale.ROOT, "#%02X%02X%02X", red, green, blue)
-            val record = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(12))
-                background = rounded(UiPalette.background, dp(10).toFloat())
-            }
-            liveryDecodedContainer.addView(record, matchWrap(top = 12))
-            record.addView(
-                text(
-                    "RECORD ${index + 1} · " +
-                        stringValue(item, "display").ifBlank { stringValue(item, "file").ifBlank { "Unnamed" } },
-                    13, UiPalette.text, bold = true
-                ),
-                matchWrap(bottom = 3)
-            )
-            for ((key, label) in listOf(
-                "file" to "INTERNAL FILE",
-                "display" to "DISPLAY NAME",
-                "texture" to "TEXTURE OVERRIDE",
-                "swatch" to "SWATCH PATH",
-                "logo" to "LOGO PATH",
-                "flag" to "FLAG VALUE",
-                "arms" to "ARMS TEXTURE",
-                "driver" to "DRIVER TEXTURE"
-            )) {
-                val value = if (key == "flag") item.optInt(key).toString() else stringValue(item, key)
-                addDetail(record, label, value)
-            }
-            addDetail(record, "BUTTON COLOUR · RGB", "$red, $green, $blue")
-            addDetail(record, "BUTTON COLOUR · HEX", hex)
-            val overrides = item.optJSONArray("overrides")
-            record.addView(
-                text(
-                    "TEXTURE OVERRIDES · ${overrides?.length() ?: 0}",
-                    10, UiPalette.accent, bold = true
-                ),
-                matchWrap(top = 12, bottom = 4)
-            )
-            if (overrides == null || overrides.length() == 0) {
-                record.addView(text("None parsed", 11, UiPalette.textSecondary), matchWrap())
-            } else {
-                for (overrideIndex in 0 until overrides.length()) {
-                    val override = overrides.optJSONObject(overrideIndex) ?: continue
-                    record.addView(
-                        text(
-                            "Slot ${override.optInt("slot")}  →  " + stringValue(override, "path"),
-                            11, UiPalette.text
-                        ).apply { setTextIsSelectable(true) },
-                        matchWrap(top = 3)
-                    )
-                }
-            }
-            val materials = item.optJSONArray("materials")
-            record.addView(
-                text(
-                    "MESH / MATERIAL ASSIGNMENTS · ${materials?.length() ?: 0}",
-                    10, UiPalette.accent, bold = true
-                ),
-                matchWrap(top = 12, bottom = 4)
-            )
-            if (materials == null || materials.length() == 0) {
-                record.addView(text("None parsed", 11, UiPalette.textSecondary), matchWrap())
-            } else {
-                for (materialIndex in 0 until materials.length()) {
-                    val material = materials.optJSONObject(materialIndex) ?: continue
-                    record.addView(
-                        text(
-                            "Mesh ${material.optInt("mesh")}  →  material ${material.optInt("material")}",
-                            11, UiPalette.text
-                        ).apply { setTextIsSelectable(true) },
-                        matchWrap(top = 3)
-                    )
-                }
-            }
-        }
-        liveryDecodedContainer.addView(
-            text("RAW PARSER OUTPUT · JSON", 11, UiPalette.accent, bold = true),
-            matchWrap(top = 18, bottom = 6)
-        )
-        liveryDecodedContainer.addView(
-            text(payload.toString(2), 10, UiPalette.text).apply {
-                typeface = Typeface.MONOSPACE
-                setTextIsSelectable(true)
-            },
-            matchWrap()
-        )
-    }
     private fun renderLiveryCarChoices() {
         if (!::liveryCarListContainer.isInitialized) return
         liveryCarListContainer.removeAllViews()
@@ -2591,7 +2063,7 @@ class MainActivity : Activity() {
             val carFolder = entry.relativePath.replace('\\', '/')
                 .substringAfter(marker)
                 .removeSuffixIgnoreCaseLocal(".liveries.bin.nct")
-            val catalogueCar = rr3ViewerCars.firstOrNull {
+            val catalogueCar = rr3IndexedCars.firstOrNull {
                 it.dataFolder.equals(carFolder, ignoreCase = true)
             }
             LiveryCarChoice(
@@ -4725,7 +4197,7 @@ class MainActivity : Activity() {
     }
     private fun String.removeSuffixIgnoreCaseLocal(suffix: String): String =
         if (endsWith(suffix, ignoreCase = true)) dropLast(suffix.length) else this
-    private fun openCamTweaksForViewer() {
+    private fun openCamTweaksForCarEditor() {
         val entry = indexedGameFiles.firstOrNull { it.name.equals("camTweaks.dat", true) || it.relativePath.substringAfterLast('/').equals("camTweaks.dat", true) }
         if (entry != null) openCamTweaksGameFile(entry) else AlertDialog.Builder(this)
             .setTitle("camTweaks.dat not indexed")
@@ -4744,19 +4216,19 @@ class MainActivity : Activity() {
     }
 
     private fun openCamTweaksGameFile(entry: GameDataFile) {
-        rr3ViewerScreenStatus.text = "Loading ${entry.relativePath}…"
+        camTweaksStatus.text = "Loading ${entry.relativePath}…"
         Thread {
             try {
                 val bytes = readGameFile(entry)
                 runOnUiThread { renderCamTweaksEditor(entry.name, bytes) }
             } catch (error: Exception) {
-                runOnUiThread { rr3ViewerScreenStatus.text = error.message ?: "Could not read camTweaks.dat." }
+                runOnUiThread { camTweaksStatus.text = error.message ?: "Could not read camTweaks.dat." }
             }
         }.start()
     }
 
     private fun openCamTweaksFile(uri: Uri) {
-        rr3ViewerScreenStatus.text = "Reading camera tweak data…"
+        camTweaksStatus.text = "Reading camera tweak data…"
         Thread {
             try {
                 val name = displayName(uri)
@@ -4765,7 +4237,7 @@ class MainActivity : Activity() {
                 val bytes = input.use { it.readBytes() }
                 runOnUiThread { renderCamTweaksEditor(name, bytes) }
             } catch (error: Exception) {
-                runOnUiThread { rr3ViewerScreenStatus.text = error.message ?: "Could not open camTweaks.dat." }
+                runOnUiThread { camTweaksStatus.text = error.message ?: "Could not open camTweaks.dat." }
             }
         }.start()
     }
@@ -4783,7 +4255,7 @@ class MainActivity : Activity() {
             camTweaksFieldsContainer = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            camTweaksSaveButton = compactOverlayButton("Export mode edits") {
+            camTweaksSaveButton = compactActionButton("Export mode edits") {
                 saveCamTweaksFile()
             }
 
@@ -4801,7 +4273,7 @@ class MainActivity : Activity() {
                 text("CAMERA DATA  ·  camTweaks.dat", 13, UiPalette.text, bold = true),
                 LinearLayout.LayoutParams(0, dp(28), 1f)
             )
-            header.addView(compactOverlayButton("Close") {
+            header.addView(compactActionButton("Close") {
                 camTweaksOverlay?.let { overlay ->
                     (overlay.parent as? ViewGroup)?.removeView(overlay)
                 }
@@ -4865,7 +4337,7 @@ class MainActivity : Activity() {
             panel.addView(camTweaksStatus, matchWrap(top = 1, bottom = 2))
             panel.addView(camTweaksSaveButton, matchWrap())
 
-            val activeCarId = activeRr3ViewerCarId
+            val activeCarId = activeRr3IndexedCarId
             val visibleTransforms = decoded.transforms.filter { transform ->
                 transform.carId == -1 || (activeCarId != null && transform.carId == activeCarId)
             }
@@ -4998,16 +4470,7 @@ class MainActivity : Activity() {
                     return
                 }
 
-                val viewer = rr3ViewerSurface
-                if (viewer == null) {
-                    camTweaksStatus.text = "Camera pose decoded, but the 3D viewer is not active."
-                    return
-                }
-
-                viewer.setCameraPose(
-                    pose[0], pose[1], pose[2],
-                    pose[3], pose[4], pose[5]
-                )
+                // Camera pose decoded for inspection; no standalone viewer is included.
                 val transformLabel = if (transformedPose != null) {
                     "car ${transform?.carId}, transform #${transform?.recordIndex?.plus(1)}"
                 } else if (transform != null) {
@@ -5194,39 +4657,23 @@ class MainActivity : Activity() {
             camTweaksOverlay = null
             camTweaksDialog?.dismiss()
             camTweaksDialog = null
-            if (rr3ViewerScreen.visibility == View.VISIBLE && rr3ViewerSurface != null) {
-                camTweaksOverlay = panel
-                val panelWidth = minOf(
-                    dp(560),
-                    (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(240))
-                )
-                rr3ViewerScreenHost.addView(
-                    panel,
-                    FrameLayout.LayoutParams(panelWidth, dp(264), Gravity.BOTTOM or Gravity.START)
-                        .apply {
-                            leftMargin = dp(8)
-                            bottomMargin = dp(8)
-                        }
-                )
-            } else {
-                camTweaksDialog = AlertDialog.Builder(this)
-                    .setTitle("camTweaks.dat · v5 decoder")
-                    .setView(panel)
-                    .setNegativeButton("Close", null)
-                    .create()
-                camTweaksDialog?.show()
-                camTweaksDialog?.window?.setLayout(
-                    (resources.displayMetrics.widthPixels * 0.96f).toInt(),
-                    (resources.displayMetrics.heightPixels * 0.82f).toInt()
-                )
-            }
+            camTweaksDialog = AlertDialog.Builder(this)
+                .setTitle("camTweaks.dat · v5 decoder")
+                .setView(panel)
+                .setNegativeButton("Close", null)
+                .create()
+            camTweaksDialog?.show()
+            camTweaksDialog?.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.96f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.82f).toInt()
+            )
 
             val firstMode = decoded.modes.firstOrNull()
             if (firstMode != null) {
                 selectMode?.invoke(firstMode, null)
             }
             camTweaksStatus.contentDescription =
-                "Selecting a mode or transform applies its camera pose to the live 3D viewer."
+                "Selecting a mode or transform decodes its RR3 camera pose; no 3D viewer is included."
         } catch (error: Exception) {
             currentCamTweaksOriginal = null
             currentCamTweaksWorking = null
@@ -5235,7 +4682,7 @@ class MainActivity : Activity() {
             if (::camTweaksFieldsContainer.isInitialized) {
                 camTweaksFieldsContainer.removeAllViews()
             }
-            rr3ViewerScreenStatus.text =
+            camTweaksStatus.text =
                 error.message ?: "Could not parse camTweaks.dat."
         }
     }
@@ -5343,14 +4790,14 @@ class MainActivity : Activity() {
     private fun renderCarEditorIndexedChoices() {
         if (!::carEditorIndexedCarsContainer.isInitialized) return
         carEditorIndexedCarsContainer.removeAllViews()
-        if (indexedGameFiles.isEmpty() || rr3ViewerCars.isEmpty()) {
+        if (indexedGameFiles.isEmpty() || rr3IndexedCars.isEmpty()) {
             carEditorIndexedCarsContainer.addView(
-                text("No indexed car records are available. " + rr3ViewerCatalogStatus, 12, UiPalette.textSubtle),
+                text("No indexed car records are available. " + rr3CarCatalogStatus, 12, UiPalette.textSubtle),
                 matchWrap()
             )
             return
         }
-        val groups = rr3ViewerCars.groupBy { it.brand.ifBlank { "Other" } }
+        val groups = rr3IndexedCars.groupBy { it.brand.ifBlank { "Other" } }
             .toSortedMap(compareBy<String> { it.lowercase(Locale.ROOT) })
         for ((brand, cars) in groups) {
             val expanded = brand in expandedCarEditorBrands
@@ -5393,6 +4840,282 @@ class MainActivity : Activity() {
                 carEditorIndexedCarsContainer.addView(row, matchWrap(bottom = 3))
             }
         }
+    }
+
+    private fun readCarIdentity(entry: GameDataFile): Pair<String, String> {
+        val payload = JSONObject(NativeBridge.nativeInspectRr3Car(readGameFile(entry)))
+        if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not inspect the selected vehicle."))
+        var make = ""; var key = ""
+        val fields = payload.optJSONArray("fields") ?: return make to key
+        for (i in 0 until fields.length()) {
+            val field = fields.optJSONObject(i) ?: continue
+            when (field.optString("key")) {
+                "make" -> make = field.optString("value")
+                "make_key" -> key = field.optString("value")
+            }
+        }
+        return make to key
+    }
+
+    private fun showNewCarCreatorDialog() {
+        val candidates = indexedGameFiles.filter {
+            it.relativePath.replace('\\', '/').lowercase().matches(Regex("""vehicles/data/\d+_.+\.bin\.nct"""))
+        }
+        if (candidates.isEmpty()) {
+            carEditorStatus.text = "Index the RR3 .depot folder first. The new-car creator needs the vehicle registry and donor assets."
+            return
+        }
+        var donorEntry: GameDataFile? = null
+        val folderInput = EditText(this).apply { setSingleLine(true); setText("2026_new_car"); hint = "2026_make_model" }
+        val makeInput = EditText(this).apply { setSingleLine(true); hint = "Manufacturer / brand" }
+        val makeKeyInput = EditText(this).apply { setSingleLine(true); hint = "Manufacturer key (optional)" }
+        val modelInput = EditText(this).apply { setSingleLine(true); hint = "Model name" }
+        val donorLabel = text("No donor selected", 12, 0xFFB7C8D9.toInt())
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(text("A donor supplies the base data, vehicle assets, liveries and supporting records. The new car receives its own registry entry.", 12, 0xFF9BAFC5.toInt()), matchWrap(bottom = 10))
+            addView(actionButton("Choose donor vehicle") {
+                AlertDialog.Builder(this@MainActivity).setTitle("Choose donor vehicle")
+                    .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
+                        val selected = candidates[which]
+                        donorEntry = selected
+                        donorLabel.text = selected.relativePath
+                        val guessedFolder = selected.name.substringAfter('_').substringBefore(".bin.nct")
+                        if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
+                        Thread {
+                            try {
+                                val identity = readCarIdentity(selected)
+                                runOnUiThread {
+                                    if (makeInput.text.isNullOrBlank()) makeInput.setText(identity.first)
+                                    if (makeKeyInput.text.isNullOrBlank()) makeKeyInput.setText(identity.second)
+                                }
+                            } catch (_: Exception) {}
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }, matchWrap(bottom = 5))
+            addView(donorLabel, matchWrap(bottom = 10))
+            addView(text("New vehicle folder", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
+            addView(folderInput, matchWrap(bottom = 9))
+            addView(text("Brand", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
+            addView(makeInput, matchWrap(bottom = 5))
+            addView(actionButton("Add a new brand") {
+                makeInput.setText("")
+                makeKeyInput.setText("")
+                makeInput.requestFocus()
+            }, matchWrap(bottom = 5))
+            addView(actionButton("Select an existing brand") {
+                AlertDialog.Builder(this@MainActivity).setTitle("Choose a vehicle whose brand to reuse")
+                    .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
+                        Thread {
+                            try {
+                                val identity = readCarIdentity(candidates[which])
+                                runOnUiThread { makeInput.setText(identity.first); makeKeyInput.setText(identity.second) }
+                            } catch (e: Exception) {
+                                runOnUiThread { carEditorStatus.text = e.message ?: "Could not read the selected brand." }
+                            }
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }, matchWrap(bottom = 5))
+            addView(text("Manufacturer key (optional for an existing brand)", 11, 0xFF8FA4BA.toInt()), matchWrap(bottom = 3))
+            addView(makeKeyInput, matchWrap(bottom = 9))
+            addView(text("Model name", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
+            addView(modelInput, matchWrap(bottom = 8))
+            addView(text("For a new brand, enter a unique manufacturer key. Its localized display strings will need validation against the game's language files.", 11, 0xFF8FA4BA.toInt()), matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Create a new RR3 car")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Build car package", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val donor = donorEntry
+                val folder = folderInput.text.toString().trim().lowercase(Locale.ROOT)
+                val make = makeInput.text.toString().trim()
+                val makeKey = makeKeyInput.text.toString().trim()
+                val model = modelInput.text.toString().trim()
+                if (donor == null) { carEditorStatus.text = "Choose a donor vehicle first."; return@setOnClickListener }
+                if (!folder.matches(Regex("""\d{4}_[a-z0-9_-]+"""))) {
+                    carEditorStatus.text = "Folder must use YYYY_make_model with lowercase letters, numbers, underscores or hyphens."
+                    return@setOnClickListener
+                }
+                if (model.isBlank()) { carEditorStatus.text = "Enter the new car's model name."; return@setOnClickListener }
+                dialog.dismiss()
+                pendingNewCarDraft = NewCarDraft(donor, folder, make, makeKey, model)
+                showNewCarModelOptions()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showNewCarModelOptions() {
+        val draft = pendingNewCarDraft ?: return
+        var selectingModel = false
+        lateinit var dialog: AlertDialog
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(
+                text(
+                    "Import OBJ or FBX models to replace the donor's exterior and/or interior. Leave either one empty to retain that donor model. The importer builds RR3 M3G output using the donor's material and mesh structure.",
+                    12,
+                    0xFF9BAFC5.toInt()
+                ),
+                matchWrap(bottom = 12)
+            )
+            addView(text("Exterior: " + (draft.exteriorModel?.name ?: "donor model retained"), 12, 0xFFB7C8D9.toInt()), matchWrap(bottom = 5))
+            addView(actionButton("Import exterior model (.obj / .fbx)") {
+                selectingModel = true
+                dialog.dismiss()
+                chooseNewCarModel(requestNewCarExteriorModel)
+            }, matchWrap(bottom = 10))
+            addView(text("Interior: " + (draft.interiorModel?.name ?: "donor interior retained"), 12, 0xFFB7C8D9.toInt()), matchWrap(bottom = 5))
+            addView(actionButton("Import interior model (.obj / .fbx)") {
+                selectingModel = true
+                dialog.dismiss()
+                chooseNewCarModel(requestNewCarInteriorModel)
+            }, matchWrap(bottom = 8))
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Optional model imports")
+            .setView(content)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Build car package", null)
+            .create()
+        dialog.setOnDismissListener {
+            if (!selectingModel && pendingNewCarDraft === draft) {
+                draft.exteriorModel?.delete()
+                draft.interiorModel?.delete()
+                pendingNewCarDraft = null
+            }
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                pendingNewCarDraft = null
+                dialog.dismiss()
+                createNewCarPackage(
+                    draft.donor, draft.folder, draft.make, draft.makeKey, draft.model,
+                    draft.exteriorModel, draft.interiorModel
+                )
+            }
+        }
+        dialog.show()
+    }
+
+    private fun chooseNewCarModel(requestCode: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(intent, requestCode)
+    }
+
+    private fun importNewCarModel(uri: Uri, requestCode: Int) {
+        val draft = pendingNewCarDraft ?: return
+        Thread {
+            var staged: File? = null
+            try {
+                val name = displayName(uri)
+                val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (extension !in setOf("obj", "fbx")) {
+                    throw IllegalArgumentException("Choose an OBJ or FBX model file.")
+                }
+                staged = newCacheFile("rr3-newcar-model", ".$extension")
+                copyUriToFile(uri, staged!!)
+                runOnUiThread {
+                    if (requestCode == requestNewCarExteriorModel) {
+                        draft.exteriorModel?.delete()
+                        draft.exteriorModel = staged
+                    } else {
+                        draft.interiorModel?.delete()
+                        draft.interiorModel = staged
+                    }
+                    showNewCarModelOptions()
+                }
+            } catch (e: Exception) {
+                staged?.delete()
+                runOnUiThread {
+                    carEditorStatus.text = e.message ?: "Could not import the selected model."
+                    showNewCarModelOptions()
+                }
+            }
+        }.start()
+    }
+
+    private fun createNewCarPackage(
+        donorEntry: GameDataFile,
+        folder: String,
+        make: String,
+        makeKey: String,
+        model: String,
+        exteriorModel: File?,
+        interiorModel: File?
+    ) {
+        carEditorStatus.text = "Preparing the complete RR3 asset index…"
+        Thread {
+            val assetRoot = newCacheFile("rr3-newcar-assets")
+            val outputRoot = newCacheFile("rr3-newcar-output")
+            val zipFile = newCacheFile("rr3-newcar-package", ".zip")
+            try {
+                val rootPath = preferences.getString("game_data_root_dir", null)
+                val stored = preferences.getString("game_data_tree", null)
+                val allAssets = if (!rootPath.isNullOrBlank()) {
+                    val listing = runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                    GameDataBrowser.fromRootListing(rootPath, listing, includeVisualAssets = true)
+                } else if (!stored.isNullOrBlank()) {
+                    GameDataBrowser.scan(contentResolver, Uri.parse(stored), includeVisualAssets = true)
+                } else throw IllegalStateException("Choose and index the RR3 .depot folder first.")
+
+                val donorFolder = donorEntry.name.substringAfter('_').substringBefore(".bin.nct")
+                val donorId = donorEntry.name.substringBefore('_')
+                val required = allAssets.filter { entry ->
+                    val path = entry.relativePath.replace('\\', '/')
+                    path.startsWith("vehicles/data/") || path.startsWith("vehicles/${donorFolder}/") ||
+                        path == "gametext.txt" || path == "asset_list_base.txtCache.txt" ||
+                        (!path.contains('/') && path.substringAfterLast('/').lowercase().let { it.startsWith("text_") && it.endsWith(".txt") }) ||
+                        (path.startsWith("audio/Vehicles/") && path.substringAfterLast('/').contains("id_${donorId}_"))
+                }
+                if (required.none { it.relativePath.startsWith("vehicles/${donorFolder}/") }) {
+                    throw IllegalStateException("The donor's complete vehicle folder was not found. Re-index the full .depot folder, including model and texture assets.")
+                }
+                assetRoot.mkdirs(); outputRoot.mkdirs()
+                for (entry in required) copyGameFileToFile(entry, File(assetRoot, entry.relativePath))
+                val assetPaths = allAssets.map { it.relativePath.replace('\\', '/') }.distinct().toTypedArray()
+                val result = JSONObject(NativeBridge.nativeCreateRr3CarPackage(
+                    assetRoot.absolutePath, assetPaths, donorFolder, folder, make, makeKey, model,
+                    outputRoot.absolutePath, exteriorModel?.absolutePath ?: "", interiorModel?.absolutePath ?: ""
+                ))
+                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "The RR3 new-car creator failed."))
+                ZipOutputStream(FileOutputStream(zipFile)).use { zip ->
+                    outputRoot.walkTopDown().filter { it.isFile }.forEach { file ->
+                        zip.putNextEntry(ZipEntry(file.relativeTo(outputRoot).invariantSeparatorsPath))
+                        FileInputStream(file).use { it.copyTo(zip, 512 * 1024) }
+                        zip.closeEntry()
+                    }
+                }
+                pendingTransformedData = null
+                pendingTransformedFile?.delete()
+                pendingTransformedFile = zipFile
+                pendingTransformedName = "${folder}_rr3_car_package.zip"
+                pendingOutputForDataEditor = false
+                pendingOutputForBrowser = false
+                pendingOutputForCarEditor = true
+                runOnUiThread {
+                    carEditorStatus.text = "Created ${result.optInt("files")} files. Choose where to save the ZIP package.\n" + result.optString("report")
+                    launchRr3OutputPicker()
+                }
+            } catch (e: Exception) {
+                zipFile.delete()
+                runOnUiThread { carEditorStatus.text = e.message ?: "Could not create the new car package." }
+            } catch (e: OutOfMemoryError) {
+                zipFile.delete()
+                runOnUiThread { carEditorStatus.text = "Android ran out of memory while preparing donor assets. No game files were changed." }
+            } finally {
+                assetRoot.deleteRecursively(); outputRoot.deleteRecursively()
+                exteriorModel?.delete()
+                interiorModel?.delete()
+            }
+        }.start()
     }
 
     private fun chooseCarEditorFile() {
@@ -6117,8 +5840,7 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
-        rr3ViewerSurface?.resumeRendering()
-        val backend = preferences.getString("game_data_backend", "root")
+                val backend = preferences.getString("game_data_backend", "root")
         if (backend == "shizuku" &&
             shizukuStorageService == null &&
             !shizukuBindPending &&
@@ -6141,8 +5863,7 @@ class MainActivity : Activity() {
         }
     }
     override fun onPause() {
-        rr3ViewerSurface?.pauseRendering()
-        super.onPause()
+                super.onPause()
     }
     override fun onDestroy() {
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
@@ -6151,15 +5872,11 @@ class MainActivity : Activity() {
         }
         shizukuStorageService = null
         shizukuBound = false
-        rr3ViewerSurface?.dispose()
-        rr3ViewerSurface = null
-        super.onDestroy()
+                super.onDestroy()
     }
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (::rr3ViewerScreen.isInitialized && rr3ViewerScreen.visibility == View.VISIBLE) {
-            closeRr3FullScreenViewer()
-        } else if (::editorScreen.isInitialized && editorScreen.visibility == View.VISIBLE) {
+        if (::editorScreen.isInitialized && editorScreen.visibility == View.VISIBLE) {
             closeDataEditorAction?.invoke() ?: closeDataEditorScreen()
         } else super.onBackPressed()
     }
@@ -7438,7 +7155,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun compactOverlayButton(label: String, action: () -> Unit): TextView {
+    private fun compactActionButton(label: String, action: () -> Unit): TextView {
         return text(label, 11, UiPalette.text, bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -7634,6 +7351,10 @@ class MainActivity : Activity() {
     @Deprecated("Using the document-tree activity result to persist a folder grant")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestNewCarExteriorModel || requestCode == requestNewCarInteriorModel) {
+            if (resultCode == RESULT_OK && data?.data != null) importNewCarModel(data.data!!, requestCode) else showNewCarModelOptions()
+            return
+        }
         if (requestCode == requestLiverySwatchInput) {
             if (resultCode == RESULT_OK && data?.data != null) {
                 applyLiverySwatchImage(data.data!!)
