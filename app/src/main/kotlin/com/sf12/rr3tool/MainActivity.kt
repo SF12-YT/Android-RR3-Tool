@@ -1317,6 +1317,16 @@ class MainActivity : Activity() {
             Triple("Save Editor", "Data", "Save Editor"),
             Triple("Data Editor", "Data", "Data Editor"),
             Triple("Depot Browser", "Data", "Index"),
+            Triple("Vehicle Lab", "Workshop", "Vehicle Lab"),
+            Triple("Livery Studio", "Workshop", "Livery Studio"),
+            Triple("Batch Tools", "Workshop", "Batch Tools"),
+            Triple("Asset Graph", "Workshop", "Asset Graph"),
+            Triple("Event Explorer", "Workshop", "Event Explorer"),
+            Triple("Binary Inspector", "Workshop", "Binary Lab"),
+            Triple("Format Research", "Workshop", "Binary Lab"),
+            Triple("Depot Diagnostics", "Workshop", "Depot Diagnostics"),
+            Triple("Modification History", "Workshop", "Modification History"),
+            Triple("Projects", "Workshop", "Projects"),
             Triple("Preferences", "Settings", "Settings"),
             Triple("About & Diagnostics", "Settings", "About")
         )
