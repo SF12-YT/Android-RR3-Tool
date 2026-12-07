@@ -11,3 +11,7 @@ captures/
 *.rr3save
 *.save
 *.dat
+
+# Signing keys (never commit)
+*.jks
+*.keystore
