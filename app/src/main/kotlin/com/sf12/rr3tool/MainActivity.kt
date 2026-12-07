@@ -5899,7 +5899,7 @@ class MainActivity : Activity() {
         }
         val donorIndexed = files.any { normalPath(it) == normalPath(draft.donor) }
         val errors = mutableListOf<String>()
-        if (!folder.matches(Regex("""\\d{4}_[a-z0-9_-]+"""))) errors += "The destination folder does not match YYYY_make_model."
+        if (!folder.matches(Regex("""\d{4}_[a-z0-9_-]+"""))) errors += "The destination folder does not match YYYY_make_model."
         if (draft.make.isBlank()) errors += "Manufacturer / brand is blank."
         if (draft.model.isBlank()) errors += "Model name is blank."
         if (donorFolder.isBlank() || donorFolder.contains('/') || donorFolder.contains("..")) errors += "The donor model-folder mapping is invalid."
@@ -5914,7 +5914,7 @@ class MainActivity : Activity() {
             draft.interiorModel?.delete()
             AlertDialog.Builder(this)
                 .setTitle("New-car preflight failed")
-                .setMessage(errors.joinToString("\\n") { "• $it" } + "\\n\\nNo package was built and no RR3 depot file was changed.")
+                .setMessage(errors.joinToString("\n") { "• $it" } + "\n\nNo package was built and no RR3 depot file was changed.")
                 .setPositiveButton("OK", null)
                 .show()
             carEditorStatus.text = "New-car preflight blocked: " + errors.joinToString(" ")
@@ -5929,19 +5929,19 @@ class MainActivity : Activity() {
         if (draft.interiorModel == null) warnings += "The donor interior model will be retained."
         val message = buildString {
             append("Destination: vehicles/").append(folder).append("/")
-            append("\\nDonor: ").append(draft.donor.relativePath)
-            append("\\nDonor model assets: ").append(donorAssets)
-            append("\\nIndexed per-car data records: ").append(carDataCount)
-            append("\\nLocalized text files: ").append(localizedTextCount)
-            append("\\nTotal indexed depot files: ").append(files.size)
-            append("\\n")
+            append("\nDonor: ").append(draft.donor.relativePath)
+            append("\nDonor model assets: ").append(donorAssets)
+            append("\nIndexed per-car data records: ").append(carDataCount)
+            append("\nLocalized text files: ").append(localizedTextCount)
+            append("\nTotal indexed depot files: ").append(files.size)
+            append("\n")
             if (warnings.isNotEmpty()) {
-                append("\\nWARNINGS\\n")
-                warnings.forEach { append("• ").append(it).append('\\n') }
+                append("\nWARNINGS\n")
+                warnings.forEach { append("• ").append(it).append('\n') }
             } else {
-                append("\\nNo preflight warnings.")
+                append("\nNo preflight warnings.")
             }
-            append("\\n\\nThis creates a separate package ZIP. It does not install or overwrite anything in the game.")
+            append("\n\nThis creates a separate package ZIP. It does not install or overwrite anything in the game.")
         }
         AlertDialog.Builder(this)
             .setTitle("New-car preflight")
