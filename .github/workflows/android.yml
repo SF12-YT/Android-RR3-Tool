@@ -48,14 +48,14 @@ jobs:
 
       - name: Prepare and validate personal release keystore
         env:
-          RI_KEYSTORE: ${{ secrets.RI_KEYSTORE }}
-          RI_PWD: ${{ secrets.RI_PWD }}
-          RI_ALIAS: ${{ secrets.RI_ALIAS }}
+          RI_KEYSTORE: ${{ secrets.RR3_RELEASE_KEYSTORE_BASE64 }}
+          RI_PWD: ${{ secrets.RR3_RELEASE_STORE_PASSWORD }}
+          RI_ALIAS: ${{ secrets.RR3_RELEASE_KEY_ALIAS }}
         run: |
           set -euo pipefail
-          test -n "$RI_KEYSTORE" || { echo "::error::Missing RI_KEYSTORE secret (base64-encoded JKS/PKCS12 file)"; exit 1; }
-          test -n "$RI_PWD" || { echo "::error::Missing RI_PWD secret"; exit 1; }
-          test -n "$RI_ALIAS" || { echo "::error::Missing RI_ALIAS secret"; exit 1; }
+          test -n "$RI_KEYSTORE" || { echo "::error::Missing RR3_RELEASE_KEYSTORE_BASE64 secret (base64-encoded JKS/PKCS12 file)"; exit 1; }
+          test -n "$RI_PWD" || { echo "::error::Missing RR3_RELEASE_STORE_PASSWORD secret"; exit 1; }
+          test -n "$RI_ALIAS" || { echo "::error::Missing RR3_RELEASE_KEY_ALIAS secret"; exit 1; }
           printf '%s' "$RI_KEYSTORE" | base64 --decode > app/release-key.jks
           test -s app/release-key.jks
           keytool -list -keystore app/release-key.jks -storepass "$RI_PWD" -alias "$RI_ALIAS" >/dev/null
@@ -63,18 +63,18 @@ jobs:
 
       - name: Build every APK variant with the personal signing key
         env:
-          RI_PWD: ${{ secrets.RI_PWD }}
-          RI_PWD2: ${{ secrets.RI_PWD2 }}
-          RI_ALIAS: ${{ secrets.RI_ALIAS }}
+          RI_PWD: ${{ secrets.RR3_RELEASE_STORE_PASSWORD }}
+          RI_PWD2: ${{ secrets.RR3_RELEASE_KEY_PASSWORD }}
+          RI_ALIAS: ${{ secrets.RR3_RELEASE_KEY_ALIAS }}
         run: |
           set -euo pipefail
-          test -n "$RI_PWD2" || { echo "::error::Missing RI_PWD2 secret"; exit 1; }
+          test -n "$RI_PWD2" || { echo "::error::Missing RR3_RELEASE_KEY_PASSWORD secret"; exit 1; }
           gradle assembleDebug assembleRelease
 
       - name: Verify signatures on every generated APK
         run: |
           set -euo pipefail
-          shopt -s nullglob
+          shopt -s globstar nullglob
           apks=(app/build/outputs/apk/**/*.apk)
           test "${#apks[@]}" -gt 0 || { echo "::error::No APKs were produced"; exit 1; }
           for apk in "${apks[@]}"; do
