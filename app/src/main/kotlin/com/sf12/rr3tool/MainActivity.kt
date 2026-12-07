@@ -437,74 +437,161 @@ class MainActivity : Activity() {
             ),
             matchWrap(top = 5, bottom = 16)
         )
-        val tabNames = listOf(
+        val toolPageNames = listOf(
             "Index", "Save Editor", "Data Editor", "Car Editor",
             "Liveries", "Career", "Track Inspector", "About", "Settings"
         )
-        val tabPages = linkedMapOf<String, LinearLayout>()
-        for (name in tabNames) {
-            tabPages[name] = LinearLayout(this).apply {
+        val toolPages = linkedMapOf<String, LinearLayout>()
+        for (name in toolPageNames) {
+            toolPages[name] = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
             }
         }
-        val tabButtons = linkedMapOf<String, TextView>()
-        val tabScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
+        val categoryNames = listOf("Home", "Cars", "Tracks", "Events", "Data", "Settings")
+        val categoryTools = linkedMapOf(
+            "Cars" to listOf("Car Editor", "Liveries"),
+            "Tracks" to listOf("Track Inspector"),
+            "Events" to listOf("Career"),
+            "Data" to listOf("Index", "Save Editor", "Data Editor"),
+            "Settings" to listOf("Settings", "About")
+        )
+        val categoryLabels = mapOf(
+            "Index" to "Depot Files",
+            "Save Editor" to "Save Editor",
+            "Data Editor" to "Data Editor",
+            "Car Editor" to "Car Editor",
+            "Liveries" to "Liveries",
+            "Career" to "Career Inspector",
+            "Track Inspector" to "Track Inspector",
+            "Settings" to "Preferences",
+            "About" to "About & Diagnostics"
+        )
+        val categoryDescriptions = mapOf(
+            "Cars" to "Vehicle specifications, liveries and new-car packages.",
+            "Tracks" to "Inspect RR3 circuit records and track metadata.",
+            "Events" to "Inspect event, series and career database structures.",
+            "Data" to "Browse the depot, edit supported files and manage save data.",
+            "Settings" to "Storage access, app preferences and engine information."
+        )
+        val categoryPages = linkedMapOf<String, LinearLayout>()
+        categoryNames.forEach { name ->
+            categoryPages[name] = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
         }
-        val tabBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val categoryNavButtons = linkedMapOf<String, TextView>()
+        val subToolButtons = mutableMapOf<String, MutableMap<String, TextView>>()
+        val activeToolByCategory = mutableMapOf<String, String>().apply {
+            categoryTools.forEach { (category, tools) -> if (tools.isNotEmpty()) put(category, tools.first()) }
         }
-        tabScroll.addView(tabBar)
-        page.addView(tabScroll, matchWrap(bottom = 14))
         val contentHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         page.addView(contentHost, matchWrap())
-        tabPages.values.forEach { contentHost.addView(it, matchWrap()) }
-        fun selectTab(selected: String) {
-            tabPages.forEach { (name, content) ->
-                content.visibility = if (name == selected) View.VISIBLE else View.GONE
+        categoryPages.values.forEach { contentHost.addView(it, matchWrap()) }
+
+        val navGlyphs = mapOf(
+            "Home" to "⌂", "Cars" to "◈", "Tracks" to "⚑",
+            "Events" to "▦", "Data" to "▤", "Settings" to "⚙"
+        )
+        val bottomNavigation = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setBackgroundColor(UiPalette.surface)
+            elevation = dp(10).toFloat()
+        }
+        categoryNames.forEach { category ->
+            val button = text("${navGlyphs[category]}\n$category", 10, UiPalette.textMuted, bold = true).apply {
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                setPadding(dp(2), dp(5), dp(2), dp(5))
+                minHeight = dp(54)
+                isClickable = true
+                isFocusable = true
             }
-            tabButtons.forEach { (name, button) ->
-                val active = name == selected
+            categoryNavButtons[category] = button
+            bottomNavigation.addView(button, LinearLayout.LayoutParams(0, dp(58), 1f))
+        }
+        appRoot.addView(
+            bottomNavigation,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(66),
+                Gravity.BOTTOM
+            )
+        )
+        rootScrollView.setPadding(0, 0, 0, dp(70))
+        rootScrollView.clipToPadding = false
+        appRoot.removeView(editorScreen)
+        appRoot.addView(editorScreen, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        fun selectCategory(selected: String, requestedTool: String? = null) {
+            val aliases = mapOf(
+                "Index" to "Data", "Save Editor" to "Data", "Data Editor" to "Data",
+                "Car Editor" to "Cars", "Liveries" to "Cars",
+                "Track Inspector" to "Tracks", "Career" to "Events",
+                "About" to "Settings"
+            )
+            val category = if (selected in categoryPages) selected else aliases[selected] ?: "Home"
+            categoryPages.forEach { (name, content) ->
+                content.visibility = if (name == category) View.VISIBLE else View.GONE
+            }
+            val tools = categoryTools[category].orEmpty()
+            val activeTool = requestedTool?.takeIf { it in tools }
+                ?: activeToolByCategory[category]
+            if (activeTool != null) activeToolByCategory[category] = activeTool
+            tools.forEach { tool ->
+                toolPages[tool]?.visibility = if (tool == activeTool) View.VISIBLE else View.GONE
+            }
+            categoryNavButtons.forEach { (name, button) ->
+                val active = name == category
+                button.background = if (active) rounded(UiPalette.burgundy, dp(10).toFloat()) else null
+                button.setTextColor(if (active) UiPalette.primary else UiPalette.textMuted)
+            }
+            subToolButtons[category]?.forEach { (tool, button) ->
+                val active = tool == activeTool
                 button.background = interactiveBackground(
                     if (active) UiPalette.primary else UiPalette.surface,
-                    dp(18).toFloat()
+                    dp(10).toFloat()
                 )
                 button.setTextColor(if (active) UiPalette.text else UiPalette.textMuted)
             }
-        }
-        for (name in tabNames) {
-            val button = text(name, 12, UiPalette.textMuted, bold = true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(15), dp(10), dp(15), dp(10))
-                background = interactiveBackground(UiPalette.surface, dp(18).toFloat())
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { selectTab(name) }
+            preferences.edit().putString("last_category", category).apply()
+            if (category != "Home") {
+                val previous = preferences.getString("recent_categories", "")
+                    .orEmpty().split("|").filter { it.isNotBlank() && it != category }
+                preferences.edit().putString(
+                    "recent_categories",
+                    (listOf(category) + previous).take(5).joinToString("|")
+                ).apply()
             }
-            tabButtons[name] = button
-            tabBar.addView(
-                button,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(7) }
-            )
+            homeRefreshAction?.invoke()
         }
-        selectTabAction = { name -> selectTab(name) }
-        selectTab("Index")
-        val gameDataPage = tabPages.getValue("Index")
-        val savePage = tabPages.getValue("Save Editor")
-        val editorPage = tabPages.getValue("Data Editor")
-        val carPage = tabPages.getValue("Car Editor")
-        val liveryPage = tabPages.getValue("Liveries")
-        val careerPage = tabPages.getValue("Career")
-        val trackPage = tabPages.getValue("Track Inspector")
-        val aboutPage = tabPages.getValue("About")
+        selectTabAction = { requested ->
+            val aliases = mapOf(
+                "Index" to "Data", "Save Editor" to "Data", "Data Editor" to "Data",
+                "Car Editor" to "Cars", "Liveries" to "Cars",
+                "Track Inspector" to "Tracks", "Career" to "Events",
+                "About" to "Settings"
+            )
+            val category = if (requested in categoryPages) requested else aliases[requested] ?: "Home"
+            selectCategory(category, requested.takeIf { it in categoryTools[category].orEmpty() })
+        }
+        selectCategory(preferences.getString("last_category", "Home") ?: "Home")
+
+        val gameDataPage = toolPages.getValue("Index")
+        val savePage = toolPages.getValue("Save Editor")
+        val editorPage = toolPages.getValue("Data Editor")
+        val carPage = toolPages.getValue("Car Editor")
+        val liveryPage = toolPages.getValue("Liveries")
+        val careerPage = toolPages.getValue("Career")
+        val trackPage = toolPages.getValue("Track Inspector")
+        val aboutPage = toolPages.getValue("About")
         addSection(gameDataPage, "DEPOT INDEX")
         val gameCard = card(gameDataPage)
         gameCard.addView(text("RR3 depot index", 17, UiPalette.text, bold = true), matchWrap())
@@ -866,7 +953,7 @@ class MainActivity : Activity() {
             ).apply { gravity = Gravity.CENTER },
             matchWrap(top = 24)
         )
-        val settingsPage = tabPages.getValue("Settings")
+        val settingsPage = toolPages.getValue("Settings")
         addSection(settingsPage, "DEPOT INDEX SETTINGS")
         val settingsCard = card(settingsPage)
         settingsCard.addView(text("Find newly added RR3 files", 17, UiPalette.text, bold = true), matchWrap())
