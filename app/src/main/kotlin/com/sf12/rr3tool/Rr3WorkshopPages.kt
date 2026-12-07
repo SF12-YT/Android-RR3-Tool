@@ -472,12 +472,125 @@ internal class Rr3WorkshopPages(
             val textureTag = if (isTextureCandidate(entry)) "TEXTURE" else "ASSET"
             row.addView(label(textureTag + "  ·  " + entry.name, 11, bold = true), wrap())
             row.addView(label(entry.relativePath + "  ·  " + humanSize(entry.sizeBytes), 10, muted = true), wrap(top = 3))
-            row.addView(compactButton("Inspect asset") { openFile(entry) }, wrap(top = 6))
+            val assetStatus = label(
+                if (isTextureCandidate(entry)) "Texture dimensions not read yet." else "Non-texture resource.",
+                10, muted = true
+            )
+            row.addView(assetStatus, wrap(top = 5))
+            val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            if (isTextureCandidate(entry)) {
+                actions.addView(compactButton("Read dimensions") {
+                    if (entry.sizeBytes > 32L * 1024L * 1024L) {
+                        assetStatus.text = "Skipped: asset exceeds the 32 MiB header-inspection limit."
+                    } else {
+                        assetStatus.text = "Reading texture header…"
+                        Thread {
+                            try {
+                                val bytes = readFile(entry)
+                                val dimensions = textureDimensions(entry.name, bytes)
+                                activity.runOnUiThread { assetStatus.text = dimensions }
+                            } catch (error: Exception) {
+                                activity.runOnUiThread {
+                                    assetStatus.text = error.message ?: "Could not read texture header."
+                                }
+                            } catch (_: OutOfMemoryError) {
+                                activity.runOnUiThread {
+                                    assetStatus.text = "Android ran out of memory; the asset was not modified."
+                                }
+                            }
+                        }.start()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(5)
+                })
+            }
+            actions.addView(compactButton("Inspect asset") { openFile(entry) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(actions, wrap(top = 6))
             list.addView(row, wrap(top = 5))
         }
         if (displayed.size < livery.size + model.size) {
             list.addView(label("Showing the first 120 files. Use the Depot Index search for the complete folder listing.", 11, muted = true), wrap(top = 7))
         }
+    }
+
+    private fun readU32Le(bytes: ByteArray, offset: Int): Long {
+        if (offset < 0 || offset + 4 > bytes.size) return -1L
+        return (bytes[offset].toLong() and 0xffL) or
+            ((bytes[offset + 1].toLong() and 0xffL) shl 8) or
+            ((bytes[offset + 2].toLong() and 0xffL) shl 16) or
+            ((bytes[offset + 3].toLong() and 0xffL) shl 24)
+    }
+
+    private fun readU32Be(bytes: ByteArray, offset: Int): Long {
+        if (offset < 0 || offset + 4 > bytes.size) return -1L
+        return ((bytes[offset].toLong() and 0xffL) shl 24) or
+            ((bytes[offset + 1].toLong() and 0xffL) shl 16) or
+            ((bytes[offset + 2].toLong() and 0xffL) shl 8) or
+            (bytes[offset + 3].toLong() and 0xffL)
+    }
+
+    private fun hasBytes(bytes: ByteArray, offset: Int, signature: IntArray): Boolean {
+        if (offset < 0 || offset + signature.size > bytes.size) return false
+        return signature.indices.all { (bytes[offset + it].toInt() and 0xff) == signature[it] }
+    }
+
+    private fun textureDimensions(name: String, bytes: ByteArray): String {
+        fun result(format: String, width: Long, height: Long): String {
+            if (width <= 0L || height <= 0L || width > 131072L || height > 131072L) {
+                return "$format header found, but dimensions are invalid."
+            }
+            return "$format  ·  $width × $height px"
+        }
+
+        when {
+            hasBytes(bytes, 0, intArrayOf(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) ->
+                return result("PNG", readU32Be(bytes, 16), readU32Be(bytes, 20))
+            hasBytes(bytes, 0, intArrayOf(0x44, 0x44, 0x53, 0x20)) ->
+                return result("DDS", readU32Le(bytes, 16), readU32Le(bytes, 12))
+            hasBytes(bytes, 0, intArrayOf(0xab, 0x4b, 0x54, 0x58, 0x20, 0x31, 0x31, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a)) ->
+                return result("KTX 1", readU32Le(bytes, 36), readU32Le(bytes, 40))
+            hasBytes(bytes, 0, intArrayOf(0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a)) ->
+                return result("KTX 2", readU32Le(bytes, 20), readU32Le(bytes, 24))
+            hasBytes(bytes, 0, intArrayOf(0x13, 0xab, 0xa1, 0x5c)) -> {
+                if (bytes.size < 16) return "ASTC header is incomplete."
+                val width = (bytes[7].toLong() and 0xffL) or
+                    ((bytes[8].toLong() and 0xffL) shl 8) or
+                    ((bytes[9].toLong() and 0xffL) shl 16)
+                val height = (bytes[10].toLong() and 0xffL) or
+                    ((bytes[11].toLong() and 0xffL) shl 8) or
+                    ((bytes[12].toLong() and 0xffL) shl 16)
+                return result("ASTC", width, height)
+            }
+            hasBytes(bytes, 0, intArrayOf(0x50, 0x56, 0x52, 0x03)) ->
+                return result("PVR v3", readU32Le(bytes, 28), readU32Le(bytes, 24))
+            hasBytes(bytes, 0, intArrayOf(0xff, 0xd8)) -> {
+                var offset = 2
+                while (offset + 4 < bytes.size) {
+                    while (offset < bytes.size && (bytes[offset].toInt() and 0xff) != 0xff) offset++
+                    while (offset < bytes.size && (bytes[offset].toInt() and 0xff) == 0xff) offset++
+                    if (offset >= bytes.size) break
+                    val marker = bytes[offset].toInt() and 0xff
+                    offset++
+                    if (marker == 0xd8 || marker == 0xd9 || marker in 0xd0..0xd7 || marker == 0x01) continue
+                    if (offset + 1 >= bytes.size) break
+                    val segmentLength = ((bytes[offset].toInt() and 0xff) shl 8) or
+                        (bytes[offset + 1].toInt() and 0xff)
+                    if (segmentLength < 2 || offset + segmentLength > bytes.size) break
+                    if (marker in listOf(0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf)) {
+                        if (segmentLength < 7) break
+                        val height = ((bytes[offset + 3].toInt() and 0xff) shl 8) or
+                            (bytes[offset + 4].toInt() and 0xff)
+                        val width = ((bytes[offset + 5].toInt() and 0xff) shl 8) or
+                            (bytes[offset + 6].toInt() and 0xff)
+                        return result("JPEG", width.toLong(), height.toLong())
+                    }
+                    offset += segmentLength
+                }
+                return "JPEG file found, but no supported SOF dimensions were present in the first 32 MiB."
+            }
+        }
+        return "No recognised image-dimension header. It may be a wrapped RR3 texture or another proprietary format."
     }
 
     private fun isTextureCandidate(file: GameDataFile): Boolean {
@@ -736,11 +849,18 @@ internal class Rr3WorkshopPages(
                 comparisonStatus.text = "Choose both files first."
                 return@button
             }
+            if (a.sizeBytes > 32L * 1024L * 1024L || b.sizeBytes > 32L * 1024L * 1024L) {
+                comparisonStatus.text = "Comparison is limited to 32 MiB per file to keep memory usage predictable."
+                return@button
+            }
             comparisonStatus.text = "Reading comparison files…"
             Thread {
                 try {
                     val left = firstBytes ?: readFile(a)
                     val right = readFile(b)
+                    if (left.size > 32 * 1024 * 1024 || right.size > 32 * 1024 * 1024) {
+                        throw IllegalStateException("A selected file exceeds the 32 MiB comparison limit.")
+                    }
                     val common = minOf(left.size, right.size)
                     var firstDifference = -1
                     var differences = 0
