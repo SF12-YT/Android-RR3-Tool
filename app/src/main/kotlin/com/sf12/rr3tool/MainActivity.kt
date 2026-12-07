@@ -7712,7 +7712,7 @@ class MainActivity : Activity() {
             addView(changeMeta, matchWrap(top = 6))
         }
         val searchInput = editBox("Find text in this file…", "", numeric = false)
-        searchInput.singleLine = true
+        searchInput.setSingleLine(true)
         val searchStatus = text("Search is local to the opened file.", 10, UiPalette.textSecondary)
         var lastSearchIndex = -1
         fun searchInEditor(forward: Boolean) {
