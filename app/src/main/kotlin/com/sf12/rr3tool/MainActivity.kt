@@ -309,7 +309,6 @@ class MainActivity : Activity() {
     private var currentCamTweaksDecoded: CamTweaksV5? = null
     private var selectedCamTweaksRecordOffset: Int? = null
     private var selectedCamTweaksTransformOffset: Int? = null
-    private var activeRr3IndexedCarId: Int? = null
     private lateinit var camTweaksTransformStatus: TextView
     private var currentCamTweaksName: String = "camTweaks.dat"
     private val camTweaksInputs = linkedMapOf<Int, EditText>()
@@ -4474,10 +4473,8 @@ class MainActivity : Activity() {
             panel.addView(camTweaksStatus, matchWrap(top = 1, bottom = 2))
             panel.addView(camTweaksSaveButton, matchWrap())
 
-            val activeCarId = activeRr3IndexedCarId
-            val visibleTransforms = decoded.transforms.filter { transform ->
-                transform.carId == -1 || (activeCarId != null && transform.carId == activeCarId)
-            }
+            val activeCarId: Int? = null
+            val visibleTransforms = decoded.transforms
             var selectedTransform: CamTweaksV5.CarTransform? = null
             var selectedPreviewMode: CamTweaksV5.ModeDefinition? = null
             var diagnosticVariant = 0
