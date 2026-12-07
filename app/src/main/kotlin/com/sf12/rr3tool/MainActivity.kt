@@ -1276,7 +1276,7 @@ class MainActivity : Activity() {
                 val query = s?.toString()?.trim().orEmpty()
                 val searchTask = Runnable {
                     globalSearchResults.removeAllViews()
-                if (query.isBlank()) return
+                if (query.isBlank()) return@Runnable
                 val folded = query.lowercase(Locale.ROOT)
                 val matchedTools = searchableTools.filter { it.first.lowercase(Locale.ROOT).contains(folded) }
                 matchedTools.forEach { (label, category, tool) ->
