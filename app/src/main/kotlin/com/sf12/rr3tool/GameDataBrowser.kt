@@ -160,16 +160,17 @@ internal object GameDataBrowser {
 
         fun findDocument(path: List<String>): Uri? {
             var parentId = depot.documentId
-            var selected: Child? = null
+            var finalDocumentId: String? = null
             for ((index, segment) in path.withIndex()) {
                 val last = index == path.lastIndex
-                selected = children(resolver, treeUri, parentId).firstOrNull {
+                val child = children(resolver, treeUri, parentId).firstOrNull {
                     it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
                 } ?: return null
-                parentId = selected.documentId
+                finalDocumentId = child.documentId
+                parentId = child.documentId
             }
-            val child = selected ?: return null
-            return DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
+            val documentId = finalDocumentId ?: return null
+            return DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
         }
 
         val targets = listOf(
