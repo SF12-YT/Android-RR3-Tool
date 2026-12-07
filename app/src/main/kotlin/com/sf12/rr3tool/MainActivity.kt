@@ -51,6 +51,7 @@ import java.io.OutputStream
 import java.io.FileOutputStream
 import java.io.BufferedReader
 import java.io.Closeable
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +59,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
     private data class CareerTextPage(val label: String, val text: String)
+    private data class SaveStagedEdit(val originalValue: String?, val proposedValue: String)
     private data class CareerTextSearchHit(
         val pageIndex: Int,
         val start: Int,
@@ -335,6 +337,7 @@ class MainActivity : Activity() {
     private lateinit var setupIndexButton: TextView
     private lateinit var gameFilesSearch: EditText
     private var gameFilesSearchRunnable: Runnable? = null
+    private var gameFilesDisplayLimit = 300
     private lateinit var gameFilesContainer: LinearLayout
     private lateinit var indexGameFilesButton: TextView
     private lateinit var locateRootGameDataButton: TextView
@@ -423,7 +426,7 @@ class MainActivity : Activity() {
     private lateinit var loadSaveButton: TextView
     private var currentSavePayload: JSONObject? = null
     private var saveWriteInProgress = false
-    private val pendingSaveEdits = linkedMapOf<String, String>()
+    private val pendingSaveEdits = linkedMapOf<String, SaveStagedEdit>()
     private lateinit var savePendingContainer: LinearLayout
     private var pendingTransformedData: ByteArray? = null
     private var pendingTransformedFile: File? = null
@@ -785,6 +788,7 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 gameFilesSearchRunnable?.let { gameFilesSearch.removeCallbacks(it) }
+                gameFilesDisplayLimit = 300
                 val pending = Runnable { renderGameFiles() }
                 gameFilesSearchRunnable = pending
                 gameFilesSearch.postDelayed(pending, 250L)
@@ -2305,8 +2309,8 @@ class MainActivity : Activity() {
             return
         }
         scanNewFilesButton.isEnabled = false
-        showIndexingOverlay("Scanning depot directory tree for new files…")
-        settingsIndexStatus.text = "Checking depot paths for additions…"
+        showIndexingOverlay("Scanning depot directory tree for changes…")
+        settingsIndexStatus.text = "Checking depot paths for additions and removals…"
         Thread {
             try {
                 val discovered = if (backend == "saf") {
@@ -2325,41 +2329,39 @@ class MainActivity : Activity() {
                         rootPath, listing, useShizuku = backend == "shizuku"
                     )
                 }
-                val discoveredByPath = discovered.associateBy {
-                    it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                if (discovered.isEmpty()) {
+                    throw IllegalStateException(
+                        "The depot scan returned no files. The existing index was kept; check storage permissions and the selected .depot folder."
+                    )
                 }
-                var refreshedMetadataCount = 0
-                val refreshedExisting = indexedGameFiles.map { old ->
-                    val key = old.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
-                    val fresh = discoveredByPath[key]
-                    if (fresh != null && old.sizeBytes != fresh.sizeBytes) {
-                        refreshedMetadataCount++
-                        old.copy(sizeBytes = fresh.sizeBytes)
-                    } else {
-                        old
-                    }
+                fun normalizedPath(entry: GameDataFile): String =
+                    entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                val previousByPath = indexedGameFiles.associateBy(::normalizedPath)
+                val discoveredByPath = discovered.associateBy(::normalizedPath)
+                val newFiles = discovered.filter { normalizedPath(it) !in previousByPath }
+                val removedFiles = indexedGameFiles.filter { normalizedPath(it) !in discoveredByPath }
+                val refreshedMetadataCount = indexedGameFiles.count { old ->
+                    val current = discoveredByPath[normalizedPath(old)]
+                    current != null && current.sizeBytes != old.sizeBytes
                 }
-                val knownPaths = indexedGameFiles.map {
-                    it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
-                }.toHashSet()
-                val newFiles = discovered.filter {
-                    it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) !in knownPaths
+                // Use the newly observed entries, including current SAF document
+                // IDs and Root/Shizuku sizes, as the replacement index.
+                val merged = discovered.sortedBy { normalizedPath(it) }
+                val modifiedVehicleFiles = indexedGameFiles.any { old ->
+                    val key = normalizedPath(old)
+                    val current = discoveredByPath[key]
+                    key.startsWith("vehicles/") && current != null && current.sizeBytes != old.sizeBytes
                 }
-                val merged = (refreshedExisting + newFiles).sortedBy {
-                    it.relativePath.lowercase(Locale.ROOT)
+                val vehiclePathsChanged = modifiedVehicleFiles || (newFiles + removedFiles).any {
+                    normalizedPath(it).startsWith("vehicles/")
                 }
-                val newCarPaths = newFiles.asSequence()
-                    .filter {
-                        val path = it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
-                        path.substringBeforeLast('/', "") == "vehicles/data" &&
-                            Regex("^[0-9]{1,6}_.+\\.bin\\.nct$", RegexOption.IGNORE_CASE)
-                                .matches(path.substringAfterLast('/'))
-                    }
-                    .map { it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) }
-                    .toSet()
                 updateIndexingOverlay("Updating Car Editor vehicle index…")
-                val catalogue = if (newCarPaths.isNotEmpty()) {
-                    buildRr3IndexedCarCatalog(merged, newCarPaths, rr3IndexedCars) { updateIndexingOverlay(it) }
+                val catalogue = if (vehiclePathsChanged) {
+                    buildRr3IndexedCarCatalog(
+                        merged,
+                        onlyDataPaths = null,
+                        previousCars = emptyList()
+                    ) { updateIndexingOverlay(it) }
                 } else {
                     rr3IndexedCars to rr3CarCatalogStatus
                 }
@@ -2371,17 +2373,18 @@ class MainActivity : Activity() {
                     renderGameFiles()
                     renderLiveryCarChoices()
                                         renderCarEditorIndexedChoices()
-                    settingsIndexStatus.text = if (newFiles.isEmpty()) {
-                        if (refreshedMetadataCount > 0) {
-                            "No new files found. Refreshed size metadata for $refreshedMetadataCount existing file(s)."
-                        } else {
-                            "No new files found. The existing ${indexedGameFiles.size}-file index was unchanged."
-                        }
-                    } else {
-                        "Added ${newFiles.size} new file(s). The index now contains ${indexedGameFiles.size} files. ${catalogue.second}"
-                    }
+                    expandedGameDataFolders.retainAll(
+                        merged.asSequence().flatMap { entry ->
+                            val parts = normalizedPath(entry).split('/').dropLast(1)
+                            (1..parts.size).map { count -> parts.take(count).joinToString("/") }
+                        }.toSet()
+                    )
+                    settingsIndexStatus.text =
+                        "Index refreshed: " + newFiles.size + " added · " + removedFiles.size +
+                            " removed · " + refreshedMetadataCount + " size record(s) refreshed. " + catalogue.second
                     gameFilesStatus.text =
-                        "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3CarCatalogStatus}"
+                        "Indexed " + indexedGameFiles.size + " files across the full RR3 .depot. " +
+                            newFiles.size + " added, " + removedFiles.size + " removed. " + rr3CarCatalogStatus
                     dismissIndexingOverlay()
                     scanNewFilesButton.isEnabled = true
                 }
@@ -2605,24 +2608,21 @@ class MainActivity : Activity() {
         if (!::gameFilesContainer.isInitialized) return
         gameFilesContainer.removeAllViews()
         if (indexedGameFiles.isEmpty()) {
-            gameFilesContainer.addView(
-                text("No indexed files yet.", 12, UiPalette.textSubtle),
-                matchWrap()
-            )
+            gameFilesContainer.addView(text("No indexed files yet.", 12, UiPalette.textSubtle), matchWrap())
             return
         }
         val query = gameFilesSearch.text.toString().trim().lowercase(Locale.ROOT)
         val matches = indexedGameFiles.filter {
             query.isEmpty() || it.relativePath.lowercase(Locale.ROOT).contains(query)
         }
-        val displayedMatches = if (query.isNotEmpty()) matches.take(300) else matches
+        val displayedMatches = matches.take(gameFilesDisplayLimit.coerceAtLeast(1))
         if (matches.isEmpty()) {
-            gameFilesContainer.addView(
-                text("No matching RR3 files.", 12, UiPalette.textSubtle),
-                matchWrap()
-            )
+            gameFilesContainer.addView(text("No matching RR3 files.", 12, UiPalette.textSubtle), matchWrap())
+            gameFilesStatus.text = "No files match the current search."
             return
         }
+        // The full depot remains searchable, but only one bounded page of files
+        // is materialised into a directory tree and Android Views at a time.
         val root = GameDataTreeNode("", "")
         for (entry in displayedMatches) {
             val parts = entry.relativePath.replace('\\', '/').split('/').filter { it.isNotBlank() }
@@ -2643,9 +2643,7 @@ class MainActivity : Activity() {
                 val expanded = query.isNotEmpty() || node.relativePath in expandedGameDataFolders
                 val folderRow = text(
                     (if (expanded) "▾  " else "▸  ") + node.name + "  ·  " + node.children.size,
-                    13,
-                    UiPalette.text,
-                    bold = true
+                    13, UiPalette.text, bold = true
                 ).apply {
                     setPadding(dp(11 + depth * 16), dp(10), dp(10), dp(10))
                     background = rounded(UiPalette.surface, dp(9).toFloat())
@@ -2678,11 +2676,8 @@ class MainActivity : Activity() {
                 }
                 parent.addView(fileRow, matchWrap(bottom = 4))
                 fileRow.addView(text("📄  " + entry.name, 12, UiPalette.text, bold = true), matchWrap())
-                val size = if (entry.sizeBytes >= 0) "  ·  ${entry.sizeBytes} bytes" else ""
-                fileRow.addView(
-                    text(entry.relativePath + size, 10, UiPalette.textSecondary),
-                    matchWrap(top = 2)
-                )
+                val size = if (entry.sizeBytes >= 0) "  ·  " + entry.sizeBytes + " bytes" else ""
+                fileRow.addView(text(entry.relativePath + size, 10, UiPalette.textSecondary), matchWrap(top = 2))
             }
         }
         for (child in root.children.values.sortedWith(
@@ -2690,14 +2685,29 @@ class MainActivity : Activity() {
         )) {
             addNode(gameFilesContainer, child, 0)
         }
-        gameFilesStatus.text = if (query.isEmpty()) {
-            "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3CarCatalogStatus}"
-        } else {
-            if (matches.size > displayedMatches.size) {
-                "Showing the first ${displayedMatches.size} of ${matches.size} files matching “${gameFilesSearch.text}”. Refine the search to narrow the result set."
-            } else {
-                "Showing ${displayedMatches.size} file(s) matching “${gameFilesSearch.text}”. Matching folders are expanded."
-            }
+
+        val remaining = (matches.size - displayedMatches.size).coerceAtLeast(0)
+        if (remaining > 0) {
+            gameFilesContainer.addView(
+                actionButton(
+                    "Load next " + minOf(300, remaining) + " files · " + remaining + " remaining"
+                ) {
+                    gameFilesDisplayLimit += 300
+                    renderGameFiles()
+                },
+                matchWrap(top = 8, bottom = 6)
+            )
+        }
+        gameFilesStatus.text = buildString {
+            append("Showing ")
+            append(displayedMatches.size)
+            append(" of ")
+            append(matches.size)
+            append(" indexed file(s)")
+            if (query.isNotEmpty()) append(" matching “").append(gameFilesSearch.text).append("”")
+            if (remaining > 0) append(". Load more to browse the rest.")
+            if (query.isNotEmpty()) append(". Matching folders are expanded.")
+            else append(". Folders open on demand.")
         }
         homeRefreshAction?.invoke()
     }
@@ -3132,7 +3142,9 @@ class MainActivity : Activity() {
     private fun liveryReferenceProblem(reference: String): String? {
         val normalized = reference.trim().replace('\\', '/')
         if (normalized.isEmpty()) return null
-        if (normalized.startsWith("/") || normalized.split('/').any { it == "." || it == ".." }) {
+        if (normalized.startsWith("/") || normalized.contains("..") ||
+            normalized.split('/').any { it == "." }
+        ) {
             return "invalid relative depot path"
         }
         if (indexedGameFiles.isEmpty()) return "the depot is not indexed"
@@ -3175,9 +3187,22 @@ class MainActivity : Activity() {
             item.optString("swatch"),
             "Swatch asset path"
         )
+        val logoInput = addField(
+            "Logo asset reference",
+            item.optString("logo"),
+            "Logo asset path"
+        )
+        val armsInput = addField(
+            "Arms texture reference",
+            item.optString("arms"),
+            "Arms asset path"
+        )
         val dialog = AlertDialog.Builder(this)
             .setTitle("Edit livery \${liveryIndex + 1}")
-            .setView(content)
+            .setView(ScrollView(this).apply {
+                isFillViewport = true
+                addView(content)
+            })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save entry", null)
             .create()
@@ -3186,23 +3211,37 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val driver = driverInput.text.toString().trim()
                 val swatch = swatchInput.text.toString().trim()
-                if (driver.length > 1024 || swatch.length > 1024) {
-                    liveryStatus.text = "Driver and swatch fields must be at most 1024 characters."
+                val logo = logoInput.text.toString().trim()
+                val arms = armsInput.text.toString().trim()
+                val references = listOf(
+                    "Driver suit" to driver,
+                    "Preview image" to swatch,
+                    "Logo" to logo,
+                    "Arms texture" to arms
+                )
+                val tooLong = references.filter {
+                    it.second.toByteArray(Charsets.UTF_8).size > 1024
+                }
+                if (tooLong.isNotEmpty()) {
+                    liveryStatus.text =
+                        "Each asset reference must be at most 1024 UTF-8 bytes: " +
+                            tooLong.joinToString { it.first } + "."
                     return@setOnClickListener
                 }
-                val unsafe = listOf(driver, swatch).filter {
-                    liveryReferenceProblem(it) == "invalid relative depot path"
+                val unsafe = references.filter { (_, reference) ->
+                    liveryReferenceProblem(reference) == "invalid relative depot path"
                 }
                 if (unsafe.isNotEmpty()) {
-                    liveryStatus.text = "Driver and swatch references must be relative depot paths without . or .. segments."
+                    liveryStatus.text =
+                        "Asset references must be relative depot paths without absolute paths or traversal segments: " +
+                            unsafe.joinToString { it.first } + "."
                     return@setOnClickListener
                 }
-                val unverified = listOf("Driver suit" to driver, "Preview image" to swatch)
-                    .mapNotNull { (label, reference) ->
-                        if (reference.isNotBlank() && liveryReferenceProblem(reference) != null) {
-                            "$label: $reference"
-                        } else null
-                    }
+                val unverified = references.mapNotNull { (label, reference) ->
+                    if (reference.isNotBlank() && liveryReferenceProblem(reference) != null) {
+                        "$label: $reference"
+                    } else null
+                }
                 if (unverified.isNotEmpty() && !unverifiedLiveryReferencesConfirmed) {
                     AlertDialog.Builder(this)
                         .setTitle("Unverified livery asset references")
@@ -3241,8 +3280,8 @@ class MainActivity : Activity() {
                             liveryIndex,
                             item.optString("display"),
                             swatch,
-                            item.optString("logo"),
-                            item.optString("arms"),
+                            logo,
+                            arms,
                             driver,
                             item.optInt("flag", 1),
                             item.optInt("red", 0),
@@ -6999,11 +7038,13 @@ class MainActivity : Activity() {
                 // file. The native writer merges edits into the original structure,
                 // preserving unknown fields and opaque binary data.
                 if (lowerName == "events.dat" || lowerName == "events.dat.nct") {
-                    val decodedSize = if (lowerName.endsWith(".nct")) {
-                        transformUriToCache(uri, careerFile)
-                    } else {
-                        copyUriToFile(uri, careerFile)
+                    val careerSourceFile = newCacheFile("rr3-career-selected-source")
+                    val decodedSize = try {
+                        copyUriToFile(uri, careerSourceFile)
+                        decodeCareerFile(careerSourceFile, name, careerFile)
                         careerFile.length()
+                    } finally {
+                        careerSourceFile.delete()
                     }
                     val summary = JSONObject(
                         NativeBridge.nativeExportRr3CareerText(
@@ -8815,6 +8856,14 @@ class MainActivity : Activity() {
                     "events.dat.nct is decoded with the NCT stream before that check."
             )
         }
+        if (version != 0x82L) {
+            outputFile.delete()
+            throw IllegalStateException(
+                "RR3 career data was detected, but its version is 0x" +
+                    version.toString(16).uppercase(Locale.ROOT) +
+                    ". This editor supports version 0x82 (RR3 14.x). The source file was not changed."
+            )
+        }
         val versionLabel = "RRCE version 0x" + version.toString(16).uppercase(Locale.ROOT)
         return when {
             isNctNamed -> "Decoded events.dat.nct · $versionLabel · ${outputFile.length()} bytes."
@@ -8992,31 +9041,59 @@ class MainActivity : Activity() {
             return
         }
         val size = file?.length() ?: (bytes?.size?.toLong() ?: 0L)
-        setPendingOutputStatus("Writing output file…")
+        setPendingOutputStatus("Writing output file and preparing read-back verification…")
         Thread {
+            val expectedFile = file ?: newCacheFile("rr3-export-expected")
+            val verificationFile = newCacheFile("rr3-export-readback")
+            var wroteOutput = false
             try {
+                if (file == null) {
+                    FileOutputStream(expectedFile).use { output -> output.write(bytes!!) }
+                }
+                if (!expectedFile.isFile || expectedFile.length() != size) {
+                    throw IllegalStateException("The staged output changed before it could be exported.")
+                }
                 val output = contentResolver.openOutputStream(uri, "wt")
                     ?: throw IllegalStateException("Could not open the output file.")
                 output.use { destination ->
-                    if (file != null) {
-                        FileInputStream(file).use { source -> source.copyTo(destination, 512 * 1024) }
-                    } else {
-                        destination.write(bytes!!)
-                    }
+                    FileInputStream(expectedFile).use { source -> source.copyTo(destination, 512 * 1024) }
                 }
+                wroteOutput = true
+                copyUriToFile(uri, verificationFile)
+                if (!saveFilesMatch(expectedFile, verificationFile)) {
+                    throw IllegalStateException("The saved file did not match the staged output when read back.")
+                }
+                val digest = sha256File(verificationFile)
                 pendingTransformedData = null
                 pendingTransformedFile = null
+                pendingTransformedSize = 0L
                 file?.delete()
                 runOnUiThread {
-                    setPendingOutputStatus("Saved $size bytes.")
+                    setPendingOutputStatus("Saved and verified " + size + " bytes · SHA-256 " + digest)
                     pendingOutputForDataEditor = false
                     pendingOutputForBrowser = false
                     pendingOutputForCarEditor = false
                 }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    setPendingOutputStatus(e.message ?: "Could not save output data.")
+            } catch (error: Exception) {
+                val detail = if (wroteOutput) {
+                    "The output was written, but read-back verification failed: " +
+                        (error.message ?: "content mismatch") +
+                        ". The staged copy is retained so you can retry or choose another destination."
+                } else {
+                    error.message ?: "Could not save output data. The staged copy is retained."
                 }
+                runOnUiThread { setPendingOutputStatus(detail) }
+            } catch (error: OutOfMemoryError) {
+                val detail = if (wroteOutput) {
+                    "The output was written, but Android ran out of memory during read-back verification. " +
+                        "The staged copy is retained."
+                } else {
+                    "Android ran out of memory while saving. The staged copy is retained."
+                }
+                runOnUiThread { setPendingOutputStatus(detail) }
+            } finally {
+                verificationFile.delete()
+                if (file == null) expectedFile.delete()
             }
         }.start()
     }
@@ -9465,7 +9542,46 @@ class MainActivity : Activity() {
     }
     private fun saveFilesMatch(expected: File, actual: File): Boolean {
         if (!expected.isFile || !actual.isFile || expected.length() != actual.length()) return false
-        return expected.readBytes().contentEquals(actual.readBytes())
+        return FileInputStream(expected).use { first ->
+            FileInputStream(actual).use inner@{ second ->
+                val firstBuffer = ByteArray(256 * 1024)
+                val secondBuffer = ByteArray(256 * 1024)
+                fun readChunk(input: FileInputStream, buffer: ByteArray): Int {
+                    var total = 0
+                    while (total < buffer.size) {
+                        val count = input.read(buffer, total, buffer.size - total)
+                        if (count < 0) break
+                        total += count
+                    }
+                    return total
+                }
+                while (true) {
+                    val firstCount = readChunk(first, firstBuffer)
+                    val secondCount = readChunk(second, secondBuffer)
+                    if (firstCount != secondCount) return@inner false
+                    if (firstCount == 0) return@inner true
+                    for (index in 0 until firstCount) {
+                        if (firstBuffer[index] != secondBuffer[index]) return@inner false
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count > 0) digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { byte ->
+            "%02x".format(Locale.ROOT, byte.toInt() and 0xff)
+        }
     }
     private fun createPersistentBackups(
         treeUri: Uri,
@@ -9495,13 +9611,43 @@ class MainActivity : Activity() {
         renderAdvancedFields()
     }
 
+    private fun currentSaveFieldValue(field: String): String? {
+        val payload = currentSavePayload ?: return null
+        val fields = payload.optJSONArray("fields")
+        if (fields != null) {
+            for (index in 0 until fields.length()) {
+                val item = fields.optJSONObject(index) ?: continue
+                if (item.optString("name") == field && item.has("value")) return item.optString("value")
+            }
+        }
+        val hidden = payload.optJSONArray("hidden")
+        if (hidden != null) {
+            for (index in 0 until hidden.length()) {
+                val item = hidden.optJSONObject(index) ?: continue
+                if (item.optString("field") == field && item.has("value")) return item.optString("value")
+            }
+        }
+        return null
+    }
+
     private fun stageSaveEdit(field: String, value: String) {
         if (saveWriteInProgress) {
             saveStatus.text = "A save batch is currently being written."
             return
         }
-        pendingSaveEdits[field] = value
-        saveStatus.text = "Staged ${pendingSaveEdits.size} save change(s). Nothing has been written yet."
+        val original = pendingSaveEdits[field]?.originalValue ?: currentSaveFieldValue(field)
+        pendingSaveEdits[field] = SaveStagedEdit(original, value)
+        saveStatus.text = "Staged " + pendingSaveEdits.size + " save change(s). Nothing has been written yet."
+        renderSavePendingChanges()
+    }
+
+    private fun removeStagedSaveEdit(field: String) {
+        if (saveWriteInProgress) {
+            saveStatus.text = "Wait for the save batch to finish before removing a staged field."
+            return
+        }
+        pendingSaveEdits.remove(field)
+        saveStatus.text = "Removed '" + field + "' from staged changes. The live save is unchanged."
         renderSavePendingChanges()
     }
 
@@ -9516,26 +9662,46 @@ class MainActivity : Activity() {
             return
         }
         savePendingContainer.addView(
-            text("STAGED SAVE CHANGES · ${pendingSaveEdits.size}", 11, UiPalette.accent, bold = true),
-            matchWrap(bottom = 5)
+            text("STAGED SAVE CHANGES · " + pendingSaveEdits.size, 11, UiPalette.accent, bold = true),
+            matchWrap(bottom = 6)
         )
-        pendingSaveEdits.forEach { (field, value) ->
-            savePendingContainer.addView(
-                text("$field  →  $value", 11, UiPalette.text),
-                matchWrap(bottom = 3)
+        pendingSaveEdits.forEach { (field, edit) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val details = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            details.addView(text(field, 12, UiPalette.text, bold = true), matchWrap())
+            details.addView(
+                text("Original: " + (edit.originalValue ?: "not available"), 10, UiPalette.textSecondary),
+                matchWrap(top = 2)
             )
+            details.addView(
+                text("Proposed: " + edit.proposedValue, 11, UiPalette.text),
+                matchWrap(top = 2)
+            )
+            row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(
+                actionButton("Remove") { removeStagedSaveEdit(field) },
+                LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(6)
+                }
+            )
+            savePendingContainer.addView(row, matchWrap(bottom = 8))
         }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
         actions.addView(
-            actionButton("Apply ${pendingSaveEdits.size} change(s)") { applyPendingSaveEdits() },
+            actionButton("Apply " + pendingSaveEdits.size + " change(s)") { applyPendingSaveEdits() },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
             }
         )
         actions.addView(
-            actionButton("Discard") {
+            actionButton("Discard all") {
                 if (saveWriteInProgress) {
                     saveStatus.text = "Wait for the save batch to finish before discarding."
                 } else {
@@ -9544,7 +9710,7 @@ class MainActivity : Activity() {
                     renderSavePendingChanges()
                 }
             },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.55f)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.65f)
         )
         savePendingContainer.addView(actions, matchWrap(top = 5))
     }
@@ -9680,7 +9846,7 @@ class MainActivity : Activity() {
         }
     }
     private fun applyPendingSaveEdits() {
-        val edits = pendingSaveEdits.toMap()
+        val edits = pendingSaveEdits.mapValues { it.value.proposedValue }
         if (edits.isEmpty()) {
             saveStatus.text = "There are no staged save changes to apply."
             return
