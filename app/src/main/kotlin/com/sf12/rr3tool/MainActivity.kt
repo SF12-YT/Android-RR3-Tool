@@ -5440,13 +5440,18 @@ class MainActivity : Activity() {
                     it.name.equals(expectedName, ignoreCase = true) ||
                         it.relativePath.substringAfterLast('/').equals(expectedName, ignoreCase = true)
                 }
-                val row = text(
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(5), dp(6), dp(5))
+                    background = rounded(UiPalette.background, dp(8).toFloat())
+                }
+                val details = text(
                     if (entry == null) car.displayName + " · data file not indexed"
                     else car.displayName + " · " + expectedName,
                     12, if (entry == null) UiPalette.textSubtle else UiPalette.text
                 ).apply {
-                    setPadding(dp(12), dp(9), dp(12), dp(9))
-                    background = rounded(UiPalette.background, dp(8).toFloat())
+                    setPadding(dp(2), dp(5), dp(4), dp(5))
                     isEnabled = entry != null
                     if (entry != null) {
                         isClickable = true
@@ -5454,9 +5459,97 @@ class MainActivity : Activity() {
                         setOnClickListener { inspectCarGameFile(entry) }
                     }
                 }
+                row.addView(details, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(
+                    compactActionButton("Remove") { confirmRemoveCar(car) },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                )
                 carEditorIndexedCarsContainer.addView(row, matchWrap(bottom = 3))
             }
         }
+    }
+
+    private fun confirmRemoveCar(car: Rr3IndexedCar) {
+        val folder = car.modelFolder.trim().replace('\\', '/')
+        if (folder.isBlank() || '/' in folder || folder.contains("..")) {
+            carEditorStatus.text = "Removal blocked: this car has an invalid model-folder mapping."
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Remove ${car.displayName}?")
+            .setMessage(
+                "This permanently removes the car's folders:\n\n" +
+                    "vehicles/$folder/\n" +
+                    "vehicles/livery/$folder/\n\n" +
+                    "The operation cannot be undone. Continue?"
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove car") { _, _ -> removeCarFolders(car, folder) }
+            .show()
+    }
+
+    private fun removeCarFolders(car: Rr3IndexedCar, modelFolder: String) {
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: run {
+                carEditorStatus.text = "Detect the RR3 .depot before removing a car."
+                return
+            }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        if (backend == "shizuku" && shizukuStorageService == null) {
+            ensureShizukuStorageService { removeCarFolders(car, modelFolder) }
+            return
+        }
+        carEditorStatus.text = "Removing ${car.displayName}…"
+        Thread {
+            try {
+                val deleted = if (backend == "shizuku") {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                    service.deleteCarFolders(depotPath, modelFolder)
+                } else {
+                    val vehiclesRoot = File(depotPath, "vehicles").canonicalFile
+                    val targets = listOf(
+                        File(vehiclesRoot, modelFolder).canonicalFile,
+                        File(vehiclesRoot, "livery/$modelFolder").canonicalFile
+                    )
+                    val prefix = vehiclesRoot.path.trimEnd(File.separatorChar) + File.separator
+                    if (targets.any { !it.path.startsWith(prefix) }) {
+                        throw SecurityException("Removal blocked: target path escaped vehicles/.")
+                    }
+                    var count = 0
+                    for (target in targets) {
+                        if (!target.exists()) continue
+                        if (!target.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
+                        runRootCommand("rm -rf -- ${shellQuote(target.path)}")
+                        if (target.exists()) throw IllegalStateException("Could not remove ${target.path}.")
+                        count++
+                    }
+                    if (count == 0) throw IllegalStateException("Neither vehicles/$modelFolder nor vehicles/livery/$modelFolder exists.")
+                    count
+                }
+                val removedPrefixes = listOf(
+                    "vehicles/$modelFolder/".lowercase(Locale.ROOT),
+                    "vehicles/livery/$modelFolder/".lowercase(Locale.ROOT)
+                )
+                indexedGameFiles = indexedGameFiles.filterNot { file ->
+                    val path = file.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                    removedPrefixes.any { path.startsWith(it) }
+                }
+                rr3IndexedCars = rr3IndexedCars.filterNot { it.id == car.id && it.modelFolder.equals(car.modelFolder, true) }
+                saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus)
+                runOnUiThread {
+                    renderCarEditorIndexedChoices()
+                    renderLiveryCarChoices()
+                    carEditorStatus.text = "Removed ${car.displayName}: $deleted car folder(s) deleted from vehicles/ and vehicles/livery/."
+                    gameFilesStatus.text = "Index updated · ${indexedGameFiles.size} files remain."
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    carEditorStatus.text = "Could not remove ${car.displayName}: ${error.message ?: "unknown error"}"
+                }
+            }
+        }.start()
     }
 
     private fun readCarIdentity(entry: GameDataFile): Pair<String, String> {
