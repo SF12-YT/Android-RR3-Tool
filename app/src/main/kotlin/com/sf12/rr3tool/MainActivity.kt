@@ -5391,6 +5391,12 @@ class MainActivity : Activity() {
             }
             buffer.putFloat(offset, value)
         }
+        runCatching {
+            Rr3WorkshopStore.recordRevision(
+                this, "Camera Tweaks", currentCamTweaksName,
+                original, edited, camTweaksInputs.keys.map { "offset:$it" }
+            )
+        }
         pendingTransformedData = edited
         pendingTransformedFile?.delete()
         pendingTransformedFile = null
@@ -6217,6 +6223,7 @@ class MainActivity : Activity() {
             carEditorStatus.text = "No changes detected. Edit at least one field before building."
             return
         }
+        val revisionName = currentCarName
         carEditorStatus.text = "Rebuilding " + changedValues.size + " changed field(s)…"
         Thread {
             try {
@@ -6227,6 +6234,12 @@ class MainActivity : Activity() {
                 }
                 if (output.contentEquals(original)) {
                     throw IllegalStateException("The rebuilt data is identical to the original. Check that the edited values are different.")
+                }
+                runCatching {
+                    Rr3WorkshopStore.recordRevision(
+                        this@MainActivity, "Car Editor", revisionName,
+                        original, output, changedValues.keys.toList()
+                    )
                 }
                 pendingTransformedFile?.delete()
                 pendingTransformedFile = null
@@ -8011,6 +8024,12 @@ class MainActivity : Activity() {
                         encoded
                     } else {
                         rebuiltPlain
+                    }
+                    runCatching {
+                        Rr3WorkshopStore.recordRevision(
+                            this@MainActivity, "Data Editor", name,
+                            original, output, listOf("editable text data")
+                        )
                     }
                     pendingTransformedFile?.delete()
                     pendingTransformedFile = null
