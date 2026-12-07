@@ -10,6 +10,8 @@
 #include <fstream>
 #include <filesystem>
 #include <cstdint>
+#include <cstdlib>
+#include <stdexcept>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -1546,6 +1548,155 @@ std::string base64Encode(const uint8_t* data, size_t length) {
     return out;
 }
 
+
+uint32_t rr3ReadU32(const nfsnl::Bytes& b, size_t at) {
+    if (at + 4 > b.size()) throw std::runtime_error("Truncated RR3 registry.");
+    return static_cast<uint32_t>(b[at]) |
+        (static_cast<uint32_t>(b[at + 1]) << 8) |
+        (static_cast<uint32_t>(b[at + 2]) << 16) |
+        (static_cast<uint32_t>(b[at + 3]) << 24);
+}
+void rr3WriteU32(nfsnl::Bytes& b, size_t at, uint32_t v) {
+    if (at + 4 > b.size()) throw std::runtime_error("Truncated RR3 registry.");
+    for (int i = 0; i < 4; ++i) b[at + i] = static_cast<uint8_t>(v >> (8 * i));
+}
+void rr3PutString(nfsnl::Bytes& b, const std::string& s) {
+    const uint32_t n = static_cast<uint32_t>(s.size());
+    for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(n >> (8 * i)));
+    b.insert(b.end(), s.begin(), s.end());
+}
+nfsnl::Bytes rr3DecodeNct(const nfsnl::Bytes& raw, const char* label) {
+    nfsnl::Bytes plain;
+    if (raw.empty() || !nfsnl::nctTransform(raw.data(), raw.size(), plain) || plain.empty())
+        throw std::runtime_error(std::string("Could not decode ") + label + ".");
+    return plain;
+}
+nfsnl::Bytes rr3EncodeNct(const nfsnl::Bytes& plain, const char* label) {
+    nfsnl::Bytes encoded;
+    size_t uncertain = 0, pastPad = 0;
+    if (plain.empty() || !nfsnl::nctEncode(plain.data(), plain.size(), encoded, &uncertain, &pastPad) ||
+        encoded.size() != plain.size() || uncertain != 0)
+        throw std::runtime_error(std::string("Could not safely encode ") + label + ".");
+    return encoded;
+}
+std::string rr3Md5(const nfsnl::Bytes& bytes) {
+    uint8_t digest[16];
+    nfsnl::saves::md5(bytes.data(), bytes.size(), digest);
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    for (uint8_t b : digest) { out.push_back(hex[b >> 4]); out.push_back(hex[b & 15]); }
+    return out;
+}
+nfsnl::Bytes rr3RemoveCardesc(const nfsnl::Bytes& plain, const std::string& wanted) {
+    nfsnl::Bytes out;
+    size_t at = 0;
+    int removed = 0;
+    while (at < plain.size()) {
+        if (at + 4 > plain.size()) throw std::runtime_error("cardesc.list has a truncated string length.");
+        const uint32_t n = rr3ReadU32(plain, at);
+        if (n > plain.size() - at - 4) throw std::runtime_error("cardesc.list has a string outside the file.");
+        std::string value(reinterpret_cast<const char*>(plain.data() + at + 4), n);
+        if (value == wanted) ++removed;
+        else out.insert(out.end(), plain.begin() + at, plain.begin() + at + 4 + n);
+        at += 4 + n;
+    }
+    if (removed != 1) throw std::runtime_error("cardesc.list did not contain exactly one matching car entry.");
+    return out;
+}
+struct Rr3AppearanceSpan { size_t start = 0, end = 0; uint32_t index = 0; std::string folder; };
+std::vector<Rr3AppearanceSpan> rr3AppearanceSpans(const nfsnl::Bytes& plain) {
+    if (plain.size() < 16) throw std::runtime_error("carappearances is too short.");
+    const uint32_t count = rr3ReadU32(plain, 4);
+    std::vector<Rr3AppearanceSpan> spans;
+    for (size_t i = 8; i + 12 <= plain.size(); ++i) {
+        const uint32_t n = rr3ReadU32(plain, i + 4);
+        if (n < 6 || n > 96 || n > plain.size() - i - 8) continue;
+        const uint8_t* s = plain.data() + i + 8;
+        if (!(s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9' &&
+              s[2] >= '0' && s[2] <= '9' && s[3] >= '0' && s[3] <= '9' && s[4] == '_')) continue;
+        bool valid = true;
+        for (uint32_t k = 0; k < n && valid; ++k) {
+            const uint8_t c = s[k];
+            valid = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                c == '_' || c == '-' || c == '.' || c == '(' || c == ')';
+        }
+        if (!valid || rr3ReadU32(plain, i) > 100000) continue;
+        if (!spans.empty() && i < spans.back().start + 8 + spans.back().folder.size()) continue;
+        Rr3AppearanceSpan span;
+        span.start = i;
+        span.index = rr3ReadU32(plain, i);
+        span.folder.assign(reinterpret_cast<const char*>(s), n);
+        spans.push_back(std::move(span));
+    }
+    for (size_t i = 0; i < spans.size(); ++i)
+        spans[i].end = i + 1 < spans.size() ? spans[i + 1].start : plain.size();
+    if (spans.size() != count)
+        throw std::runtime_error("carappearances record count does not match its header; refusing to modify it.");
+    return spans;
+}
+nfsnl::Bytes rr3RemoveAppearance(const nfsnl::Bytes& plain, uint32_t appearance, const std::string& folder) {
+    const auto spans = rr3AppearanceSpans(plain);
+    nfsnl::Bytes out(plain.begin(), plain.begin() + 8);
+    size_t removed = 0;
+    for (const auto& span : spans) {
+        if (span.index == appearance && span.folder == folder) { ++removed; continue; }
+        out.insert(out.end(), plain.begin() + span.start, plain.begin() + span.end);
+    }
+    if (removed != 1) throw std::runtime_error("carappearances did not contain exactly one matching appearance record.");
+    rr3WriteU32(out, 4, static_cast<uint32_t>(spans.size() - 1));
+    return out;
+}
+nfsnl::Bytes rr3RemoveFixedCarRecord(const nfsnl::Bytes& plain, uint32_t id, size_t countAt,
+                                    size_t recordsAt, size_t recordSize, const char* label) {
+    if (plain.size() < recordsAt || (plain.size() - recordsAt) % recordSize != 0)
+        throw std::runtime_error(std::string(label) + " has an invalid record layout.");
+    const uint32_t count = rr3ReadU32(plain, countAt);
+    if (plain.size() != recordsAt + static_cast<size_t>(count) * recordSize)
+        throw std::runtime_error(std::string(label) + " count does not match its file size.");
+    nfsnl::Bytes out(plain.begin(), plain.begin() + recordsAt);
+    uint32_t removed = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const size_t at = recordsAt + static_cast<size_t>(i) * recordSize;
+        if (rr3ReadU32(plain, at) == id) { ++removed; continue; }
+        out.insert(out.end(), plain.begin() + at, plain.begin() + at + recordSize);
+    }
+    if (removed != 1) throw std::runtime_error(std::string(label) + " did not contain exactly one record for this car ID.");
+    rr3WriteU32(out, countAt, count - 1);
+    return out;
+}
+nfsnl::Bytes rr3RemoveAssetListEntries(const nfsnl::Bytes& raw,
+                                       const std::vector<std::string>& removedPaths,
+                                       const std::vector<std::pair<std::string, nfsnl::Bytes>>& changedFiles) {
+    nfsnl::Rr3AssetList list;
+    if (!nfsnl::rr3AssetListRead(raw, list))
+        throw std::runtime_error("asset_list_base.txtCache.txt could not be parsed.");
+    auto normalise = [](std::string p) {
+        std::replace(p.begin(), p.end(), '\\', '/');
+        std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!p.empty() && p[0] != '/') p.insert(p.begin(), '/');
+        return p;
+    };
+    std::set<std::string> exact;
+    std::vector<std::string> prefixes;
+    for (const auto& p : removedPaths) {
+        std::string n = normalise(p);
+        if (!n.empty() && n.back() == '/') prefixes.push_back(n);
+        else exact.insert(n);
+    }
+    list.entries.erase(std::remove_if(list.entries.begin(), list.entries.end(), [&](const auto& entry) {
+        const std::string p = normalise(entry.first);
+        if (exact.count(p)) return true;
+        return std::any_of(prefixes.begin(), prefixes.end(), [&](const std::string& prefix) {
+            return p.compare(0, prefix.size(), prefix) == 0;
+        });
+    }), list.entries.end());
+    for (const auto& changed : changedFiles) {
+        const std::string md5 = rr3Md5(changed.second);
+        nfsnl::rr3AssetListSet(list, changed.first, md5, false);
+    }
+    return nfsnl::rr3AssetListWrite(list);
+}
+
 struct Rr3TextDocument {
     bool encrypted = false;
     std::vector<std::string> lines;
@@ -1677,7 +1828,92 @@ std::string rr3PaintTextValue(const Rr3TextDocument& english,
     if (found == keyLines.end() || found->second >= english.lines.size()) return {};
     return rr3KeyWithoutBom(english.lines[found->second]);
 }
-} // namespace
+ } // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeRemoveRr3CarRegistries(
+    JNIEnv* env, jobject /* thiz */, jbyteArray carDataInput, jbyteArray cardescInput,
+    jbyteArray appearancesInput, jbyteArray damageInput, jbyteArray suspensionInput,
+    jbyteArray assetListInput, jstring folderText) {
+    nfsnl::Bytes carData, cardescRaw, appearancesRaw, damageRaw, suspensionRaw, assetListRaw;
+    const std::string folder = fromJava(env, folderText);
+    try {
+        if (folder.empty() || folder.find('/') != std::string::npos || folder.find('\\') != std::string::npos ||
+            folder.find("..") != std::string::npos)
+            throw std::runtime_error("Invalid vehicle model folder.");
+        if (!copyJavaByteArray(env, carDataInput, carData) ||
+            !copyJavaByteArray(env, cardescInput, cardescRaw) ||
+            !copyJavaByteArray(env, appearancesInput, appearancesRaw) ||
+            !copyJavaByteArray(env, damageInput, damageRaw) ||
+            !copyJavaByteArray(env, suspensionInput, suspensionRaw) ||
+            !copyJavaByteArray(env, assetListInput, assetListRaw))
+            throw std::runtime_error("One or more required car registry files could not be read.");
+
+        nfsnl::Rr3Car car;
+        if (!nfsnl::rr3CarRead(carData.data(), carData.size(), car))
+            throw std::runtime_error(car.why.empty() ? "The selected car data file is invalid." : car.why);
+        uint32_t carId = 0, appearance = 0;
+        for (const auto& field : nfsnl::rr3CarFields(car)) {
+            if (field.key == "id") carId = static_cast<uint32_t>(std::strtoul(field.value.c_str(), nullptr, 10));
+            else if (field.key == "appearance") appearance = static_cast<uint32_t>(std::strtoul(field.value.c_str(), nullptr, 10));
+        }
+        if (!carId) throw std::runtime_error("The selected car data file has no valid car ID.");
+
+        nfsnl::Bytes cardesc = rr3DecodeNct(cardescRaw, "cardesc.list.nct");
+        nfsnl::Bytes appearances = rr3DecodeNct(appearancesRaw, "carappearances.appearances.nct");
+        nfsnl::Bytes damage = rr3DecodeNct(damageRaw, "cardamagethresholds.damage.nct");
+        nfsnl::Bytes suspension = rr3DecodeNct(suspensionRaw, "suspensionbehaviour.suspensiondata.nct");
+
+        const std::string descEntry = std::to_string(carId) + "_" + folder + ".bin";
+        cardesc = rr3RemoveCardesc(cardesc, descEntry);
+        appearances = rr3RemoveAppearance(appearances, appearance, folder);
+        damage = rr3RemoveFixedCarRecord(damage, carId, 0, 4, 116, "cardamagethresholds");
+        suspension = rr3RemoveFixedCarRecord(suspension, carId, 4, 8, 140, "suspensionbehaviour");
+
+        const nfsnl::Bytes cardescEncoded = rr3EncodeNct(cardesc, "cardesc.list.nct");
+        const nfsnl::Bytes appearancesEncoded = rr3EncodeNct(appearances, "carappearances.appearances.nct");
+        const nfsnl::Bytes damageEncoded = rr3EncodeNct(damage, "cardamagethresholds.damage.nct");
+        const nfsnl::Bytes suspensionEncoded = rr3EncodeNct(suspension, "suspensionbehaviour.suspensiondata.nct");
+
+        const std::string dataPath = "vehicles/data/" + descEntry + ".nct";
+        const std::string liveryPath = "vehicles/data/liveries/" + folder + ".liveries.bin.nct";
+        const std::vector<std::string> removedPaths = {
+            "vehicles/" + folder + "/",
+            dataPath,
+            liveryPath
+        };
+        const std::vector<std::pair<std::string, nfsnl::Bytes>> changedFiles = {
+            {"vehicles/data/cardesc.list.nct", cardescEncoded},
+            {"vehicles/data/carappearances.appearances.nct", appearancesEncoded},
+            {"vehicles/data/cardamagethresholds.damage.nct", damageEncoded},
+            {"vehicles/data/suspensionbehaviour.suspensiondata.nct", suspensionEncoded}
+        };
+        const nfsnl::Bytes assetList = rr3RemoveAssetListEntries(assetListRaw, removedPaths, changedFiles);
+
+        std::ostringstream out;
+        out << "{\"ok\":true,\"carId\":" << carId << ",\"appearance\":" << appearance << ",\"files\":[";
+        const std::pair<const char*, const nfsnl::Bytes*> outputs[] = {
+            {"vehicles/data/cardesc.list.nct", &cardescEncoded},
+            {"vehicles/data/carappearances.appearances.nct", &appearancesEncoded},
+            {"vehicles/data/cardamagethresholds.damage.nct", &damageEncoded},
+            {"vehicles/data/suspensionbehaviour.suspensiondata.nct", &suspensionEncoded},
+            {"asset_list_base.txtCache.txt", &assetList}
+        };
+        for (size_t i = 0; i < sizeof(outputs) / sizeof(outputs[0]); ++i) {
+            if (i) out << ',';
+            out << "{\"path\":" << jsonString(outputs[i].first)
+                << ",\"data\":" << jsonString(base64Encode(outputs[i].second->data(), outputs[i].second->size())) << '}';
+        }
+        out << "]}";
+        return toJava(env, out.str());
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Not enough memory to prepare the car registry updates. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string(error.what()) + " No depot files were changed."));
+    } catch (...) {
+        return toJava(env, errorJson("The car registry removal failed unexpectedly. No depot files were changed."));
+    }
+}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3PaintLabels(

@@ -1,6 +1,7 @@
 package com.sf12.rr3tool
 
 import android.os.ParcelFileDescriptor
+import java.io.FileOutputStream
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -97,8 +98,8 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         val vehiclesRoot = File(depot, "vehicles").canonicalFile
         val targets = listOf(
             File(vehiclesRoot, modelFolder),
-            File(vehiclesRoot, "livery/$modelFolder"),
-            File(vehiclesRoot, "data/$carDataFile")
+            File(vehiclesRoot, "data/$carDataFile"),
+            File(vehiclesRoot, "data/liveries/$modelFolder.liveries.bin.nct")
         )
         var deleted = 0
         for (target in targets) {
@@ -108,12 +109,11 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
                 throw SecurityException("Refusing to delete a path outside vehicles/.")
             }
             if (!canonical.exists()) continue
-            if (target == targets[2]) {
-                if (!canonical.isFile) throw IllegalStateException("Expected a car data file: ${target.path}")
-                if (!canonical.delete()) throw IllegalStateException("Could not remove ${target.path}.")
+            if (canonical.isDirectory) {
+                if (!canonical.deleteRecursively()) throw IllegalStateException("Could not completely remove " + target.path + ".")
             } else {
-                if (!canonical.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
-                if (!canonical.deleteRecursively()) throw IllegalStateException("Could not completely remove ${target.path}.")
+                if (!canonical.isFile) throw IllegalStateException("Expected a car asset file: " + target.path)
+                if (!canonical.delete()) throw IllegalStateException("Could not remove " + target.path + ".")
             }
             deleted++
         }
@@ -121,6 +121,35 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         return deleted
     }
 
+    override fun writeFile(depotPath: String, relativePath: String, input: ParcelFileDescriptor) {
+        if (relativePath.isBlank() || relativePath.startsWith("/") ||
+            relativePath.split('/').any { it.isBlank() || it == "." || it == ".." }) {
+            throw SecurityException("Invalid RR3 depot-relative file path.")
+        }
+        val depot = validateDepot(depotPath)
+        val target = File(depot, relativePath).canonicalFile
+        val prefix = depot.path.trimEnd(File.separatorChar) + File.separator
+        if (!target.path.startsWith(prefix) || !target.isFile) {
+            throw SecurityException("The requested RR3 registry file does not exist inside the depot.")
+        }
+        val temporary = File(target.parentFile, target.name + ".rr3tool.tmp")
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(input).use { source ->
+                FileOutputStream(temporary, false).use { destination ->
+                    source.copyTo(destination, 256 * 1024)
+                    destination.fd.sync()
+                }
+            }
+            FileInputStream(temporary).use { source ->
+                FileOutputStream(target, false).use { destination ->
+                    source.copyTo(destination, 256 * 1024)
+                    destination.fd.sync()
+                }
+            }
+        } finally {
+            temporary.delete()
+        }
+    }
     override fun destroy() {
         System.exit(0)
     }
