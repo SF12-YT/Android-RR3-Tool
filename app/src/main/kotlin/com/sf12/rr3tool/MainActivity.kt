@@ -2224,7 +2224,7 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=$(stat -c %s \"$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"$size\" \"$file\"; done' sh {} +")
+                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=\$(stat -c %s \"\$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"\$size\" \"\$file\"; done' sh {} +")
                     }
                     GameDataBrowser.fromRootListing(
                         rootPath, listing, useShizuku = backend == "shizuku"
@@ -2319,7 +2319,7 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=$(stat -c %s \"$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"$size\" \"$file\"; done' sh {} +")
+                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=\$(stat -c %s \"\$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"\$size\" \"\$file\"; done' sh {} +")
                     }
                     GameDataBrowser.fromRootListing(
                         rootPath, listing, useShizuku = backend == "shizuku"
