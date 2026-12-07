@@ -58,7 +58,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
     private data class CareerTextPage(val label: String, val text: String)
-    private data class NewCarDraft(val donor: GameDataFile, val folder: String, val make: String, val makeKey: String, val model: String, var exteriorModel: File? = null, var interiorModel: File? = null)
+    private data class NewCarDraft(val donor: GameDataFile, val donorFolder: String, val folder: String, val make: String, val makeKey: String, val model: String, var exteriorModel: File? = null, var interiorModel: File? = null)
     private data class Rr3IndexedCar(
         val id: Int,
         val dataFolder: String,
@@ -5017,6 +5017,7 @@ class MainActivity : Activity() {
             return
         }
         var donorEntry: GameDataFile? = null
+        var donorModelFolder: String? = null
         val folderInput = EditText(this).apply { setSingleLine(true); setText("2026_new_car"); hint = "2026_make_model" }
         val makeInput = EditText(this).apply { setSingleLine(true); hint = "Manufacturer / brand" }
         val makeKeyInput = EditText(this).apply { setSingleLine(true); hint = "Manufacturer key (optional)" }
@@ -5030,19 +5031,32 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this@MainActivity).setTitle("Choose donor vehicle")
                     .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
                         val selected = candidates[which]
-                        donorEntry = selected
-                        donorLabel.text = selected.relativePath
-                        val guessedFolder = selected.name.substringAfter('_').substringBefore(".bin.nct")
-                        if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
-                        Thread {
-                            try {
-                                val identity = readCarIdentity(selected)
-                                runOnUiThread {
-                                    if (makeInput.text.isNullOrBlank()) makeInput.setText(identity.first)
-                                    if (makeKeyInput.text.isNullOrBlank()) makeKeyInput.setText(identity.second)
-                                }
-                            } catch (_: Exception) {}
-                        }.start()
+                        val donorId = selected.name.substringBefore('_').toIntOrNull()
+                        val donorDataFolder = selected.name.substringAfter('_').substringBefore(".bin.nct")
+                        val catalogueCar = rr3IndexedCars.firstOrNull {
+                            it.id == donorId && it.dataFolder.equals(donorDataFolder, ignoreCase = true)
+                        }
+                        if (catalogueCar == null || catalogueCar.modelFolder.isBlank()) {
+                            donorEntry = null
+                            donorModelFolder = null
+                            donorLabel.text = "Could not map this donor to its vehicle model folder"
+                            carEditorStatus.text = "The selected donor has no model-folder mapping in the RR3 car catalogue. Re-index the depot and choose another donor."
+                        } else {
+                            donorEntry = selected
+                            donorModelFolder = catalogueCar.modelFolder
+                            donorLabel.text = selected.relativePath + "\nAsset folder: vehicles/${catalogueCar.modelFolder}/"
+                            val guessedFolder = catalogueCar.modelFolder
+                            if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
+                            Thread {
+                                try {
+                                    val identity = readCarIdentity(selected)
+                                    runOnUiThread {
+                                        if (makeInput.text.isNullOrBlank()) makeInput.setText(identity.first)
+                                        if (makeKeyInput.text.isNullOrBlank()) makeKeyInput.setText(identity.second)
+                                    }
+                                } catch (_: Exception) {}
+                            }.start()
+                        }
                     }.setNegativeButton("Cancel", null).show()
             }, matchWrap(bottom = 5))
             addView(donorLabel, matchWrap(bottom = 10))
@@ -5084,14 +5098,15 @@ class MainActivity : Activity() {
                 val make = makeInput.text.toString().trim()
                 val makeKey = makeKeyInput.text.toString().trim()
                 val model = modelInput.text.toString().trim()
-                if (donor == null) { carEditorStatus.text = "Choose a donor vehicle first."; return@setOnClickListener }
+                val donorFolder = donorModelFolder
+                if (donor == null || donorFolder.isNullOrBlank()) { carEditorStatus.text = "Choose a donor vehicle with a valid model-folder mapping first."; return@setOnClickListener }
                 if (!folder.matches(Regex("""\d{4}_[a-z0-9_-]+"""))) {
                     carEditorStatus.text = "Folder must use YYYY_make_model with lowercase letters, numbers, underscores or hyphens."
                     return@setOnClickListener
                 }
                 if (model.isBlank()) { carEditorStatus.text = "Enter the new car's model name."; return@setOnClickListener }
                 dialog.dismiss()
-                pendingNewCarDraft = NewCarDraft(donor, folder, make, makeKey, model)
+                pendingNewCarDraft = NewCarDraft(donor, donorFolder, folder, make, makeKey, model)
                 showNewCarModelOptions()
             }
         }
@@ -5144,7 +5159,7 @@ class MainActivity : Activity() {
                 pendingNewCarDraft = null
                 dialog.dismiss()
                 createNewCarPackage(
-                    draft.donor, draft.folder, draft.make, draft.makeKey, draft.model,
+                    draft.donor, draft.donorFolder, draft.folder, draft.make, draft.makeKey, draft.model,
                     draft.exteriorModel, draft.interiorModel
                 )
             }
@@ -5195,6 +5210,7 @@ class MainActivity : Activity() {
 
     private fun createNewCarPackage(
         donorEntry: GameDataFile,
+        donorFolder: String,
         folder: String,
         make: String,
         makeKey: String,
@@ -5219,9 +5235,12 @@ class MainActivity : Activity() {
                 fun normalizedAssetPath(entry: GameDataFile): String =
                     entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
 
-                val donorFolder = donorEntry.name.substringAfter('_').substringBefore(".bin.nct")
+                val resolvedDonorFolder = donorFolder.trim().replace('\\', '/').trim('/').lowercase(Locale.ROOT)
+                if (resolvedDonorFolder.isBlank() || resolvedDonorFolder.contains('/') || resolvedDonorFolder.contains("..")) {
+                    throw IllegalStateException("The selected donor has an invalid model-folder mapping: $donorFolder")
+                }
                 val donorId = donorEntry.name.substringBefore('_')
-                val donorFolderPrefix = "vehicles/${donorFolder}/".lowercase(Locale.ROOT)
+                val donorFolderPrefix = "vehicles/${resolvedDonorFolder}/"
                 val required = allAssets.filter { entry ->
                     val path = normalizedAssetPath(entry)
                     path.startsWith("vehicles/data/") || path.startsWith(donorFolderPrefix) ||
@@ -5233,10 +5252,10 @@ class MainActivity : Activity() {
                 if (donorAssets.isEmpty()) {
                     val indexedMatches = allAssets.count {
                         normalizedAssetPath(it).startsWith("vehicles/") &&
-                            normalizedAssetPath(it).contains(donorFolder.lowercase(Locale.ROOT))
+                            normalizedAssetPath(it).contains(resolvedDonorFolder)
                     }
                     throw IllegalStateException(
-                        "The indexed depot does not contain vehicles/${donorFolder}/. " +
+                        "The indexed depot does not contain vehicles/${resolvedDonorFolder}/. "
                             "The index contains ${allAssets.size} files; found ${indexedMatches} similarly named vehicle paths. " +
                             "Check that the selected donor's model-folder name matches its vehicle asset folder."
                     )
