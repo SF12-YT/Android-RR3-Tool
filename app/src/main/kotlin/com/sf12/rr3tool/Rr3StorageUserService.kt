@@ -83,6 +83,35 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
     private fun hasAtLeastOneFile(depot: File): Boolean =
         runCatching { depot.walkTopDown().any { it.isFile } }.getOrDefault(false)
 
+    override fun deleteCarFolders(depotPath: String, modelFolder: String): Int {
+        if (modelFolder.isBlank() || modelFolder == "." || modelFolder == ".." ||
+            '/' in modelFolder || '\\' in modelFolder || modelFolder.contains("..")) {
+            throw SecurityException("Invalid RR3 model folder.")
+        }
+        val depot = validateDepot(depotPath)
+        val targets = listOf(
+            File(depot, "vehicles/$modelFolder"),
+            File(depot, "vehicles/livery/$modelFolder")
+        )
+        var deleted = 0
+        for (target in targets) {
+            val canonical = target.canonicalFile
+            val allowedRoot = File(depot, "vehicles").canonicalFile
+            val prefix = allowedRoot.path.trimEnd(File.separatorChar) + File.separator
+            if (!canonical.path.startsWith(prefix)) {
+                throw SecurityException("Refusing to delete a path outside vehicles/.")
+            }
+            if (!canonical.exists()) continue
+            if (!canonical.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
+            if (!canonical.deleteRecursively()) {
+                throw IllegalStateException("Could not completely remove ${target.path}.")
+            }
+            deleted++
+        }
+        if (deleted == 0) throw IllegalStateException("Neither vehicles/$modelFolder nor vehicles/livery/$modelFolder exists.")
+        return deleted
+    }
+
     override fun destroy() {
         System.exit(0)
     }
