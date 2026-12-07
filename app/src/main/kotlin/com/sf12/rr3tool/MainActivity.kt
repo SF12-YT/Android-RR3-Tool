@@ -7695,7 +7695,7 @@ class MainActivity : Activity() {
         val changeMeta = text("", 11, UiPalette.textSecondary)
         fun updateEditorMeta() {
             val value = editor.text
-            val lineCount = if (value.isEmpty()) 1 else value.count { it == '\\n' } + 1
+            val lineCount = if (value.isEmpty()) 1 else value.count { it == '\n' } + 1
             val changed = value.toString() != originalText
             changeMeta.text = (if (changed) "UNSAVED CHANGES" else "NO UNSAVED CHANGES") +
                 "   ·   " + lineCount + " lines   ·   " + value.length + " characters"
