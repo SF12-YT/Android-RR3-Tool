@@ -599,7 +599,7 @@ class MainActivity : Activity() {
         categoryNavButtons.forEach { (category, button) ->
             button.setOnClickListener {
                 if (preferences.getBoolean("haptics_enabled", true)) {
-                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    button.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                 }
                 selectCategory(category)
             }
