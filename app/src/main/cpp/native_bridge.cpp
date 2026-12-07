@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1197,12 +1198,89 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
         job.folder = folder;
         job.make = make;
         job.makeKey = makeKey;
+        if (job.makeKey.empty() && !make.empty()) {
+            std::string slug;
+            for (unsigned char ch : make) {
+                if (std::isalnum(ch)) slug.push_back(static_cast<char>(std::toupper(ch)));
+                else if (!slug.empty() && slug.back() != '_') slug.push_back('_');
+            }
+            while (!slug.empty() && slug.back() == '_') slug.pop_back();
+            job.makeKey = "CAR_MANUFACTURER_" + slug;
+        }
         job.modelName = model;
 
         std::vector<nfsnl::Rr3CarOutput> outputs;
         std::string report;
         if (!nfsnl::rr3AddCar(job, assets, read, outputs, report))
             return toJava(env, errorJson(report.empty() ? "Monkey Tool could not create the new vehicle." : report));
+
+        // A newly introduced manufacturer needs its own game-text key and
+        // localized value. Existing manufacturer keys are left untouched.
+        if (!job.make.empty() && !job.makeKey.empty()) {
+            auto findOutput = [&](const std::string& path) -> nfsnl::Rr3CarOutput* {
+                for (auto& item : outputs) if (item.path == path) return &item;
+                return nullptr;
+            };
+            auto decodeText = [&](const nfsnl::Bytes& raw, nfsnl::Bytes& plain, bool& wasPlain) -> bool {
+                wasPlain = nfsnl::rr3TextIsPlain(raw.data(), raw.size());
+                if (wasPlain) { plain = raw; return true; }
+                return nfsnl::rr3TextTransform(raw.data(), raw.size(), plain);
+            };
+            auto appendTextLine = [&](nfsnl::Bytes& raw, const std::string& line) -> bool {
+                nfsnl::Bytes plain;
+                bool wasPlain = false;
+                if (!decodeText(raw, plain, wasPlain)) return false;
+                std::string text(plain.begin(), plain.end());
+                bool found = false;
+                size_t start = 0;
+                while (start <= text.size()) {
+                    size_t end = text.find('\n', start);
+                    if (end == std::string::npos) end = text.size();
+                    size_t last = end;
+                    if (last > start && text[last - 1] == '\r') --last;
+                    if (text.compare(start, last - start, line) == 0) { found = true; break; }
+                    if (end == text.size()) break;
+                    start = end + 1;
+                }
+                if (!found) {
+                    if (!text.empty() && text.back() != '\n') text.push_back('\n');
+                    text += line;
+                    text.push_back('\n');
+                }
+                nfsnl::Bytes updated(text.begin(), text.end());
+                if (wasPlain) raw = std::move(updated);
+                else if (!nfsnl::rr3TextTransform(updated.data(), updated.size(), raw)) return false;
+                return true;
+            };
+
+            const std::string makeTextKey = "GAMETEXT_" + job.makeKey;
+            nfsnl::Rr3CarOutput* gameText = findOutput("gametext.txt");
+            if (!gameText) {
+                nfsnl::Bytes original;
+                if (read("gametext.txt", original)) {
+                    outputs.push_back({"gametext.txt", std::move(original), "changed"});
+                    gameText = &outputs.back();
+                }
+            }
+            bool newBrandKey = false;
+            if (gameText) {
+                nfsnl::Bytes before = gameText->data;
+                if (!appendTextLine(gameText->data, makeTextKey))
+                    return toJava(env, errorJson("Could not update the manufacturer key in gametext.txt."));
+                newBrandKey = gameText->data != before;
+            }
+            if (newBrandKey) {
+                for (auto& item : outputs) {
+                    const std::string leaf = std::filesystem::path(item.path).filename().string();
+                    if (item.path.find('/') != std::string::npos ||
+                        leaf.size() < 9 || leaf.compare(0, 5, "text_") != 0 ||
+                        leaf.compare(leaf.size() - 4, 4, ".txt") != 0) continue;
+                    if (!appendTextLine(item.data, job.make))
+                        return toJava(env, errorJson("Could not add the new manufacturer name to " + leaf + "."));
+                }
+                report += "Manufacturer: added " + makeTextKey + " and its display name to available language files.\n";
+            }
+        }
 
         const std::filesystem::path destination(outputRoot);
         std::filesystem::create_directories(destination);
