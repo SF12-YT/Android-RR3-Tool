@@ -5480,7 +5480,8 @@ class MainActivity : Activity() {
             .setMessage(
                 "This permanently removes the car's folders:\n\n" +
                     "vehicles/$folder/\n" +
-                    "vehicles/livery/$folder/\n\n" +
+                    "vehicles/livery/$folder/\n" +
+                    "vehicles/data/${car.id}_${car.dataFolder.substringAfterLast('/')}.bin.nct\n\n" +
                     "The operation cannot be undone. Continue?"
             )
             .setNegativeButton("Cancel", null)
@@ -5506,12 +5507,13 @@ class MainActivity : Activity() {
                 val deleted = if (backend == "shizuku") {
                     val service = shizukuStorageService
                         ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
-                    service.deleteCarFolders(depotPath, modelFolder)
+                    service.deleteCarFolders(depotPath, modelFolder, "${car.id}_${car.dataFolder.substringAfterLast('/')} .bin.nct".replace("} .bin", "}.bin"))
                 } else {
                     val vehiclesRoot = File(depotPath, "vehicles").canonicalFile
                     val targets = listOf(
                         File(vehiclesRoot, modelFolder).canonicalFile,
-                        File(vehiclesRoot, "livery/$modelFolder").canonicalFile
+                        File(vehiclesRoot, "livery/$modelFolder").canonicalFile,
+                        File(vehiclesRoot, "data/${car.id}_${car.dataFolder.substringAfterLast('/')} .bin.nct".replace("} .bin", "}.bin")).canonicalFile
                     )
                     val prefix = vehiclesRoot.path.trimEnd(File.separatorChar) + File.separator
                     if (targets.any { !it.path.startsWith(prefix) }) {
@@ -5530,7 +5532,8 @@ class MainActivity : Activity() {
                 }
                 val removedPrefixes = listOf(
                     "vehicles/$modelFolder/".lowercase(Locale.ROOT),
-                    "vehicles/livery/$modelFolder/".lowercase(Locale.ROOT)
+                    "vehicles/livery/$modelFolder/".lowercase(Locale.ROOT),
+                    "vehicles/data/${car.id}_${car.dataFolder.substringAfterLast('/')} .bin.nct".replace("} .bin", "}.bin").lowercase(Locale.ROOT)
                 )
                 indexedGameFiles = indexedGameFiles.filterNot { file ->
                     val path = file.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
@@ -5541,7 +5544,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     renderCarEditorIndexedChoices()
                     renderLiveryCarChoices()
-                    carEditorStatus.text = "Removed ${car.displayName}: $deleted car folder(s) deleted from vehicles/ and vehicles/livery/."
+                    carEditorStatus.text = "Removed ${car.displayName}: $deleted matching folder/data item(s) deleted."
                     gameFilesStatus.text = "Index updated · ${indexedGameFiles.size} files remain."
                 }
             } catch (error: Exception) {
