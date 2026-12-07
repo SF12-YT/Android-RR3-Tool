@@ -1279,6 +1279,8 @@ class MainActivity : Activity() {
 
     private fun showNewCarModelOptions() {
         val draft = pendingNewCarDraft ?: return
+        var selectingModel = false
+        lateinit var dialog: AlertDialog
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(4))
@@ -1292,23 +1294,29 @@ class MainActivity : Activity() {
             )
             addView(text("Exterior: " + (draft.exteriorModel?.name ?: "donor model retained"), 12, 0xFFB7C8D9.toInt()), matchWrap(bottom = 5))
             addView(actionButton("Import exterior model (.obj / .fbx)") {
+                selectingModel = true
+                dialog.dismiss()
                 chooseNewCarModel(requestNewCarExteriorModel)
             }, matchWrap(bottom = 10))
             addView(text("Interior: " + (draft.interiorModel?.name ?: "donor interior retained"), 12, 0xFFB7C8D9.toInt()), matchWrap(bottom = 5))
             addView(actionButton("Import interior model (.obj / .fbx)") {
+                selectingModel = true
+                dialog.dismiss()
                 chooseNewCarModel(requestNewCarInteriorModel)
             }, matchWrap(bottom = 8))
         }
-        val dialog = AlertDialog.Builder(this)
+        dialog = AlertDialog.Builder(this)
             .setTitle("Optional model imports")
             .setView(content)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Build car package", null)
             .create()
-        dialog.setOnCancelListener {
-            pendingNewCarDraft?.exteriorModel?.delete()
-            pendingNewCarDraft?.interiorModel?.delete()
-            pendingNewCarDraft = null
+        dialog.setOnDismissListener {
+            if (!selectingModel && pendingNewCarDraft === draft) {
+                draft.exteriorModel?.delete()
+                draft.interiorModel?.delete()
+                pendingNewCarDraft = null
+            }
         }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -2524,6 +2532,14 @@ class MainActivity : Activity() {
     @Deprecated("Using the document-tree activity result to persist a folder grant")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestNewCarExteriorModel || requestCode == requestNewCarInteriorModel) {
+            if (resultCode == RESULT_OK && data?.data != null) {
+                importNewCarModel(data.data!!, requestCode)
+            } else {
+                showNewCarModelOptions()
+            }
+            return
+        }
         if (resultCode != RESULT_OK || data?.data == null) return
 
         val uri = data.data ?: return
