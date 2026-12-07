@@ -111,6 +111,16 @@ internal object NativeBridge {
         exteriorModelPath: String, interiorModelPath: String
     ): String
 
+    external fun nativeRemoveRr3CarRegistries(
+        carData: ByteArray,
+        cardesc: ByteArray,
+        appearances: ByteArray,
+        damage: ByteArray,
+        suspension: ByteArray,
+        assetList: ByteArray,
+        modelFolder: String
+    ): String
+
     /** Lists installed cars from RR3's cardesc and appearance registries. */
     external fun nativeInspectRr3CarCatalogue(
         assetPaths: Array<String>,
