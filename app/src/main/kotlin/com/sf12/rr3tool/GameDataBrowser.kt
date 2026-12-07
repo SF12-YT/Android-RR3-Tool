@@ -154,19 +154,19 @@ internal object GameDataBrowser {
             val last = index == segments.lastIndex
             val child = children(resolver, treeUri, parentId).firstOrNull {
                 it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
-            } ?: throw IllegalStateException("Could not find \$relativePath in the selected depot.")
+            } ?: throw IllegalStateException("Could not find $relativePath in the selected depot.")
             found = child
             parentId = child.documentId
         }
         val target = found ?: throw IllegalStateException("Invalid empty depot path.")
-        if (target.isDirectory) throw IllegalStateException("Expected a file, not a directory: \$relativePath")
+        if (target.isDirectory) throw IllegalStateException("Expected a file, not a directory: $relativePath")
         val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
         val output = resolver.openOutputStream(uri, "wt")
-            ?: throw IllegalStateException("Could not open \$relativePath for writing.")
+            ?: throw IllegalStateException("Could not open $relativePath for writing.")
         output.use { it.write(bytes); it.flush() }
         val verify = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Could not verify \$relativePath after writing.")
-        if (!verify.contentEquals(bytes)) throw IllegalStateException("Read-back verification failed for \$relativePath.")
+            ?: throw IllegalStateException("Could not verify $relativePath after writing.")
+        if (!verify.contentEquals(bytes)) throw IllegalStateException("Read-back verification failed for $relativePath.")
     }
 
     /**
@@ -213,7 +213,7 @@ internal object GameDataBrowser {
         val targets = listOf(
             listOf("vehicles", modelFolder),
             listOf("vehicles", "data", carDataFile),
-            listOf("vehicles", "data", "liveries", "\$modelFolder.liveries.bin.nct")
+            listOf("vehicles", "data", "liveries", "$modelFolder.liveries.bin.nct")
         )
         var deleted = 0
         for (target in targets) {
