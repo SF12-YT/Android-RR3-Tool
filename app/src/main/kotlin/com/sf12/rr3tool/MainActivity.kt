@@ -59,6 +59,12 @@ import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
     private data class CareerTextPage(val label: String, val text: String)
     private data class NewCarDraft(val donor: GameDataFile, val donorFolder: String, val folder: String, val make: String, val makeKey: String, val model: String, var exteriorModel: File? = null, var interiorModel: File? = null)
+    private data class DetachedToolView(
+        val view: View,
+        val parent: ViewGroup,
+        val index: Int,
+        val layoutParams: ViewGroup.LayoutParams?
+    )
     private data class Rr3IndexedCar(
         val id: Int,
         val dataFolder: String,
@@ -253,6 +259,8 @@ class MainActivity : Activity() {
     private lateinit var editorScreen: LinearLayout
     private lateinit var editorScreenTitle: TextView
     private var closeDataEditorAction: (() -> Unit)? = null
+    private var fullScreenToolViews: List<DetachedToolView> = emptyList()
+    private var fullScreenToolContent: LinearLayout? = null
     private var shizukuStorageService: IRr3StorageService? = null
     private var shizukuBindPending = false
     private var shizukuBound = false
@@ -1090,6 +1098,14 @@ class MainActivity : Activity() {
                             }
                         }
                     }
+                    button.setOnLongClickListener {
+                        val favorites = (preferences.getStringSet("favorite_tools", emptySet()) ?: emptySet()).toMutableSet()
+                        if (!favorites.add(tool)) favorites.remove(tool)
+                        preferences.edit().putStringSet("favorite_tools", favorites).apply()
+                        button.text = (categoryLabels[tool] ?: tool) + if (tool in favorites) " ★" else ""
+                        homeRefreshAction?.invoke()
+                        true
+                    }
                     buttons[tool] = button
                     row.addView(button, LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1188,6 +1204,17 @@ class MainActivity : Activity() {
                 }
             }
             homeRecentContainer.removeAllViews()
+            val favoriteTools = (preferences.getStringSet("favorite_tools", emptySet()) ?: emptySet()).toList().sorted()
+            favoriteTools.forEach { tool ->
+                val category = categoryTools.entries.firstOrNull { tool in it.value }?.key
+                if (category != null) {
+                    addHomeRow(
+                        homeFavoritesContainer,
+                        "★ ${categoryLabels[tool] ?: tool}",
+                        "Favourite tool · $category · Long-press its category tab to unpin"
+                    ) { selectCategory(category, tool) }
+                }
+            }
             val recentFiles = recentFiles()
             if (recentFiles.isNotEmpty()) {
                 recentFiles.take(5).forEach { item ->
@@ -1212,6 +1239,11 @@ class MainActivity : Activity() {
         homeRefreshAction = { renderHomePanels() }
 
         val searchableTools = listOf(
+            Triple("Cars", "Cars", "Car Editor"),
+            Triple("Tracks", "Tracks", "Track Inspector"),
+            Triple("Events", "Events", "Career"),
+            Triple("Data", "Data", "Index"),
+            Triple("Settings", "Settings", "Settings"),
             Triple("Car Editor", "Cars", "Car Editor"),
             Triple("Liveries", "Cars", "Liveries"),
             Triple("New Car Creator", "Cars", "Car Editor"),
@@ -5271,6 +5303,7 @@ class MainActivity : Activity() {
                     trackInspectorStatus.text = "Inspected ${entry.relativePath} (${bytes.size} bytes)."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "track")
                     selectTabFromView("Track Inspector")
+                    openToolFullScreen("Track Inspector · ${entry.name}", trackInspectorStatus, trackDetailsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not inspect this track file." }
@@ -5296,6 +5329,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     renderTrackDetails(name, bytes.size, payload)
                     trackInspectorStatus.text = "Inspected $name (${bytes.size} bytes)."
+                    openToolFullScreen("Track Inspector · $name", trackInspectorStatus, trackDetailsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not inspect this track file." }
@@ -5719,6 +5753,7 @@ class MainActivity : Activity() {
                     carEditorStatus.text = "Loaded ${entry.relativePath} (${bytes.size} bytes) · No unsaved changes."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "car")
                     selectTabFromView("Car Editor")
+                    openToolFullScreen("Car Editor · ${entry.name}", carEditorStatus, carFieldsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { carEditorStatus.text = e.message ?: "Could not inspect this car file." }
@@ -5742,6 +5777,7 @@ class MainActivity : Activity() {
                     careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes)."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
                     selectTabFromView("Career")
+                    openToolFullScreen("Career Inspector · ${entry.name}", careerInspectorStatus, careerDetailsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { careerInspectorStatus.text = e.message ?: "Could not inspect this career file." }
@@ -5773,6 +5809,7 @@ class MainActivity : Activity() {
                     currentCarName = name
                     renderCarFields(payload)
                     carEditorStatus.text = "Loaded $name (${bytes.size} bytes) · No unsaved changes."
+                    openToolFullScreen("Car Editor · $name", carEditorStatus, carFieldsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { carEditorStatus.text = e.message ?: "Could not inspect this car file." }
@@ -6010,6 +6047,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     renderCareerDetails(name, size.toInt(), payload)
                     careerInspectorStatus.text = "Inspected $name (${size} bytes)."
+                    openToolFullScreen("Career Inspector · $name", careerInspectorStatus, careerDetailsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { careerInspectorStatus.text = e.message ?: "Could not inspect this career file." }
@@ -6540,6 +6578,57 @@ class MainActivity : Activity() {
             if (queryInput.text.isNotBlank()) scheduleSearch(preserveCurrent = true)
         }
     }
+    private fun openToolFullScreen(title: String, vararg views: View) {
+        if (editorScreen.visibility == View.VISIBLE) {
+            closeDataEditorAction?.invoke()
+        }
+        val detached = views.mapNotNull { view ->
+            val parent = view.parent as? ViewGroup ?: return@mapNotNull null
+            val index = parent.indexOfChild(view)
+            val layoutParams = view.layoutParams
+            parent.removeView(view)
+            DetachedToolView(view, parent, index, layoutParams)
+        }
+        if (detached.isEmpty()) return
+
+        fullScreenToolViews = detached
+        editorScreenTitle.text = title
+        dataEditorWorkspace.removeAllViews()
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            isNestedScrollingEnabled = true
+            setPadding(dp(16), dp(8), dp(16), dp(18))
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        detached.forEach { content.addView(it.view, matchWrap(bottom = 8)) }
+        scroll.addView(content)
+        dataEditorWorkspace.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        fullScreenToolContent = content
+        rootScrollView.visibility = View.GONE
+        editorScreen.visibility = View.VISIBLE
+        closeDataEditorAction = { closeToolFullScreen() }
+    }
+
+    private fun closeToolFullScreen() {
+        val detached = fullScreenToolViews
+        detached.forEach { item -> fullScreenToolContent?.removeView(item.view) }
+        dataEditorWorkspace.removeAllViews()
+        detached.sortedBy { it.index }.forEach { item ->
+            val insertionIndex = item.index.coerceIn(0, item.parent.childCount)
+            item.parent.addView(item.view, insertionIndex, item.layoutParams)
+        }
+        fullScreenToolViews = emptyList()
+        fullScreenToolContent = null
+        editorScreen.visibility = View.GONE
+        rootScrollView.visibility = View.VISIBLE
+        closeDataEditorAction = null
+    }
+
     private fun openDataEditorScreen(title: String) {
         editorScreenTitle.text = title
         dataEditorWorkspace.removeAllViews()
