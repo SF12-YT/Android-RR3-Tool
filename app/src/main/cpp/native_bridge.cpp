@@ -2615,6 +2615,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
         // if the depot index does not contain every matching sample, that can
         // leave the new data pointing at a non-existent audio path. Restore the
         // complete donor sound block verbatim and omit those cloned sidecars.
+        std::vector<std::string> removedEngineSamplePaths;
+        std::string generatedCarDataPath;
         {
             const std::string wantedDonor = job.donor;
             const auto cars = nfsnl::rr3ListCars(assets, read);
@@ -2633,6 +2635,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
             if (donorInfo == cars.end() || newData == outputs.end()) {
                 return toJava(env, errorJson("The new car was built, but its donor sound references could not be verified. No package was produced."));
             }
+            generatedCarDataPath = newData->path;
             nfsnl::Bytes donorRaw;
             nfsnl::Rr3Car donorCar, newCar;
             if (!read("vehicles/data/" + donorInfo->dataFile, donorRaw) ||
@@ -2648,6 +2651,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
                     (soundWhy.empty() ? soundWriteReport : soundWhy)));
             }
             newData->data = std::move(restoredData);
+            for (const auto& item : outputs) {
+                if (item.note == "engine sample") removedEngineSamplePaths.push_back(item.path);
+            }
             outputs.erase(std::remove_if(outputs.begin(), outputs.end(), [](const nfsnl::Rr3CarOutput& item) {
                 return item.note == "engine sample";
             }), outputs.end());
@@ -2719,6 +2725,75 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
                         return toJava(env, errorJson("Could not add the new manufacturer name to " + leaf + "."));
                 }
                 report += "Manufacturer: added " + makeTextKey + " and its display name to available language files.\n";
+            }
+        }
+
+        // rr3AddCar writes the asset-list cache before this bridge restores
+        // the donor's audio block and removes the now-unused copied samples.
+        // Finalise the cache after all post-processing so it never advertises
+        // deleted files and the new car's checksum matches its final bytes.
+        {
+            auto cacheOutput = std::find_if(outputs.begin(), outputs.end(), [](const nfsnl::Rr3CarOutput& item) {
+                return item.path == "asset_list_base.txtCache.txt";
+            });
+            if (cacheOutput != outputs.end()) {
+                nfsnl::Rr3AssetList cache;
+                if (!nfsnl::rr3AssetListRead(cacheOutput->data, cache))
+                    return toJava(env, errorJson("The generated asset-list cache could not be validated. No package was produced."));
+
+                auto normaliseAssetPath = [](std::string value) {
+                    std::replace(value.begin(), value.end(), '\\\\', '/');
+                    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+                        return static_cast<char>(std::tolower(ch));
+                    });
+                    if (!value.empty() && value.front() != '/') value.insert(value.begin(), '/');
+                    return value;
+                };
+
+                nfsnl::Bytes originalCacheRaw;
+                nfsnl::Rr3AssetList originalCache;
+                const bool haveOriginalCache =
+                    read("asset_list_base.txtCache.txt", originalCacheRaw) &&
+                    nfsnl::rr3AssetListRead(originalCacheRaw, originalCache);
+
+                for (const std::string& removedPath : removedEngineSamplePaths) {
+                    const std::string wanted = normaliseAssetPath(removedPath);
+                    auto originalEntry = originalCache.entries.end();
+                    if (haveOriginalCache) {
+                        originalEntry = std::find_if(originalCache.entries.begin(), originalCache.entries.end(),
+                            [&](const auto& entry) { return normaliseAssetPath(entry.first) == wanted; });
+                    }
+                    auto currentEntry = std::find_if(cache.entries.begin(), cache.entries.end(),
+                        [&](const auto& entry) { return normaliseAssetPath(entry.first) == wanted; });
+                    if (originalEntry != originalCache.entries.end()) {
+                        if (currentEntry != cache.entries.end()) currentEntry->second = originalEntry->second;
+                        else cache.entries.push_back(*originalEntry);
+                    } else if (currentEntry != cache.entries.end()) {
+                        cache.entries.erase(std::remove_if(cache.entries.begin(), cache.entries.end(),
+                            [&](const auto& entry) { return normaliseAssetPath(entry.first) == wanted; }),
+                            cache.entries.end());
+                    }
+                }
+
+                auto finalCarData = std::find_if(outputs.begin(), outputs.end(), [&](const nfsnl::Rr3CarOutput& item) {
+                    return item.path == generatedCarDataPath;
+                });
+                if (generatedCarDataPath.empty() || finalCarData == outputs.end())
+                    return toJava(env, errorJson("The final generated car data file could not be found for asset-list validation. No package was produced."));
+                const std::string dataPathKey = normaliseAssetPath(generatedCarDataPath);
+                const std::string finalDataMd5 = rr3Md5(finalCarData->data);
+                auto dataEntry = std::find_if(cache.entries.begin(), cache.entries.end(),
+                    [&](const auto& entry) { return normaliseAssetPath(entry.first) == dataPathKey; });
+                if (dataEntry == cache.entries.end())
+                    cache.entries.push_back({ "/" + generatedCarDataPath, finalDataMd5 });
+                else
+                    dataEntry->second = finalDataMd5;
+
+                cacheOutput->data = nfsnl::rr3AssetListWrite(cache);
+                report += "Asset list: final car-data checksum refreshed";
+                if (!removedEngineSamplePaths.empty())
+                    report += "; unused generated engine-sample entries removed or restored";
+                report += ".\\n";
             }
         }
 
