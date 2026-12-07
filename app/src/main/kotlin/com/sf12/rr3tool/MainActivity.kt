@@ -310,7 +310,6 @@ class MainActivity : Activity() {
     private var camTweaksOverlay: View? = null
     private var selectedCamTweaksRecordOffset: Int? = null
     private var selectedCamTweaksTransformOffset: Int? = null
-    private var activeRr3IndexedCarId: Int? = null
     private lateinit var camTweaksTransformStatus: TextView
     private var currentCamTweaksName: String = "camTweaks.dat"
     private val camTweaksInputs = linkedMapOf<Int, EditText>()
@@ -987,7 +986,7 @@ class MainActivity : Activity() {
                 "Restored ${indexedGameFiles.size} indexed files. ${rr3CarCatalogStatus} Use Settings → Scan for new files after updating RR3."
             renderGameFiles()
             renderLiveryCarChoices()
-            renderRr3IndexedCarChoices()
+            renderCarEditorIndexedChoices()
             renderCarEditorIndexedChoices()
         } else {
             setupScreen.visibility = View.VISIBLE
@@ -1568,7 +1567,7 @@ class MainActivity : Activity() {
                     )
                     renderGameFiles()
                     renderLiveryCarChoices()
-                    renderRr3IndexedCarChoices()
+                    renderCarEditorIndexedChoices()
                     renderCarEditorIndexedChoices()
                     dismissIndexingOverlay()
                     setIndexButtonsEnabled(true)
@@ -1656,7 +1655,7 @@ class MainActivity : Activity() {
                     rr3CarCatalogStatus = catalogue.second
                     renderGameFiles()
                     renderLiveryCarChoices()
-                    renderRr3IndexedCarChoices()
+                    renderCarEditorIndexedChoices()
                     renderCarEditorIndexedChoices()
                     settingsIndexStatus.text = if (newFiles.isEmpty()) {
                         "No new files found. The existing ${indexedGameFiles.size}-file index was kept."
@@ -4337,10 +4336,7 @@ class MainActivity : Activity() {
             panel.addView(camTweaksStatus, matchWrap(top = 1, bottom = 2))
             panel.addView(camTweaksSaveButton, matchWrap())
 
-            val activeCarId = activeRr3IndexedCarId
-            val visibleTransforms = decoded.transforms.filter { transform ->
-                transform.carId == -1 || (activeCarId != null && transform.carId == activeCarId)
-            }
+            val visibleTransforms = decoded.transforms
             var selectedTransform: CamTweaksV5.CarTransform? = null
             var selectMode: ((CamTweaksV5.ModeDefinition, CamTweaksV5.CarTransform?) -> Unit)? = null
 
