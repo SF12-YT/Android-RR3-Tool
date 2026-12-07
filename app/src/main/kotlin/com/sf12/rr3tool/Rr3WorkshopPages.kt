@@ -1,0 +1,1215 @@
+package com.sf12.rr3tool
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.DialogInterface
+import android.graphics.Typeface
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+internal data class WorkshopCar(
+    val id: Int,
+    val dataFolder: String,
+    val modelFolder: String,
+    val displayName: String,
+    val brand: String,
+    val dataFile: GameDataFile
+)
+
+/**
+ * The Workshop contains analysis and project tools which share the same depot
+ * index and file reader as the existing editors. It never writes into .depot:
+ * batch edits are delivered as a user-selected patch archive.
+ */
+internal class Rr3WorkshopPages(
+    private val activity: Activity,
+    private val indexedFiles: () -> List<GameDataFile>,
+    private val cars: () -> List<WorkshopCar>,
+    private val readFile: (GameDataFile) -> ByteArray,
+    private val inspectCar: (GameDataFile) -> JSONObject,
+    private val openFile: (GameDataFile) -> Unit,
+    private val openCareer: (GameDataFile) -> Unit,
+    private val openTool: (String) -> Unit,
+    private val exportFile: (File, String) -> Unit
+) {
+    private fun dp(value: Int): Int =
+        (value * activity.resources.displayMetrics.density).toInt()
+
+    private fun column(): LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+    }
+
+    private fun label(value: String, size: Int = 13, muted: Boolean = false, bold: Boolean = false): TextView =
+        TextView(activity).apply {
+            text = value
+            textSize = size.toFloat()
+            setTextColor(if (muted) UiPalette.textMuted else UiPalette.text)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+
+    private fun card(parent: LinearLayout, title: String, description: String? = null): LinearLayout {
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.surface)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), UiPalette.outline)
+            }
+        }
+        parent.addView(box, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) })
+        box.addView(label(title, 16, bold = true), wrap())
+        if (!description.isNullOrBlank()) {
+            box.addView(label(description, 12, muted = true), wrap(top = 5))
+        }
+        return box
+    }
+
+    private fun wrap(top: Int = 0, bottom: Int = 0): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(top)
+            bottomMargin = dp(bottom)
+        }
+
+    private fun button(text: String, action: () -> Unit): TextView =
+        TextView(activity).apply {
+            this.text = text
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(UiPalette.text)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.primary)
+                cornerRadius = dp(10).toFloat()
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (activity.getSharedPreferences("rr3_tool", 0).getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
+        }
+
+    private fun compactButton(text: String, action: () -> Unit): TextView =
+        button(text, action).apply {
+            textSize = 11f
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.burgundy)
+                cornerRadius = dp(9).toFloat()
+            }
+        }
+
+    private fun input(hint: String, value: String = "", multiline: Boolean = false): EditText =
+        EditText(activity).apply {
+            this.hint = hint
+            setText(value)
+            textSize = 14f
+            setTextColor(UiPalette.text)
+            setHintTextColor(UiPalette.textHint)
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.surfaceRaised)
+                cornerRadius = dp(9).toFloat()
+                setStroke(dp(1), UiPalette.outline)
+            }
+            if (multiline) {
+                minLines = 3
+                maxLines = 7
+                gravity = Gravity.TOP
+            } else {
+                setSingleLine(true)
+            }
+        }
+
+    private fun page(title: String, description: String): LinearLayout =
+        column().apply {
+            addView(label(title, 23, bold = true), wrap(bottom = 4))
+            addView(label(description, 12, muted = true), wrap(bottom = 13))
+        }
+
+    private fun status(parent: LinearLayout, initial: String = "Ready"): TextView =
+        label(initial, 12, muted = true).also { parent.addView(it, wrap(top = 8)) }
+
+    private fun fileName(entry: GameDataFile): String =
+        entry.relativePath + if (entry.sizeBytes >= 0L) "  ·  " + humanSize(entry.sizeBytes) else ""
+
+    private fun humanSize(bytes: Long): String {
+        if (bytes < 0L) return "size unknown"
+        if (bytes < 1024L) return bytes.toString() + " B"
+        if (bytes < 1024L * 1024L) return String.format(Locale.ROOT, "%.1f KiB", bytes / 1024.0)
+        if (bytes < 1024L * 1024L * 1024L) return String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
+        return String.format(Locale.ROOT, "%.2f GiB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    private fun filePicker(title: String, onPicked: (GameDataFile) -> Unit) {
+        val entries = indexedFiles()
+        if (entries.isEmpty()) {
+            AlertDialog.Builder(activity).setTitle(title)
+                .setMessage("Index the RR3 .depot first.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val body = column().apply { setPadding(dp(12), dp(4), dp(12), dp(4)) }
+        val query = input("Filter by file name or path")
+        val list = ListView(activity)
+        body.addView(query, wrap(bottom = 7))
+        body.addView(list, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(390)
+        ))
+        var filtered = entries.take(5000)
+        val adapter = ArrayAdapter(activity, android.R.layout.simple_list_item_1,
+            filtered.map { fileName(it) }.toMutableList())
+        list.adapter = adapter
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setView(body)
+            .setNegativeButton("Cancel", null).create()
+        list.setOnItemClickListener { _, _, position, _ ->
+            val selected = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            onPicked(selected)
+        }
+        query.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val term = s?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                filtered = entries.asSequence()
+                    .filter { term.isEmpty() || it.relativePath.lowercase(Locale.ROOT).contains(term) }
+                    .take(120)
+                    .toList()
+                adapter.clear()
+                adapter.addAll(filtered.map { fileName(it) })
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        dialog.show()
+        dialog.window?.setLayout(
+            (activity.resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    private fun carPicker(title: String, onPicked: (WorkshopCar) -> Unit) {
+        val available = cars()
+        if (available.isEmpty()) {
+            AlertDialog.Builder(activity).setTitle(title)
+                .setMessage("The RR3 car catalogue is not available. Run the depot index first.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val body = column().apply { setPadding(dp(12), dp(4), dp(12), dp(4)) }
+        val query = input("Search car, manufacturer or folder")
+        val list = ListView(activity)
+        body.addView(query, wrap(bottom = 7))
+        body.addView(list, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(390)
+        ))
+        var filtered = available.take(5000)
+        val adapter = ArrayAdapter(activity, android.R.layout.simple_list_item_1,
+            filtered.map { it.displayName + "  ·  " + it.modelFolder }.toMutableList())
+        list.adapter = adapter
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setView(body)
+            .setNegativeButton("Cancel", null).create()
+        list.setOnItemClickListener { _, _, position, _ ->
+            val selected = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            onPicked(selected)
+        }
+        query.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val term = s?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                filtered = available.asSequence()
+                    .filter {
+                        term.isEmpty() ||
+                            it.displayName.lowercase(Locale.ROOT).contains(term) ||
+                            it.modelFolder.lowercase(Locale.ROOT).contains(term) ||
+                            it.brand.lowercase(Locale.ROOT).contains(term)
+                    }
+                    .take(120)
+                    .toList()
+                adapter.clear()
+                adapter.addAll(filtered.map { it.displayName + "  ·  " + it.modelFolder })
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        dialog.show()
+        dialog.window?.setLayout(
+            (activity.resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    fun create(tool: String): View = when (tool) {
+        "Vehicle Lab" -> vehicleLab()
+        "Livery Studio" -> liveryStudio()
+        "Batch Tools" -> batchTools()
+        "Asset Graph" -> assetGraph()
+        "Event Explorer" -> eventExplorer()
+        "Binary Lab" -> binaryLab()
+        "Depot Diagnostics" -> depotDiagnostics()
+        "Modification History" -> modificationHistory()
+        "Projects" -> projects()
+        else -> page(tool, "Workshop tool")
+    }
+
+    private data class CarSnapshot(
+        val car: WorkshopCar,
+        val payload: JSONObject,
+        val fields: LinkedHashMap<String, Pair<String, String>>
+    )
+
+    private fun inspectSnapshot(car: WorkshopCar): CarSnapshot {
+        val payload = inspectCar(car.dataFile)
+        if (!payload.optBoolean("ok")) {
+            throw IllegalStateException(payload.optString("error", "RR3 car inspection failed."))
+        }
+        val fields = linkedMapOf<String, Pair<String, String>>()
+        val array = payload.optJSONArray("fields") ?: JSONArray()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val key = item.optString("key")
+            if (key.isNotBlank()) fields[key] = item.optString("label", key) to item.optString("value")
+        }
+        return CarSnapshot(car, payload, fields)
+    }
+
+    private fun vehicleLab(): View {
+        val root = page(
+            "Vehicle Configuration Lab",
+            "Inspect and compare the actual RR3 vehicle data fields. Ratios are calculated from raw stored values; the app does not assume undocumented units."
+        )
+        val selection = card(root, "Selected vehicles", "Compare two catalogue-mapped cars without changing either source file.")
+        val firstLabel = label("Vehicle A: not selected", 12, muted = true)
+        val secondLabel = label("Vehicle B: optional comparison", 12, muted = true)
+        selection.addView(firstLabel, wrap(top = 8))
+        selection.addView(secondLabel, wrap(top = 5))
+        var first: WorkshopCar? = null
+        var second: WorkshopCar? = null
+        var firstSnapshot: CarSnapshot? = null
+        var secondSnapshot: CarSnapshot? = null
+        val details = column()
+        val result = status(selection)
+        val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(compactButton("Choose A") {
+            carPicker("Choose primary vehicle") {
+                first = it
+                firstSnapshot = null
+                firstLabel.text = "Vehicle A: " + it.displayName
+                result.text = "Vehicle selected. Tap Analyse."
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) })
+        actions.addView(compactButton("Choose B") {
+            carPicker("Choose comparison vehicle") {
+                second = it
+                secondSnapshot = null
+                secondLabel.text = "Vehicle B: " + it.displayName
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        selection.addView(actions, wrap(top = 9))
+        selection.addView(button("Analyse selected vehicles") {
+            val a = first
+            if (a == null) {
+                result.text = "Choose Vehicle A first."
+                return@button
+            }
+            result.text = "Reading vehicle records…"
+            Thread {
+                try {
+                    val loadedA = inspectSnapshot(a)
+                    val loadedB = second?.takeIf { it.id != a.id }?.let { inspectSnapshot(it) }
+                    activity.runOnUiThread {
+                        firstSnapshot = loadedA
+                        secondSnapshot = loadedB
+                        renderVehicleComparison(details, loadedA, loadedB)
+                        result.text = "Loaded " + a.displayName +
+                            if (loadedB == null) "." else " and " + loadedB.car.displayName + "."
+                    }
+                } catch (error: Exception) {
+                    activity.runOnUiThread { result.text = error.message ?: "Vehicle analysis failed." }
+                }
+            }.start()
+        }, wrap(top = 9))
+        selection.addView(button("Open Vehicle A in Car Editor") {
+            val a = first
+            if (a == null) result.text = "Choose Vehicle A first."
+            else openFile(a.dataFile)
+        }, wrap(top = 7))
+        root.addView(details, wrap())
+        return root
+    }
+
+    private fun renderVehicleComparison(
+        parent: LinearLayout,
+        a: CarSnapshot,
+        b: CarSnapshot?
+    ) {
+        parent.removeAllViews()
+        val summary = card(parent, a.car.displayName, "Vehicle ID " + a.car.id + "  ·  " + a.car.brand)
+        val numeric = a.fields.mapNotNull { (key, pair) -> pair.second.toDoubleOrNull()?.let { key to it } }.toMap()
+        val power = numeric.entries.firstOrNull {
+            val key = it.key.lowercase(Locale.ROOT)
+            key.contains("horse") || key.contains("power") || key == "hp" || key.contains("engine_hp")
+        }
+        val mass = numeric.entries.firstOrNull {
+            val key = it.key.lowercase(Locale.ROOT)
+            key.contains("weight") || key.contains("mass")
+        }
+        if (power != null && mass != null && mass.value != 0.0) {
+            summary.addView(label(
+                "Raw power / weight: " + String.format(Locale.ROOT, "%.5f", power.value / mass.value) +
+                    "  (" + power.key + " ÷ " + mass.key + ")",
+                12
+            ), wrap(top = 8))
+        } else {
+            summary.addView(label("Power-to-weight not calculated: a numeric power and weight/mass field were not both identified.", 11, muted = true), wrap(top = 7))
+        }
+        val gear = a.fields.entries.firstOrNull { it.key.contains("gear", true) }
+        if (gear != null) summary.addView(label(gear.key + ": " + gear.value.second, 11, muted = true), wrap(top = 5))
+        val all = card(parent, "Stored vehicle fields", "Exact keys and values returned by the RR3 native reader.")
+        for ((key, pair) in a.fields) {
+            val line = label(pair.first + "  ·  " + pair.second + "   [" + key + "]", 11)
+            all.addView(line, wrap(top = 4))
+        }
+        if (b != null) {
+            val compare = card(parent, "Differences against " + b.car.displayName, "Numeric deltas use B − A. Text changes are shown verbatim.")
+            val keys = (a.fields.keys + b.fields.keys).distinct()
+            var differences = 0
+            for (key in keys) {
+                val av = a.fields[key]?.second
+                val bv = b.fields[key]?.second
+                if (av == bv) continue
+                differences++
+                val an = av?.toDoubleOrNull()
+                val bn = bv?.toDoubleOrNull()
+                val suffix = if (an != null && bn != null) {
+                    "  ·  Δ " + String.format(Locale.ROOT, "%.5f", bn - an)
+                } else ""
+                compare.addView(label(key + ": A=" + (av ?: "—") + "  |  B=" + (bv ?: "—") + suffix, 11), wrap(top = 4))
+            }
+            if (differences == 0) compare.addView(label("No differing inspected fields.", 12, muted = true), wrap(top = 6))
+        }
+    }
+
+    private fun liveryStudio(): View {
+        val root = page(
+            "Livery Development Studio",
+            "Inspect car-specific livery assets, image formats and texture dimensions. Editing and slot operations continue through the existing Livery Manager."
+        )
+        val pickCard = card(root, "Vehicle resources")
+        var selected: WorkshopCar? = null
+        val selectedLabel = label("No vehicle selected.", 12, muted = true)
+        val summary = label("Choose a vehicle to inspect its registered livery folder.", 12, muted = true)
+        val list = column()
+        pickCard.addView(selectedLabel, wrap(top = 6))
+        pickCard.addView(button("Choose vehicle") {
+            carPicker("Choose vehicle for livery inspection") {
+                selected = it
+                selectedLabel.text = it.displayName + "  ·  " + it.modelFolder
+                renderLiveryAssets(it, summary, list)
+            }
+        }, wrap(top = 8))
+        pickCard.addView(summary, wrap(top = 8))
+        pickCard.addView(button("Open existing Livery Manager") { openTool("Liveries") }, wrap(top = 8))
+        root.addView(list, wrap())
+        return root
+    }
+
+    private fun renderLiveryAssets(car: WorkshopCar, summary: TextView, list: LinearLayout) {
+        list.removeAllViews()
+        val all = indexedFiles()
+        val liveryPrefix = "vehicles/livery/" + car.modelFolder.trim('/') + "/"
+        val modelPrefix = "vehicles/" + car.modelFolder.trim('/') + "/"
+        val livery = all.filter { it.relativePath.replace('\\', '/').startsWith(liveryPrefix, true) }
+        val model = all.filter { it.relativePath.replace('\\', '/').startsWith(modelPrefix, true) }
+        val textures = (livery + model).distinctBy { it.relativePath }.filter { isTextureCandidate(it) }
+        summary.text = "Livery-folder files: " + livery.size +
+            "  ·  model-folder files: " + model.size +
+            "  ·  texture candidates: " + textures.size
+        if (textures.isEmpty()) {
+            list.addView(label("No recognised texture extensions were found in the indexed model/livery folders. Other sidecar files are still listed below.", 11, muted = true), wrap())
+        }
+        val displayed = (livery + model).distinctBy { it.relativePath }.take(120)
+        for (entry in displayed) {
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(UiPalette.surface)
+                    cornerRadius = dp(9).toFloat()
+                    setStroke(dp(1), UiPalette.outline)
+                }
+            }
+            val textureTag = if (isTextureCandidate(entry)) "TEXTURE" else "ASSET"
+            row.addView(label(textureTag + "  ·  " + entry.name, 11, bold = true), wrap())
+            row.addView(label(entry.relativePath + "  ·  " + humanSize(entry.sizeBytes), 10, muted = true), wrap(top = 3))
+            row.addView(compactButton("Inspect asset") { openFile(entry) }, wrap(top = 6))
+            list.addView(row, wrap(top = 5))
+        }
+        if (displayed.size < livery.size + model.size) {
+            list.addView(label("Showing the first 120 files. Use the Depot Index search for the complete folder listing.", 11, muted = true), wrap(top = 7))
+        }
+    }
+
+    private fun isTextureCandidate(file: GameDataFile): Boolean {
+        val lower = file.name.lowercase(Locale.ROOT)
+        return listOf(".dds", ".png", ".jpg", ".jpeg", ".ktx", ".ktx2", ".astc", ".pvr", ".texture", ".tex")
+            .any { lower.endsWith(it) } || file.relativePath.contains("/textures/", true)
+    }
+
+    private fun assetGraph(): View {
+        val root = page(
+            "Asset Dependency Graph",
+            "The graph separates catalogue/path-convention matches from weaker filename candidates. A filename match is not treated as a proven runtime dependency."
+        )
+        val selection = card(root, "Vehicle dependency view")
+        var selected: WorkshopCar? = null
+        val selectedLabel = label("No vehicle selected.", 12, muted = true)
+        val status = label("Choose a catalogue vehicle.", 12, muted = true)
+        val results = column()
+        selection.addView(selectedLabel, wrap(top = 6))
+        selection.addView(button("Choose vehicle") {
+            carPicker("Choose vehicle for dependency graph") {
+                selected = it
+                selectedLabel.text = it.displayName + "  ·  ID " + it.id
+                renderAssetGraph(it, status, results)
+            }
+        }, wrap(top = 8))
+        selection.addView(status, wrap(top = 7))
+        root.addView(results, wrap())
+        return root
+    }
+
+    private fun renderAssetGraph(car: WorkshopCar, status: TextView, results: LinearLayout) {
+        results.removeAllViews()
+        val files = indexedFiles()
+        val modelPrefix = "vehicles/" + car.modelFolder.trim('/') + "/"
+        val liveryPrefix = "vehicles/livery/" + car.modelFolder.trim('/') + "/"
+        val modelFiles = files.filter { it.relativePath.replace('\\', '/').startsWith(modelPrefix, true) }
+        val liveryFiles = files.filter { it.relativePath.replace('\\', '/').startsWith(liveryPrefix, true) }
+        val dataFile = car.dataFile
+        val dataFolder = car.dataFolder.substringAfterLast('/').lowercase(Locale.ROOT)
+        val idText = car.id.toString()
+        val known = (listOf(dataFile) + modelFiles + liveryFiles).distinctBy { it.relativePath }
+        val knownPaths = known.map { it.relativePath }.toSet()
+        val candidates = files.filter {
+            it.relativePath !in knownPaths &&
+                (it.relativePath.lowercase(Locale.ROOT).contains(car.modelFolder.lowercase(Locale.ROOT)) ||
+                    it.name.lowercase(Locale.ROOT).contains(dataFolder) ||
+                    Regex("(^|[^0-9])" + Regex.escape(idText) + "([^0-9]|$)").containsMatchIn(it.relativePath))
+        }.take(100)
+        status.text = "Catalogue/path matches: " + known.size + "  ·  filename candidates: " + candidates.size
+        val dataCard = card(results, "Vehicle data", "Exact indexed file selected by the car catalogue.")
+        addAssetRows(dataCard, listOf(dataFile))
+        val modelCard = card(results, "Model folder", modelPrefix)
+        addAssetRows(modelCard, modelFiles.take(100))
+        val liveryCard = card(results, "Livery folder", liveryPrefix)
+        addAssetRows(liveryCard, liveryFiles.take(100))
+        val candidatesCard = card(results, "Filename candidates", "Heuristic only. Verify these before changing or deleting anything.")
+        if (candidates.isEmpty()) candidatesCard.addView(label("No additional filename candidates.", 11, muted = true), wrap(top = 5))
+        else addAssetRows(candidatesCard, candidates)
+    }
+
+    private fun addAssetRows(parent: LinearLayout, entries: List<GameDataFile>) {
+        if (entries.isEmpty()) {
+            parent.addView(label("No indexed files found.", 11, muted = true), wrap(top = 5))
+            return
+        }
+        entries.forEach { entry ->
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(label(entry.name + "  ·  " + humanSize(entry.sizeBytes), 10, muted = true),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(compactButton("Open") { openFile(entry) })
+            parent.addView(row, wrap(top = 4))
+        }
+        if (entries.size >= 100) parent.addView(label("List capped at 100 files.", 10, muted = true), wrap(top = 5))
+    }
+
+    private fun eventExplorer(): View {
+        val root = page(
+            "Event Database Explorer",
+            "Find event and career assets in the indexed depot. Structured events.dat inspection uses the existing native Career Inspector and preserves opaque RR3 records during supported edits."
+        )
+        val summaryCard = card(root, "Event-related files")
+        val status = label("Scanning the current file index…", 12, muted = true)
+        val list = column()
+        summaryCard.addView(status, wrap(top = 6))
+        summaryCard.addView(button("Refresh event file list") { renderEventFiles(status, list) }, wrap(top = 8))
+        root.addView(list, wrap())
+        renderEventFiles(status, list)
+        return root
+    }
+
+    private fun renderEventFiles(status: TextView, list: LinearLayout) {
+        list.removeAllViews()
+        val candidates = indexedFiles().filter {
+            val path = it.relativePath.lowercase(Locale.ROOT)
+            val leaf = it.name.lowercase(Locale.ROOT)
+            leaf.contains("events.dat") || path.contains("/events/") ||
+                path.contains("career") || leaf.endsWith(".evt") || leaf.endsWith(".sounddef")
+        }.sortedBy {
+            when {
+                it.name.equals("events.dat.nct", true) -> 0
+                it.name.equals("events.dat", true) -> 1
+                it.relativePath.contains("/events/", true) -> 2
+                else -> 3
+            }
+        }
+        val main = candidates.firstOrNull {
+            it.name.equals("events.dat.nct", true) || it.name.equals("events.dat", true)
+        }
+        status.text = candidates.size.toString() + " event/career-related file(s) indexed."
+        if (main != null) {
+            list.addView(button("Open events.dat in Career Inspector") { openCareer(main) }, wrap(top = 8, bottom = 8))
+        } else {
+            list.addView(label("The canonical events.dat input was not found. You can still inspect matching event assets below.", 11, muted = true), wrap(top = 7))
+        }
+        for (entry in candidates.take(100)) {
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            row.addView(label(entry.relativePath, 11), wrap())
+            row.addView(compactButton("Open file actions") { openFile(entry) }, wrap(top = 4))
+            list.addView(row, wrap(top = 8))
+        }
+        if (candidates.size > 100) list.addView(label("Showing the first 100 matching paths.", 10, muted = true), wrap(top = 7))
+    }
+
+    private data class BinaryAnalysis(
+        val size: Int,
+        val sha256: String,
+        val signature: String,
+        val entropy: Double,
+        val printablePercent: Double,
+        val uniqueBytes: Int,
+        val hexDump: String
+    )
+
+    private fun binaryAnalysis(name: String, bytes: ByteArray): BinaryAnalysis {
+        val sampleLength = minOf(bytes.size, 1024 * 1024)
+        val counts = IntArray(256)
+        var printable = 0
+        for (i in 0 until sampleLength) {
+            val value = bytes[i].toInt() and 0xff
+            counts[value]++
+            if (value in 32..126 || value == 9 || value == 10 || value == 13) printable++
+        }
+        var entropy = 0.0
+        if (sampleLength > 0) {
+            for (count in counts) if (count > 0) {
+                val probability = count.toDouble() / sampleLength
+                entropy -= probability * (kotlin.math.ln(probability) / kotlin.math.ln(2.0))
+            }
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        val signature = detectSignature(name, bytes)
+        val dump = StringBuilder()
+        val limit = minOf(bytes.size, 512)
+        var offset = 0
+        while (offset < limit) {
+            val end = minOf(offset + 16, limit)
+            dump.append(String.format(Locale.ROOT, "%08X  ", offset))
+            for (i in offset until offset + 16) {
+                if (i < end) dump.append(String.format(Locale.ROOT, "%02X ", bytes[i].toInt() and 0xff))
+                else dump.append("   ")
+            }
+            dump.append(" |")
+            for (i in offset until end) {
+                val v = bytes[i].toInt() and 0xff
+                dump.append(if (v in 32..126) v.toChar() else '.')
+            }
+            dump.append("|\n")
+            offset += 16
+        }
+        return BinaryAnalysis(
+            bytes.size, digest, signature, entropy,
+            if (sampleLength == 0) 0.0 else printable * 100.0 / sampleLength,
+            counts.count { it > 0 },
+            dump.toString()
+        )
+    }
+
+    private fun detectSignature(name: String, bytes: ByteArray): String {
+        fun ascii(offset: Int, value: String): Boolean {
+            if (offset + value.length > bytes.size) return false
+            for (i in value.indices) if ((bytes[offset + i].toInt() and 0xff) != value[i].code) return false
+            return true
+        }
+        val lower = name.lowercase(Locale.ROOT)
+        return when {
+            bytes.size >= 8 && (bytes.take(8).toByteArray().contentEquals(byteArrayOf(
+                0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+            ))) -> "PNG image"
+            ascii(0, "DDS ") -> "DirectDraw Surface (DDS) texture"
+            ascii(0, "RIFF") && ascii(8, "WAVE") -> "RIFF/WAVE audio"
+            ascii(0, "RIFF") && ascii(8, "Wwise") -> "Wwise RIFF container"
+            ascii(0, "OggS") -> "Ogg container"
+            ascii(0, "BKHD") -> "Wwise sound bank header"
+            ascii(0, "KTX ") -> "KTX texture"
+            ascii(0, "SDF2") -> "Possible RR3 save container"
+            ascii(0, "PK\u0003\u0004") -> "ZIP archive"
+            lower.endsWith(".nct") -> "RR3 NCT-wrapped file (encrypted signature not visible)"
+            lower.endsWith(".bin") -> "Binary file; no known header matched"
+            lower.endsWith(".txt") || lower.endsWith(".xml") -> "Text/XML candidate"
+            else -> "Unknown / undocumented signature"
+        }
+    }
+
+    private fun binaryLab(): View {
+        val root = page(
+            "Binary Inspector & Format Research",
+            "Inspect signatures, offsets, byte distributions and file differences. Research notes are saved locally per path; the original depot file is never changed."
+        )
+        val selection = card(root, "Files to inspect")
+        var first: GameDataFile? = null
+        var second: GameDataFile? = null
+        var firstBytes: ByteArray? = null
+        var firstLabel = label("Primary file: not selected", 11, muted = true)
+        var secondLabel = label("Comparison file: optional", 11, muted = true)
+        selection.addView(firstLabel, wrap(top = 6))
+        selection.addView(secondLabel, wrap(top = 4))
+        val chooseRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        chooseRow.addView(compactButton("Choose primary") {
+            filePicker("Choose binary file") {
+                first = it
+                firstBytes = null
+                firstLabel.text = "Primary: " + it.relativePath
+                val note = Rr3WorkshopStore.formatNote(activity, it.relativePath)
+                noteText.setText(note?.optString("note").orEmpty())
+                offsetText.setText(note?.optString("offset").orEmpty())
+                typeText.setText(note?.optString("type").orEmpty())
+                result.text = "Selected " + it.name + ". Tap Analyse."
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) })
+        chooseRow.addView(compactButton("Choose compare") {
+            filePicker("Choose comparison file") {
+                second = it
+                secondLabel.text = "Comparison: " + it.relativePath
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        selection.addView(chooseRow, wrap(top = 8))
+        val result = status(selection)
+        val details = label("", 11, muted = true)
+        details.typeface = Typeface.MONOSPACE
+        val hex = label("", 10)
+        hex.typeface = Typeface.MONOSPACE
+        val firstCard = card(root, "Header and byte analysis")
+        firstCard.addView(details, wrap(top = 8))
+        firstCard.addView(hex, wrap(top = 8))
+        val comparison = card(root, "Binary comparison", "Compares byte arrays and reports the first differing offset plus total differing bytes.")
+        comparison.addView(button("Compare selected files") {
+            val a = first
+            val b = second
+            if (a == null || b == null) {
+                comparisonStatus.text = "Choose both files first."
+                return@button
+            }
+            comparisonStatus.text = "Reading comparison files…"
+            Thread {
+                try {
+                    val left = firstBytes ?: readFile(a)
+                    val right = readFile(b)
+                    val common = minOf(left.size, right.size)
+                    var firstDifference = -1
+                    var differences = 0
+                    for (i in 0 until common) if (left[i] != right[i]) {
+                        if (firstDifference < 0) firstDifference = i
+                        differences++
+                    }
+                    val message = if (firstDifference < 0 && left.size == right.size) {
+                        "Files are byte-identical (" + left.size + " bytes)."
+                    } else {
+                        "First difference: " + if (firstDifference < 0) "none in shared range" else "0x" + firstDifference.toString(16).uppercase(Locale.ROOT) +
+                            " (" + firstDifference + ")" +
+                            "\nDifferent bytes in shared range: " + differences +
+                            "\nLength A: " + left.size + " bytes · Length B: " + right.size +
+                            "\nLength delta (B − A): " + (right.size - left.size)
+                    }
+                    activity.runOnUiThread { comparisonStatus.text = message }
+                } catch (error: Exception) {
+                    activity.runOnUiThread { comparisonStatus.text = error.message ?: "Binary comparison failed." }
+                }
+            }.start()
+        }, wrap(top = 8))
+        val comparisonStatus = status(comparison)
+        val noteCard = card(root, "Format documentation note", "Record a known offset, type and explanation for the selected file. Notes are stored in the app's private workshop catalogue.")
+        val offsetText = input("Offset (decimal or 0x hex)")
+        val typeText = input("Field type (u32, f32, string, bytes…)")
+        val noteText = input("What this field appears to represent", multiline = true)
+        noteCard.addView(offsetText, wrap(top = 7))
+        noteCard.addView(typeText, wrap(top = 7))
+        noteCard.addView(noteText, wrap(top = 7))
+        noteCard.addView(button("Save format note") {
+            val entry = first
+            if (entry == null) result.text = "Choose a primary file before saving a format note."
+            else {
+                val note = JSONObject()
+                    .put("offset", offsetText.text.toString().trim())
+                    .put("type", typeText.text.toString().trim())
+                    .put("note", noteText.text.toString().trim())
+                Rr3WorkshopStore.saveFormatNote(activity, entry.relativePath, note)
+                result.text = "Research note saved for " + entry.relativePath + "."
+            }
+        }, wrap(top = 8))
+        selection.addView(button("Analyse primary file") {
+            val entry = first
+            if (entry == null) {
+                result.text = "Choose a primary file first."
+                return@button
+            }
+            if (entry.sizeBytes > 32L * 1024L * 1024L) {
+                result.text = "This file exceeds the 32 MiB in-memory analysis limit. Use a smaller file for full hashing and hex inspection."
+                return@button
+            }
+            result.text = "Reading " + entry.relativePath + "…"
+            Thread {
+                try {
+                    val bytes = readFile(entry)
+                    if (bytes.size > 32 * 1024 * 1024) throw IllegalStateException("This file exceeds the 32 MiB analysis limit.")
+                    val analysis = binaryAnalysis(entry.name, bytes)
+                    activity.runOnUiThread {
+                        firstBytes = bytes
+                        details.text = "File: " + entry.relativePath +
+                            "\nSize: " + humanSize(analysis.size.toLong()) +
+                            "\nSignature: " + analysis.signature +
+                            "\nSHA-256: " + analysis.sha256 +
+                            "\nSample entropy: " + String.format(Locale.ROOT, "%.4f", analysis.entropy) + " bits/byte" +
+                            "\nPrintable sample: " + String.format(Locale.ROOT, "%.1f", analysis.printablePercent) + "%" +
+                            "\nUnique byte values: " + analysis.uniqueBytes + "/256"
+                        hex.text = analysis.hexDump.ifBlank { "(empty file)" }
+                        result.text = "Analysis complete."
+                    }
+                } catch (error: Exception) {
+                    activity.runOnUiThread { result.text = error.message ?: "Could not analyse this file." }
+                } catch (_: OutOfMemoryError) {
+                    activity.runOnUiThread { result.text = "Android ran out of memory. The selected file was not modified." }
+                }
+            }.start()
+        }, wrap(top = 8))
+        return root
+    }
+
+    private fun depotDiagnostics(): View {
+        val root = page(
+            "Depot Diagnostics & Performance",
+            "Measure the index, identify suspicious entries and hash same-size small-file candidates for exact duplicate detection. Expensive reads are bounded."
+        )
+        val summaryCard = card(root, "Index health")
+        val result = label("No diagnostic scan has been run in this session.", 12, muted = true)
+        val reportView = label("", 11)
+        summaryCard.addView(result, wrap(top = 7))
+        summaryCard.addView(button("Run depot diagnostics") { runDiagnostics(result, reportView) }, wrap(top = 8))
+        summaryCard.addView(button("Export last diagnostic report") {
+            val text = reportView.text.toString()
+            if (text.isBlank()) result.text = "Run a diagnostic scan first."
+            else exportFile(writeTemp("rr3-depot-diagnostics.txt", text), "rr3-depot-diagnostics.txt")
+        }, wrap(top = 7))
+        root.addView(reportView, wrap())
+        Rr3WorkshopStore.diagnosticSummary(activity)?.let {
+            result.text = "Last saved scan: " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date(it.optLong("savedAt")))
+        }
+        return root
+    }
+
+    private fun runDiagnostics(status: TextView, reportView: TextView) {
+        val snapshot = indexedFiles()
+        if (snapshot.isEmpty()) {
+            status.text = "Index the RR3 depot before running diagnostics."
+            return
+        }
+        status.text = "Inspecting " + snapshot.size + " indexed entries…"
+        Thread {
+            try {
+                val started = System.currentTimeMillis()
+                val byExtension = snapshot.groupingBy {
+                    val leaf = it.name.lowercase(Locale.ROOT)
+                    if ('.' in leaf) leaf.substringAfterLast('.') else "(no extension)"
+                }.eachCount().toList().sortedByDescending { it.second }
+                val knownSizes = snapshot.filter { it.sizeBytes >= 0L }
+                val zeroSized = knownSizes.count { it.sizeBytes == 0L }
+                val largeFiles = knownSizes.filter { it.sizeBytes >= 512L * 1024L * 1024L }
+                val sameSize = knownSizes.filter { it.sizeBytes > 0L }.groupBy { it.sizeBytes }
+                    .filterValues { it.size > 1 }
+                val candidates = sameSize.values.flatten().distinctBy { it.relativePath }
+                    .filter { it.sizeBytes <= 8L * 1024L * 1024L }.take(200)
+                val hashes = linkedMapOf<String, MutableList<String>>()
+                var hashedBytes = 0L
+                var readFailures = 0
+                var skipped = 0
+                var hashedFiles = 0
+                for (entry in candidates) {
+                    if (hashedBytes + entry.sizeBytes > 64L * 1024L * 1024L) {
+                        skipped++
+                        continue
+                    }
+                    try {
+                        val bytes = readFile(entry)
+                        if (bytes.size > 8 * 1024 * 1024 || hashedBytes + bytes.size > 64L * 1024L * 1024L) {
+                            skipped++
+                            continue
+                        }
+                        val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+                            .joinToString("") { "%02x".format(it) }
+                        hashes.getOrPut(hash) { mutableListOf() }.add(entry.relativePath)
+                        hashedBytes += bytes.size
+                        hashedFiles++
+                    } catch (_: Exception) {
+                        readFailures++
+                    }
+                }
+                val duplicateGroups = hashes.values.filter { it.size > 1 }
+                val elapsed = System.currentTimeMillis() - started
+                val totalKnown = knownSizes.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                val output = StringBuilder()
+                output.append("DEPOT DIAGNOSTIC REPORT\n")
+                output.append("Indexed files: ").append(snapshot.size).append('\n')
+                output.append("Known total size: ").append(humanSize(totalKnown)).append('\n')
+                output.append("Files with unknown size: ").append(snapshot.size - knownSizes.size).append('\n')
+                output.append("Zero-byte files: ").append(zeroSized).append('\n')
+                output.append("Files ≥512 MiB: ").append(largeFiles.size).append('\n')
+                output.append("Same-size candidate groups: ").append(sameSize.size).append('\n')
+                output.append("Exact duplicate hash groups: ").append(duplicateGroups.size).append('\n')
+                output.append("Files hashed: ").append(hashedFiles).append(" (").append(humanSize(hashedBytes)).append(")\n")
+                output.append("Candidates skipped by safety limit: ").append(skipped).append('\n')
+                output.append("Read failures: ").append(readFailures).append('\n')
+                output.append("Index diagnostics time: ").append(elapsed).append(" ms\n\n")
+                output.append("EXTENSIONS\n")
+                for ((ext, count) in byExtension.take(20)) output.append(ext).append(": ").append(count).append('\n')
+                if (duplicateGroups.isNotEmpty()) {
+                    output.append("\nEXACT DUPLICATE GROUPS\n")
+                    for (group in duplicateGroups.take(30)) {
+                        output.append("- ").append(group.size).append(" files, SHA-256 ").append(
+                            hashes.entries.firstOrNull { it.value === group }?.key ?: ""
+                        ).append('\n')
+                        group.forEach { output.append("  ").append(it).append('\n') }
+                    }
+                }
+                val rendered = output.toString()
+                val reportJson = JSONObject()
+                    .put("indexedFiles", snapshot.size)
+                    .put("knownBytes", totalKnown)
+                    .put("zeroSized", zeroSized)
+                    .put("largeFiles", largeFiles.size)
+                    .put("duplicateGroups", duplicateGroups.size)
+                    .put("hashedFiles", hashedFiles)
+                    .put("readFailures", readFailures)
+                    .put("elapsedMillis", elapsed)
+                Rr3WorkshopStore.saveDiagnostics(activity, reportJson)
+                activity.runOnUiThread {
+                    reportView.text = rendered
+                    status.text = "Diagnostics complete in " + elapsed + " ms."
+                }
+            } catch (error: Exception) {
+                activity.runOnUiThread { status.text = error.message ?: "Depot diagnostics failed." }
+            }
+        }.start()
+    }
+
+    private fun batchTools(): View {
+        val root = page(
+            "Batch Vehicle Modifications",
+            "Apply one inspected RR3 car field to several selected vehicles and package the results with original backups. This creates an export archive; it does not modify the installed depot."
+        )
+        val setup = card(root, "Batch selection")
+        val selectedCars = linkedMapOf<Int, WorkshopCar>()
+        val selectedLabel = label("No vehicles selected.", 12, muted = true)
+        val keySpinner = Spinner(activity)
+        val value = input("New field value")
+        val status = label("Choose one or more vehicles.", 12, muted = true)
+        setup.addView(selectedLabel, wrap(top = 7))
+        setup.addView(button("Add vehicle") {
+            carPicker("Add vehicle to batch") { car ->
+                selectedCars[car.id] = car
+                selectedLabel.text = selectedCars.values.joinToString("\n") {
+                    it.displayName + "  ·  " + it.dataFile.name
+                }
+                status.text = "Inspecting field schema from " + car.displayName + "…"
+                Thread {
+                    try {
+                        val snapshot = inspectSnapshot(car)
+                        val keys = snapshot.fields.keys.toList()
+                        activity.runOnUiThread {
+                            val adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, keys)
+                            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                            keySpinner.adapter = adapter
+                            status.text = keys.size.toString() + " editable field key(s) loaded from " + car.displayName + "."
+                        }
+                    } catch (error: Exception) {
+                        activity.runOnUiThread { status.text = error.message ?: "Could not inspect vehicle fields." }
+                    }
+                }.start()
+            }
+        }, wrap(top = 8))
+        setup.addView(button("Clear selection") {
+            selectedCars.clear()
+            selectedLabel.text = "No vehicles selected."
+        }, wrap(top = 7))
+        setup.addView(label("Field key", 11, muted = true), wrap(top = 9))
+        setup.addView(keySpinner, wrap(top = 3))
+        setup.addView(label("Replacement value", 11, muted = true), wrap(top = 9))
+        setup.addView(value, wrap(top = 3))
+        setup.addView(button("Build batch patch ZIP") {
+            val targets = selectedCars.values.toList()
+            val key = keySpinner.selectedItem?.toString().orEmpty()
+            val replacement = value.text.toString()
+            if (targets.isEmpty()) {
+                status.text = "Add at least one vehicle."
+                return@button
+            }
+            if (key.isBlank()) {
+                status.text = "Choose an editable field key from the first vehicle."
+                return@button
+            }
+            if (replacement.isBlank()) {
+                status.text = "Enter a replacement value."
+                return@button
+            }
+            status.text = "Building " + targets.size + " vehicle modification(s)…"
+            Thread {
+                val output = File(activity.cacheDir, "rr3-batch-" + System.currentTimeMillis() + ".zip")
+                try {
+                    val manifest = JSONObject()
+                        .put("format", "RR3_TOOL_BATCH_PATCH_V1")
+                        .put("field", key)
+                        .put("replacement", replacement)
+                        .put("createdAt", System.currentTimeMillis())
+                    val report = JSONArray()
+                    ZipOutputStream(FileOutputStream(output).buffered()).use { zip ->
+                        for (car in targets) {
+                            val original = readFile(car.dataFile)
+                            val inspected = inspectSnapshot(car)
+                            val oldValue = inspected.fields[key]?.second
+                                ?: throw IllegalStateException(car.displayName + " does not contain the field '" + key + "'. No archive was produced.")
+                            val modified = NativeBridge.nativeSetRr3CarField(original, key, replacement)
+                                ?: throw IllegalStateException(car.displayName + ": " + NativeBridge.nativeGetRr3CarError())
+                            if (modified.contentEquals(original)) {
+                                throw IllegalStateException(car.displayName + ": native writer produced no byte changes.")
+                            }
+                            val destinationPath = car.dataFile.relativePath.replace('\\', '/')
+                            zip.putNextEntry(ZipEntry(destinationPath))
+                            zip.write(modified)
+                            zip.closeEntry()
+                            zip.putNextEntry(ZipEntry("originals/" + destinationPath))
+                            zip.write(original)
+                            zip.closeEntry()
+                            Rr3WorkshopStore.recordRevision(
+                                activity, "Batch Tools", destinationPath, original, modified, listOf(key)
+                            )
+                            report.put(
+                                JSONObject().put("id", car.id)
+                                    .put("name", car.displayName)
+                                    .put("path", destinationPath)
+                                    .put("oldValue", oldValue)
+                                    .put("newValue", replacement)
+                                    .put("originalSha256", sha(original))
+                                    .put("modifiedSha256", sha(modified))
+                            )
+                        }
+                        manifest.put("vehicles", report)
+                        zip.putNextEntry(ZipEntry("rr3-batch-manifest.json"))
+                        zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                        zip.putNextEntry(ZipEntry("README.txt"))
+                        zip.write(("RR3 Tool batch patch. Review the manifest and backups before importing.\\n" +
+                            "The archive does not install itself into the game.\\n").toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                    }
+                    activity.runOnUiThread {
+                        status.text = "Built " + targets.size + " modified vehicle file(s), with originals and manifest. Choose where to save the ZIP."
+                        exportFile(output, "rr3-batch-modifications.zip")
+                    }
+                } catch (error: Exception) {
+                    output.delete()
+                    activity.runOnUiThread { status.text = error.message ?: "Batch modification failed." }
+                } catch (_: OutOfMemoryError) {
+                    output.delete()
+                    activity.runOnUiThread { status.text = "Android ran out of memory. No depot files were changed." }
+                }
+            }.start()
+        }, wrap(top = 10))
+        setup.addView(status, wrap(top = 7))
+        return root
+    }
+
+    private fun sha(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun projects(): View {
+        val root = page(
+            "Modification Projects",
+            "Organise car builds, tracks, depot files and research notes into named projects. Project references point to indexed depot paths; they do not copy or modify game files."
+        )
+        val createCard = card(root, "Project workspace")
+        val nameInput = input("New project name")
+        createCard.addView(nameInput, wrap(top = 7))
+        createCard.addView(button("Create project") {
+            try {
+                val id = Rr3WorkshopStore.createProject(activity, nameInput.text.toString())
+                nameInput.setText("")
+                renderProjects(list)
+                status.text = "Project created: " + id
+            } catch (error: Exception) {
+                status.text = error.message ?: "Could not create project."
+            }
+        }, wrap(top = 8))
+        val status = status(createCard)
+        createCard.addView(button("Attach depot file to active project") {
+            val active = Rr3WorkshopStore.projects(activity).firstOrNull { it.active }
+            if (active == null) status.text = "Create or activate a project first."
+            else filePicker("Choose depot file to attach") {
+                Rr3WorkshopStore.addProjectReference(activity, active.id, "file:" + it.relativePath)
+                renderProjects(list)
+                status.text = "Attached " + it.relativePath + " to " + active.name + "."
+            }
+        }, wrap(top = 7))
+        createCard.addView(button("Attach vehicle to active project") {
+            val active = Rr3WorkshopStore.projects(activity).firstOrNull { it.active }
+            if (active == null) status.text = "Create or activate a project first."
+            else carPicker("Choose vehicle to attach") {
+                Rr3WorkshopStore.addProjectReference(activity, active.id,
+                    "vehicle:" + it.id + ":" + it.modelFolder)
+                renderProjects(list)
+                status.text = "Attached " + it.displayName + " to " + active.name + "."
+            }
+        }, wrap(top = 7))
+        val list = column()
+        root.addView(list, wrap())
+        renderProjects(list)
+        return root
+    }
+
+    private fun renderProjects(list: LinearLayout) {
+        list.removeAllViews()
+        val all = Rr3WorkshopStore.projects(activity)
+        if (all.isEmpty()) {
+            list.addView(label("No projects yet. Create a project to begin grouping modifications and research.", 12, muted = true), wrap())
+            return
+        }
+        for (project in all) {
+            val box = card(list, (if (project.active) "● ACTIVE  ·  " else "") + project.name,
+                "Created " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date(project.createdAt)))
+            box.addView(label(project.references.size.toString() + " linked resource(s)", 11, muted = true), wrap(top = 6))
+            if (project.references.isNotEmpty()) {
+                project.references.take(30).forEach { box.addView(label("• " + it, 10, muted = true), wrap(top = 3)) }
+                if (project.references.size > 30) box.addView(label("More references not shown.", 10, muted = true), wrap(top = 3))
+            }
+            val note = input("Project notes", project.notes, multiline = true)
+            box.addView(note, wrap(top = 7))
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(compactButton(if (project.active) "Active" else "Make active") {
+                Rr3WorkshopStore.setActiveProject(activity, project.id)
+                renderProjects(list)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) })
+            row.addView(compactButton("Save notes") {
+                Rr3WorkshopStore.saveProjectNotes(activity, project.id, note.text.toString())
+                note.clearFocus()
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(row, wrap(top = 7))
+            box.addView(compactButton("Delete project") {
+                AlertDialog.Builder(activity).setTitle("Delete project?")
+                    .setMessage("This removes the project record only. It does not delete any RR3 files or revision snapshots.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        Rr3WorkshopStore.removeProject(activity, project.id)
+                        renderProjects(list)
+                    }.show()
+            }, wrap(top = 7))
+        }
+        list.addView(button("Export project manifest") {
+            val manifest = JSONObject()
+                .put("format", "RR3_TOOL_PROJECTS_V1")
+                .put("exportedAt", System.currentTimeMillis())
+            val array = JSONArray()
+            for (project in all) {
+                array.put(JSONObject().put("id", project.id).put("name", project.name)
+                    .put("createdAt", project.createdAt).put("notes", project.notes)
+                    .put("references", JSONArray(project.references)).put("active", project.active))
+            }
+            manifest.put("projects", array)
+            exportFile(writeTemp("rr3-projects.json", manifest.toString(2)), "rr3-projects.json")
+        }, wrap(top = 8))
+    }
+
+    private fun modificationHistory(): View {
+        val root = page(
+            "Modification History & Recovery",
+            "Car Editor and batch exports create app-private before/after snapshots when the files are within the snapshot limit. Export a snapshot to recover or compare it; no snapshot is applied to the depot automatically."
+        )
+        val info = card(root, "Revision store")
+        val status = label("Loading revision history…", 12, muted = true)
+        info.addView(status, wrap(top = 6))
+        val list = column()
+        root.addView(list, wrap())
+        renderHistory(status, list)
+        return root
+    }
+
+    private fun renderHistory(status: TextView, list: LinearLayout) {
+        list.removeAllViews()
+        val revisions = Rr3WorkshopStore.revisions(activity)
+        status.text = revisions.size.toString() + " revision(s) stored. Snapshots are limited to 12 MiB per file and 40 revisions."
+        if (revisions.isEmpty()) {
+            list.addView(label("No modification snapshots recorded yet. Build a changed car file or create a batch patch to start the history.", 12, muted = true), wrap())
+            return
+        }
+        for (revision in revisions) {
+            val box = card(list, revision.tool + "  ·  " + revision.fileName,
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(revision.timeMillis)))
+            box.addView(label("Before SHA-256: " + revision.beforeSha256, 9, muted = true), wrap(top = 5))
+            box.addView(label("After SHA-256:  " + revision.afterSha256, 9, muted = true), wrap(top = 3))
+            if (revision.changedFields.isNotEmpty()) {
+                box.addView(label("Changed fields: " + revision.changedFields.joinToString(", "), 10), wrap(top = 5))
+            }
+            if (revision.snapshotsAvailable) {
+                val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                row.addView(compactButton("Export original") {
+                    val file = Rr3WorkshopStore.exportRevisionSnapshot(activity, revision.id, true)
+                    if (file == null) status.text = "Original snapshot is unavailable."
+                    else exportFile(file, revision.fileName.substringAfterLast('/') + ".original")
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) })
+                row.addView(compactButton("Export modified") {
+                    val file = Rr3WorkshopStore.exportRevisionSnapshot(activity, revision.id, false)
+                    if (file == null) status.text = "Modified snapshot is unavailable."
+                    else exportFile(file, revision.fileName.substringAfterLast('/') + ".modified")
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                box.addView(row, wrap(top = 7))
+            } else {
+                box.addView(label("Hashes recorded; file was too large for a local before/after snapshot.", 10, muted = true), wrap(top = 6))
+            }
+        }
+    }
+
+    private fun writeTemp(name: String, contents: String): File {
+        val file = File(activity.cacheDir, name + "-" + System.currentTimeMillis())
+        FileOutputStream(file).use { it.write(contents.toByteArray(Charsets.UTF_8)) }
+        return file
+    }
+}
