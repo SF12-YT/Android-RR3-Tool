@@ -2742,7 +2742,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
                     return toJava(env, errorJson("The generated asset-list cache could not be validated. No package was produced."));
 
                 auto normaliseAssetPath = [](std::string value) {
-                    std::replace(value.begin(), value.end(), '\\\\', '/');
+                    std::replace(value.begin(), value.end(), '\\', '/');
                     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
                         return static_cast<char>(std::tolower(ch));
                     });
@@ -2793,7 +2793,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
                 report += "Asset list: final car-data checksum refreshed";
                 if (!removedEngineSamplePaths.empty())
                     report += "; unused generated engine-sample entries removed or restored";
-                report += ".\\n";
+                report += ".\n";
             }
         }
 
