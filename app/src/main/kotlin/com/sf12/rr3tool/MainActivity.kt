@@ -5920,11 +5920,12 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Remove ${car.displayName}?")
             .setMessage(
-                "This permanently removes the car's folders and data file:\n\n" +
+                "This removes the car's assets and its entries from RR3's shared vehicle registries:\n\n" +
                     "vehicles/$folder/\n" +
-                    "vehicles/livery/$folder/\n" +
-                    "vehicles/data/${car.id}_${car.dataFolder.substringAfterLast('/')}.bin.nct\n\n" +
-                    "The operation cannot be undone. Continue?"
+                    "vehicles/data/${car.id}_${car.dataFolder.substringAfterLast('/')}.bin.nct\n" +
+                    "vehicles/data/liveries/$folder.liveries.bin.nct\n" +
+                    "cardesc, appearances, damage, suspension and asset-list records\n\n" +
+                    "The registry files are verified after writing. Continue?"
             )
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove car") { _, _ -> removeCarFolders(car, folder) }
