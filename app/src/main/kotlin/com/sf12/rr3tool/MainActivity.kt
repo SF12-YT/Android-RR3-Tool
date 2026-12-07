@@ -650,6 +650,12 @@ class MainActivity : Activity() {
         })
         addSection(savePage, "SAVE EDITOR")
         val saveCard = card(savePage)
+        saveCard.addView(
+            actionButton("Open full-screen Save Editor") {
+                openToolFullScreen("Save Editor", saveCard)
+            },
+            matchWrap(bottom = 10)
+        )
         saveCard.addView(text("RR3 save location", 17, UiPalette.text, bold = true), matchWrap())
         saveCard.addView(
             text(
@@ -790,6 +796,12 @@ class MainActivity : Activity() {
         carCard.addView(carFieldsContainer, matchWrap(top = 12))
         addSection(liveryPage, "RR3 LIVERY MANAGER")
         val liveryCard = card(liveryPage)
+        liveryCard.addView(
+            actionButton("Open full-screen Livery Manager") {
+                openToolFullScreen("Livery Manager", liveryCard)
+            },
+            matchWrap(bottom = 10)
+        )
         liveryCard.addView(
             text("Manage a car's livery slots", 17, UiPalette.text, bold = true),
             matchWrap()
@@ -1255,11 +1267,15 @@ class MainActivity : Activity() {
             Triple("Preferences", "Settings", "Settings"),
             Triple("About & Diagnostics", "Settings", "About")
         )
+        val globalSearchHandler = Handler(Looper.getMainLooper())
+        var pendingGlobalSearch: Runnable? = null
         globalSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                pendingGlobalSearch?.let { globalSearchHandler.removeCallbacks(it) }
                 val query = s?.toString()?.trim().orEmpty()
-                globalSearchResults.removeAllViews()
+                val searchTask = Runnable {
+                    globalSearchResults.removeAllViews()
                 if (query.isBlank()) return
                 val folded = query.lowercase(Locale.ROOT)
                 val matchedTools = searchableTools.filter { it.first.lowercase(Locale.ROOT).contains(folded) }
@@ -1287,6 +1303,9 @@ class MainActivity : Activity() {
                 if (matchedTools.isEmpty() && matches.isEmpty()) {
                     globalSearchResults.addView(text("No matching tools or indexed files.", 12, UiPalette.textSubtle), matchWrap())
                 }
+                }
+                pendingGlobalSearch = searchTask
+                globalSearchHandler.postDelayed(searchTask, 220L)
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
