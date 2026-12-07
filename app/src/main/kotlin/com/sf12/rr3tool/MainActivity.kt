@@ -328,6 +328,7 @@ class MainActivity : Activity() {
     private var pendingOutputForDataEditor: Boolean = false
     private var pendingOutputForBrowser: Boolean = false
     private var pendingOutputForCarEditor: Boolean = false
+    private var pendingNewCarDraft: NewCarDraft? = null
     private var selectTabAction: ((String) -> Unit)? = null
     private var currentCarOriginal: ByteArray? = null
     private var currentCarName: String = "car.bin.nct"
@@ -343,7 +344,7 @@ class MainActivity : Activity() {
     private lateinit var liveryDecodedContainer: LinearLayout
     private val expandedLiveryBrands = mutableSetOf<String>()
     private val expandedCarEditorBrands = mutableSetOf<String>()
-    private val expandedViewerBrands = mutableSetOf<String>()
+    private val expandedCarCatalogBrands = mutableSetOf<String>()
     private var rr3IndexedCars: List<Rr3IndexedCar> = emptyList()
     private var rr3CarCatalogLoading = false
     private lateinit var settingsIndexStatus: TextView
