@@ -51,7 +51,7 @@ jobs:
             -dname "CN=RR3 Tool Debug,O=SF12-YT,C=AU"
 
       - name: Prepare release signing key
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
+        if: ${{ (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) }}
         env:
           RR3_RELEASE_KEYSTORE_BASE64: ${{ secrets.RR3_RELEASE_KEYSTORE_BASE64 }}
           RR3_RELEASE_STORE_PASSWORD: ${{ secrets.RR3_RELEASE_STORE_PASSWORD }}
@@ -68,7 +68,12 @@ jobs:
           KEYSTORE_PATH="$RUNNER_TEMP/rr3-release-key.jks"
           printf '%s' "$RR3_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           test -s "$KEYSTORE_PATH"
-          echo "RR3_RELEASE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          {
+            echo "RR3_RELEASE_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "RR3_RELEASE_STORE_PASSWORD=$RR3_RELEASE_STORE_PASSWORD"
+            echo "RR3_RELEASE_KEY_ALIAS=$RR3_RELEASE_KEY_ALIAS"
+            echo "RR3_RELEASE_KEY_PASSWORD=$RR3_RELEASE_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -92,18 +97,18 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 "$APK"
 
       - name: Build signed release APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
+        if: ${{ (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) }}
         run: gradle assembleRelease
 
       - name: Verify signed release APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
+        if: ${{ (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) }}
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 "$APK"
 
       - name: Upload signed release APK artifact
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
+        if: ${{ (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) }}
         uses: actions/upload-artifact@v4
         with:
           name: rr3-signed-release-apk
