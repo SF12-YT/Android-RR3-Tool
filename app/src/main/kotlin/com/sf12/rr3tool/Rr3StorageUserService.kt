@@ -83,32 +83,39 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
     private fun hasAtLeastOneFile(depot: File): Boolean =
         runCatching { depot.walkTopDown().any { it.isFile } }.getOrDefault(false)
 
-    override fun deleteCarFolders(depotPath: String, modelFolder: String): Int {
+    override fun deleteCarFolders(depotPath: String, modelFolder: String, carDataFile: String): Int {
         if (modelFolder.isBlank() || modelFolder == "." || modelFolder == ".." ||
             '/' in modelFolder || '\\' in modelFolder || modelFolder.contains("..")) {
             throw SecurityException("Invalid RR3 model folder.")
         }
+        if (carDataFile.isBlank() || '/' in carDataFile || '\\' in carDataFile || carDataFile.contains("..")) {
+            throw SecurityException("Invalid per-car data filename.")
+        }
         val depot = validateDepot(depotPath)
+        val vehiclesRoot = File(depot, "vehicles").canonicalFile
         val targets = listOf(
-            File(depot, "vehicles/$modelFolder"),
-            File(depot, "vehicles/livery/$modelFolder")
+            File(vehiclesRoot, modelFolder),
+            File(vehiclesRoot, "livery/$modelFolder"),
+            File(vehiclesRoot, "data/$carDataFile")
         )
         var deleted = 0
         for (target in targets) {
             val canonical = target.canonicalFile
-            val allowedRoot = File(depot, "vehicles").canonicalFile
-            val prefix = allowedRoot.path.trimEnd(File.separatorChar) + File.separator
+            val prefix = vehiclesRoot.path.trimEnd(File.separatorChar) + File.separator
             if (!canonical.path.startsWith(prefix)) {
                 throw SecurityException("Refusing to delete a path outside vehicles/.")
             }
             if (!canonical.exists()) continue
-            if (!canonical.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
-            if (!canonical.deleteRecursively()) {
-                throw IllegalStateException("Could not completely remove ${target.path}.")
+            if (target == targets[2]) {
+                if (!canonical.isFile) throw IllegalStateException("Expected a car data file: ${target.path}")
+                if (!canonical.delete()) throw IllegalStateException("Could not remove ${target.path}.")
+            } else {
+                if (!canonical.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
+                if (!canonical.deleteRecursively()) throw IllegalStateException("Could not completely remove ${target.path}.")
             }
             deleted++
         }
-        if (deleted == 0) throw IllegalStateException("Neither vehicles/$modelFolder nor vehicles/livery/$modelFolder exists.")
+        if (deleted == 0) throw IllegalStateException("No matching car folders or data file were found.")
         return deleted
     }
 
