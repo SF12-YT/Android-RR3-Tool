@@ -1322,7 +1322,10 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 pendingNewCarDraft = null
                 dialog.dismiss()
-                createNewCarPackage(draft, draft.exteriorModel, draft.interiorModel)
+                createNewCarPackage(
+                    draft.donor, draft.folder, draft.make, draft.makeKey, draft.model,
+                    draft.exteriorModel, draft.interiorModel
+                )
             }
         }
         dialog.show()

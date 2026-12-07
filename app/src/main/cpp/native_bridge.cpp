@@ -1296,8 +1296,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
             std::filesystem::create_directories(target.parent_path());
             std::ofstream file(target, std::ios::binary | std::ios::trunc);
             if (!file || (!item.data.empty() &&
-                !file.write(reinterpret_cast<const char*>(item.data.data(),
-                            static_cast<std::streamsize>(item.data.size())))))
+                !file.write(reinterpret_cast<const char*>(item.data.data()),
+                            static_cast<std::streamsize>(item.data.size()))))
                 return toJava(env, errorJson("Could not write generated file: " + item.path));
         }
         std::ostringstream result;
