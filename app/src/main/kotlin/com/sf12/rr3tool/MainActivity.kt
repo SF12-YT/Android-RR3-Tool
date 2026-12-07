@@ -236,6 +236,7 @@ class MainActivity : Activity() {
     private val requestCamTweaksInput = 1111
     private val requestNewCarExteriorModel = 1112
     private val requestNewCarInteriorModel = 1113
+    private val requestGameDataTree = 1114
     private lateinit var gameDataValue: TextView
     private lateinit var gameFilesStatus: TextView
     private lateinit var setupStatus: TextView
@@ -1068,6 +1069,15 @@ class MainActivity : Activity() {
         settingsCard.addView(settingsIndexStatus, matchWrap(top = 10))
         scanNewFilesButton = actionButton("Scan for new files") { scanNewGameDataFiles() }
         settingsCard.addView(scanNewFilesButton, matchWrap(top = 10))
+        settingsCard.addView(
+            actionButton("Choose depot folder with Android Files (rootless)") { chooseFolder(requestGameDataTree) },
+            matchWrap(top = 8)
+        )
+        settingsCard.addView(
+            text("Android Files / SAF uses a saved folder permission. Some operations that delete or replace files in place remain unavailable; exports are saved separately.",
+                11, UiPalette.textMuted),
+            matchWrap(top = 5)
+        )
 
         fun addCategoryHeader(category: String, description: String?, tools: List<String>) {
             val container = categoryPages.getValue(category)
@@ -1463,7 +1473,7 @@ class MainActivity : Activity() {
         setupPage.addView(text("RR3 Tool", 32, UiPalette.text, bold = true), matchWrap(top = 7))
         setupPage.addView(
             text(
-                "A quick two-step setup. The app reads the installed depot directly; it does not copy the game files.",
+                "A quick setup. Root/Shizuku access the installed depot directly; Android Files grants rootless read access without copying the game files.",
                 14, UiPalette.textMuted
             ),
             matchWrap(top = 5, bottom = 20)
@@ -1472,7 +1482,7 @@ class MainActivity : Activity() {
         detectCard.addView(text("STEP 1  ·  DETECT RR3 FILES", 12, UiPalette.accent, bold = true), matchWrap())
         detectCard.addView(
             text(
-                "Choose one access method. Shizuku works without root when started through Wireless Debugging. Root requires a Superuser grant.",
+                "Choose Root or Shizuku for direct access, or select Android/data (or an RR3 package/files folder) with Android Files. The rootless option keeps a saved document-tree permission and does not copy the depot.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 7)
@@ -1483,6 +1493,10 @@ class MainActivity : Activity() {
         detectCard.addView(locateRootGameDataButton, matchWrap(top = 12))
         detectCard.addView(
             actionButton("Detect installed files with Shizuku") { locateShizukuGameDataFolder() },
+            matchWrap(top = 8)
+        )
+        detectCard.addView(
+            actionButton("Select RR3 folder with Android Files (no root)") { chooseFolder(requestGameDataTree) },
             matchWrap(top = 8)
         )
         gameDataValue = text(
@@ -1751,7 +1765,12 @@ class MainActivity : Activity() {
             .put("indexedAt", System.currentTimeMillis())
         val fileArray = org.json.JSONArray()
         for (entry in files) {
-            fileArray.put(JSONObject().put("name", entry.name).put("relativePath", entry.relativePath))
+            val item = JSONObject()
+                .put("name", entry.name)
+                .put("relativePath", entry.relativePath)
+                .put("sizeBytes", entry.sizeBytes)
+            entry.uri?.let { item.put("uri", it.toString()) }
+            fileArray.put(item)
         }
         root.put("files", fileArray)
         val carArray = org.json.JSONArray()
@@ -1794,15 +1813,22 @@ class MainActivity : Activity() {
                 val relativePath = item.optString("relativePath").trim('/')
                 if (relativePath.isBlank()) continue
                 val name = item.optString("name").ifBlank { relativePath.substringAfterLast('/') }
-                val absolutePath = rootPath.trimEnd('/') + "/" + relativePath
+                val isSaf = backend == "saf"
+                val documentUri = if (isSaf) {
+                    runCatching { Uri.parse(item.optString("uri")) }
+                        .getOrNull()
+                        ?.takeIf { it.scheme == "content" }
+                        ?: return false
+                } else null
+                val absolutePath = if (isSaf) null else rootPath.trimEnd('/') + "/" + relativePath
                 restoredFiles.add(
                     GameDataFile(
                         name = name,
                         relativePath = relativePath,
-                        uri = null,
-                        sizeBytes = -1L,
+                        uri = documentUri,
+                        sizeBytes = if (isSaf) item.optLong("sizeBytes", -1L) else -1L,
                         rootPath = absolutePath,
-                        depotRootPath = rootPath,
+                        depotRootPath = if (isSaf) null else rootPath,
                         isShizuku = backend == "shizuku"
                     )
                 )
@@ -2060,18 +2086,22 @@ class MainActivity : Activity() {
         gameFilesContainer.removeAllViews()
         Thread {
             try {
-                val listing = if (backend == "shizuku") {
-                    val service = shizukuStorageService
-                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
-                    val pipe = service.listFiles(rootPath)
-                        ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
-                    ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val files = if (backend == "saf") {
+                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
                 } else {
-                    runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                    val listing = if (backend == "shizuku") {
+                        val service = shizukuStorageService
+                            ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                        val pipe = service.listFiles(rootPath)
+                            ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
+                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    } else {
+                        runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                    }
+                    GameDataBrowser.fromRootListing(
+                        rootPath, listing, useShizuku = backend == "shizuku"
+                    )
                 }
-                val files = GameDataBrowser.fromRootListing(
-                    rootPath, listing, useShizuku = backend == "shizuku"
-                )
                 updateIndexingOverlay("Indexing Car Editor vehicle files and registries…")
                 val catalogue = try {
                     buildRr3IndexedCarCatalog(files) { updateIndexingOverlay(it) }
@@ -2151,18 +2181,22 @@ class MainActivity : Activity() {
         settingsIndexStatus.text = "Checking depot paths for additions…"
         Thread {
             try {
-                val listing = if (backend == "shizuku") {
-                    val service = shizukuStorageService
-                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
-                    val pipe = service.listFiles(rootPath)
-                        ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
-                    ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val discovered = if (backend == "saf") {
+                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
                 } else {
-                    runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                    val listing = if (backend == "shizuku") {
+                        val service = shizukuStorageService
+                            ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                        val pipe = service.listFiles(rootPath)
+                            ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
+                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    } else {
+                        runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                    }
+                    GameDataBrowser.fromRootListing(
+                        rootPath, listing, useShizuku = backend == "shizuku"
+                    )
                 }
-                val discovered = GameDataBrowser.fromRootListing(
-                    rootPath, listing, useShizuku = backend == "shizuku"
-                )
                 val knownPaths = indexedGameFiles.map {
                     it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
                 }.toHashSet()
@@ -5589,6 +5623,10 @@ class MainActivity : Activity() {
                 return
             }
         val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        if (backend == "saf") {
+            carEditorStatus.text = "This depot was opened through Android Files with read access. Direct car-folder deletion is not available through this storage provider; export the change and manage the original folder in Files."
+            return
+        }
         if (backend == "shizuku" && shizukuStorageService == null) {
             ensureShizukuStorageService { removeCarFolders(car, modelFolder) }
             return
@@ -8488,6 +8526,38 @@ class MainActivity : Activity() {
     @Deprecated("Using the document-tree activity result to persist a folder grant")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestGameDataTree) {
+            if (resultCode != RESULT_OK || data?.data == null) {
+                setGameDataStatus("Rootless depot selection cancelled.")
+                return
+            }
+            val treeUri = data.data!!
+            val grantFlags = data.flags and (
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            try {
+                contentResolver.takePersistableUriPermission(treeUri, grantFlags)
+            } catch (error: Exception) {
+                setGameDataStatus("Could not retain the selected folder permission: " + (error.message ?: "permission unavailable"))
+                return
+            }
+            preferences.edit()
+                .putString("game_data_root_dir", treeUri.toString())
+                .putString("game_data_backend", "saf")
+                .remove("game_data_tree")
+                .putBoolean("setup_complete", false)
+                .apply()
+            rr3IndexCacheFile.delete()
+            indexedGameFiles = emptyList()
+            rr3IndexedCars = emptyList()
+            rr3CarCatalogStatus = "The RR3 car catalogue has not been indexed yet."
+            gameDataValue.text = displayFolder(treeUri) + " · Android Files (rootless)"
+            setupIndexButton.isEnabled = true
+            setupStatus.text = "Folder permission saved. Tap Index EVERYTHING."
+            setGameDataStatus("Using the saved Android Files permission. The original depot remains in place.")
+            return
+        }
         if (requestCode == requestNewCarExteriorModel || requestCode == requestNewCarInteriorModel) {
             if (resultCode == RESULT_OK && data?.data != null) importNewCarModel(data.data!!, requestCode) else showNewCarModelOptions()
             return
