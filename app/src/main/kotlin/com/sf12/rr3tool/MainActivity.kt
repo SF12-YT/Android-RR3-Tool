@@ -338,6 +338,11 @@ class MainActivity : Activity() {
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
     private val carFieldInputs = linkedMapOf<String, EditText>()
+    private val carUndoHistory = mutableListOf<Map<String, String>>()
+    private val carRedoHistory = mutableListOf<Map<String, String>>()
+    private var applyingCarHistory = false
+    private lateinit var carUndoButton: TextView
+    private lateinit var carRedoButton: TextView
     private lateinit var liveryStatus: TextView
     private lateinit var liveryCarListContainer: LinearLayout
     private lateinit var liverySlotsContainer: LinearLayout
@@ -582,6 +587,14 @@ class MainActivity : Activity() {
                 ).apply()
             }
             homeRefreshAction?.invoke()
+        }
+        categoryNavButtons.forEach { (category, button) ->
+            button.setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                selectCategory(category)
+            }
         }
         selectTabAction = { requested ->
             val aliases = mapOf(
@@ -5702,7 +5715,7 @@ class MainActivity : Activity() {
                     currentCarOriginal = bytes
                     currentCarName = entry.name
                     renderCarFields(payload)
-                    carEditorStatus.text = "Loaded ${entry.relativePath} (${bytes.size} bytes)."
+                    carEditorStatus.text = "Loaded ${entry.relativePath} (${bytes.size} bytes) · No unsaved changes."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "car")
                     selectTabFromView("Car Editor")
                 }
@@ -5758,7 +5771,7 @@ class MainActivity : Activity() {
                     currentCarOriginal = bytes
                     currentCarName = name
                     renderCarFields(payload)
-                    carEditorStatus.text = "Loaded $name (${bytes.size} bytes)."
+                    carEditorStatus.text = "Loaded $name (${bytes.size} bytes) · No unsaved changes."
                 }
             } catch (e: Exception) {
                 runOnUiThread { carEditorStatus.text = e.message ?: "Could not inspect this car file." }
@@ -5835,15 +5848,102 @@ class MainActivity : Activity() {
             carFieldInputs[key] = input
         }
         currentCarOriginalFields = original
+        carUndoHistory.clear()
+        carRedoHistory.clear()
+        carUndoHistory.add(carFieldInputs.mapValues { it.value.text.toString() })
+        carFieldInputs.values.forEach { input ->
+            input.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    if (!applyingCarHistory) {
+                        pushCarUndoSnapshot()
+                        updateCarEditorDirtyStatus()
+                    }
+                }
+            })
+        }
         if (carFieldInputs.isEmpty()) {
             carFieldsContainer.addView(text("No editable fields were returned.", 12, UiPalette.textSubtle), matchWrap())
             return
         }
+        val historyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        carUndoButton = compactActionButton("Undo") { undoCarEdit() }
+        carRedoButton = compactActionButton("Redo") { redoCarEdit() }
+        historyRow.addView(carUndoButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(6)
+        })
+        historyRow.addView(carRedoButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        carFieldsContainer.addView(historyRow, matchWrap(top = 8, bottom = 4))
+        updateCarHistoryButtons()
+        updateCarEditorDirtyStatus()
         carFieldsContainer.addView(
             actionButton("Build modified car file") { buildCarEditorOutput() },
             matchWrap(top = 8)
         )
     }
+    private fun pushCarUndoSnapshot() {
+        val snapshot = carFieldInputs.mapValues { it.value.text.toString() }
+        if (carUndoHistory.lastOrNull() == snapshot) return
+        carUndoHistory.add(snapshot)
+        if (carUndoHistory.size > 120) carUndoHistory.removeAt(0)
+        carRedoHistory.clear()
+        updateCarHistoryButtons()
+    }
+
+    private fun applyCarHistorySnapshot(snapshot: Map<String, String>) {
+        applyingCarHistory = true
+        try {
+            carFieldInputs.forEach { (key, input) ->
+                val value = snapshot[key] ?: return@forEach
+                if (input.text.toString() != value) input.setText(value)
+            }
+        } finally {
+            applyingCarHistory = false
+        }
+        updateCarHistoryButtons()
+        updateCarEditorDirtyStatus()
+    }
+
+    private fun undoCarEdit() {
+        if (carUndoHistory.size <= 1) return
+        carRedoHistory.add(carUndoHistory.removeAt(carUndoHistory.lastIndex))
+        applyCarHistorySnapshot(carUndoHistory.last())
+    }
+
+    private fun redoCarEdit() {
+        if (carRedoHistory.isEmpty()) return
+        val next = carRedoHistory.removeAt(carRedoHistory.lastIndex)
+        carUndoHistory.add(next)
+        applyCarHistorySnapshot(next)
+    }
+
+    private fun updateCarHistoryButtons() {
+        if (::carUndoButton.isInitialized) {
+            carUndoButton.isEnabled = carUndoHistory.size > 1
+            carUndoButton.alpha = if (carUndoHistory.size > 1) 1f else 0.45f
+        }
+        if (::carRedoButton.isInitialized) {
+            carRedoButton.isEnabled = carRedoHistory.isNotEmpty()
+            carRedoButton.alpha = if (carRedoHistory.isNotEmpty()) 1f else 0.45f
+        }
+    }
+
+    private fun updateCarEditorDirtyStatus() {
+        if (!::carEditorStatus.isInitialized || carFieldInputs.isEmpty()) return
+        val changed = carFieldInputs.count { (key, input) ->
+            input.text.toString() != currentCarOriginalFields[key]
+        }
+        carEditorStatus.text = if (changed == 0) {
+            "Loaded $currentCarName · No unsaved changes."
+        } else {
+            "$changed unsaved field change(s) · Build modified car file to export."
+        }
+    }
+
     private fun buildCarEditorOutput() {
         val original = currentCarOriginal ?: run {
             carEditorStatus.text = "Open a car data file first."
