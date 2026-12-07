@@ -8925,7 +8925,7 @@ class MainActivity : Activity() {
                     val saveUri = findChildDocument(treeUri, "character.2.dat")
                         ?: throw IllegalStateException("character.2.dat was not found in the selected folder.")
                     copyUriToFile(saveUri, stagedSave)
-                    val tempUri = findChildDocument(treeUri, "TempSaveGame.dat")
+                    val tempUri = findChildDocument(treeUri!!, "TempSaveGame.dat")
                     if (tempUri != null) copyUriToFile(tempUri, stagedTempSave) else stagedTempSave.delete()
                 }
                 val result = NativeBridge.nativeInspectRr3Save(stagedSave.absolutePath, keysFile.absolutePath)
