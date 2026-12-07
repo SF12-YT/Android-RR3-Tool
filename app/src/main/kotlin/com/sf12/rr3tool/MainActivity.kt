@@ -2028,6 +2028,148 @@ class MainActivity : Activity() {
             }
         }
     /** The catalogue is populated only by indexGameDataFiles(); this method never reads depot files. */
+    private fun renderSelectedLiveryDecodedData() {
+        if (!::liveryDecodedContainer.isInitialized) return
+        liveryDecodedContainer.removeAllViews()
+        val payload = selectedLiveryPayload
+        if (payload == null) {
+            liveryDecodedContainer.addView(
+                text(
+                    "Select a car in Cars, or load a .bin.nct file in Manual, then return here to inspect its decoded data.",
+                    12, UiPalette.textMuted
+                ),
+                matchWrap()
+            )
+            return
+        }
+        fun addDetail(parent: LinearLayout, label: String, value: String) {
+            parent.addView(
+                text(label, 10, UiPalette.accent, bold = true),
+                matchWrap(top = 9)
+            )
+            parent.addView(
+                text(value.ifBlank { "—" }, 12, UiPalette.text).apply {
+                    setTextIsSelectable(true)
+                },
+                matchWrap(top = 2)
+            )
+        }
+        fun stringValue(item: JSONObject, key: String): String {
+            return if (item.has(key) && !item.isNull(key)) item.optString(key).trim() else ""
+        }
+        val title = selectedLiverySourceName.ifBlank { "Livery NCT" }
+        liveryDecodedContainer.addView(
+            text(title, 15, UiPalette.text, bold = true),
+            matchWrap(bottom = 4)
+        )
+        addDetail(liveryDecodedContainer, "INTERNAL CAR IDENTIFIER", payload.optString("car"))
+        addDetail(liveryDecodedContainer, "SOURCE FILE", title)
+        addDetail(liveryDecodedContainer, "ENCRYPTED FILE SIZE", "$selectedLiverySourceSize bytes")
+        val liveries = payload.optJSONArray("liveries")
+        val count = liveries?.length() ?: 0
+        addDetail(
+            liveryDecodedContainer,
+            "PARSED LIVERY RECORDS",
+            payload.optInt("count", count).toString()
+        )
+        if (count == 0) {
+            liveryDecodedContainer.addView(
+                text("The parser decoded the container but found no livery records.", 12, UiPalette.accent),
+                matchWrap(top = 12)
+            )
+        }
+        for (index in 0 until count) {
+            val item = liveries?.optJSONObject(index) ?: continue
+            val red = item.optInt("red").coerceIn(0, 255)
+            val green = item.optInt("green").coerceIn(0, 255)
+            val blue = item.optInt("blue").coerceIn(0, 255)
+            val hex = String.format(Locale.ROOT, "#%02X%02X%02X", red, green, blue)
+            val record = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(12))
+                background = rounded(UiPalette.background, dp(10).toFloat())
+            }
+            liveryDecodedContainer.addView(record, matchWrap(top = 12))
+            record.addView(
+                text(
+                    "RECORD ${index + 1} · " +
+                        stringValue(item, "display").ifBlank { stringValue(item, "file").ifBlank { "Unnamed" } },
+                    13, UiPalette.text, bold = true
+                ),
+                matchWrap(bottom = 3)
+            )
+            for ((key, label) in listOf(
+                "file" to "INTERNAL FILE",
+                "display" to "DISPLAY NAME",
+                "texture" to "TEXTURE OVERRIDE",
+                "swatch" to "SWATCH PATH",
+                "logo" to "LOGO PATH",
+                "flag" to "FLAG VALUE",
+                "arms" to "ARMS TEXTURE",
+                "driver" to "DRIVER TEXTURE"
+            )) {
+                val value = if (key == "flag") item.optInt(key).toString() else stringValue(item, key)
+                addDetail(record, label, value)
+            }
+            addDetail(record, "BUTTON COLOUR · RGB", "$red, $green, $blue")
+            addDetail(record, "BUTTON COLOUR · HEX", hex)
+            val overrides = item.optJSONArray("overrides")
+            record.addView(
+                text(
+                    "TEXTURE OVERRIDES · ${overrides?.length() ?: 0}",
+                    10, UiPalette.accent, bold = true
+                ),
+                matchWrap(top = 12, bottom = 4)
+            )
+            if (overrides == null || overrides.length() == 0) {
+                record.addView(text("None parsed", 11, UiPalette.textSecondary), matchWrap())
+            } else {
+                for (overrideIndex in 0 until overrides.length()) {
+                    val override = overrides.optJSONObject(overrideIndex) ?: continue
+                    record.addView(
+                        text(
+                            "Slot ${override.optInt("slot")}  →  " + stringValue(override, "path"),
+                            11, UiPalette.text
+                        ).apply { setTextIsSelectable(true) },
+                        matchWrap(top = 3)
+                    )
+                }
+            }
+            val materials = item.optJSONArray("materials")
+            record.addView(
+                text(
+                    "MESH / MATERIAL ASSIGNMENTS · ${materials?.length() ?: 0}",
+                    10, UiPalette.accent, bold = true
+                ),
+                matchWrap(top = 12, bottom = 4)
+            )
+            if (materials == null || materials.length() == 0) {
+                record.addView(text("None parsed", 11, UiPalette.textSecondary), matchWrap())
+            } else {
+                for (materialIndex in 0 until materials.length()) {
+                    val material = materials.optJSONObject(materialIndex) ?: continue
+                    record.addView(
+                        text(
+                            "Mesh ${material.optInt("mesh")}  →  material ${material.optInt("material")}",
+                            11, UiPalette.text
+                        ).apply { setTextIsSelectable(true) },
+                        matchWrap(top = 3)
+                    )
+                }
+            }
+        }
+        liveryDecodedContainer.addView(
+            text("RAW PARSER OUTPUT · JSON", 11, UiPalette.accent, bold = true),
+            matchWrap(top = 18, bottom = 6)
+        )
+        liveryDecodedContainer.addView(
+            text(payload.toString(2), 10, UiPalette.text).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            },
+            matchWrap()
+        )
+    }
     private fun renderLiveryCarChoices() {
         if (!::liveryCarListContainer.isInitialized) return
         liveryCarListContainer.removeAllViews()
@@ -4336,6 +4478,7 @@ class MainActivity : Activity() {
             panel.addView(camTweaksStatus, matchWrap(top = 1, bottom = 2))
             panel.addView(camTweaksSaveButton, matchWrap())
 
+            val activeCarId: Int? = null // Viewer removed: show all camera transform records.
             val visibleTransforms = decoded.transforms
             var selectedTransform: CamTweaksV5.CarTransform? = null
             var selectMode: ((CamTweaksV5.ModeDefinition, CamTweaksV5.CarTransform?) -> Unit)? = null
