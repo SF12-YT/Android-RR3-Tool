@@ -5255,7 +5255,7 @@ class MainActivity : Activity() {
                             normalizedAssetPath(it).contains(resolvedDonorFolder)
                     }
                     throw IllegalStateException(
-                        "The indexed depot does not contain vehicles/${resolvedDonorFolder}/. "
+                        "The indexed depot does not contain vehicles/${resolvedDonorFolder}/. " +
                             "The index contains ${allAssets.size} files; found ${indexedMatches} similarly named vehicle paths. " +
                             "Check that the selected donor's model-folder name matches its vehicle asset folder."
                     )
