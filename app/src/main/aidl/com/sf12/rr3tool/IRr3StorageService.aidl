@@ -8,5 +8,6 @@ interface IRr3StorageService {
     ParcelFileDescriptor listFiles(String depotPath) = 3;
     ParcelFileDescriptor openFile(String depotPath, String filePath) = 4;
     int deleteCarFolders(String depotPath, String modelFolder, String carDataFile) = 5;
+    void writeFile(String depotPath, String relativePath, in ParcelFileDescriptor input) = 6;
     void destroy() = 16777114;
 }
