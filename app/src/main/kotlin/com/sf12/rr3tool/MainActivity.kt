@@ -650,11 +650,10 @@ class MainActivity : Activity() {
         })
         addSection(savePage, "SAVE EDITOR")
         val saveCard = card(savePage)
-        saveCard.addView(
-            actionButton("Open full-screen Save Editor") {
-                openToolFullScreen("Save Editor", saveCard)
-            },
-            matchWrap(bottom = 10)
+        savePage.addView(
+            actionButton("Open full-screen Save Editor") { openToolFullScreen("Save Editor", saveCard) },
+            1,
+            matchWrap(bottom = 8)
         )
         saveCard.addView(text("RR3 save location", 17, UiPalette.text, bold = true), matchWrap())
         saveCard.addView(
@@ -796,11 +795,10 @@ class MainActivity : Activity() {
         carCard.addView(carFieldsContainer, matchWrap(top = 12))
         addSection(liveryPage, "RR3 LIVERY MANAGER")
         val liveryCard = card(liveryPage)
-        liveryCard.addView(
-            actionButton("Open full-screen Livery Manager") {
-                openToolFullScreen("Livery Manager", liveryCard)
-            },
-            matchWrap(bottom = 10)
+        liveryPage.addView(
+            actionButton("Open full-screen Livery Manager") { openToolFullScreen("Livery Manager", liveryCard) },
+            1,
+            matchWrap(bottom = 8)
         )
         liveryCard.addView(
             text("Manage a car's livery slots", 17, UiPalette.text, bold = true),
