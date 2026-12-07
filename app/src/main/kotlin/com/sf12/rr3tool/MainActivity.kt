@@ -463,7 +463,10 @@ class MainActivity : Activity() {
         )
         val toolPageNames = listOf(
             "Index", "Save Editor", "Data Editor", "Car Editor",
-            "Liveries", "Career", "Track Inspector", "About", "Settings"
+            "Liveries", "Career", "Track Inspector", "About", "Settings",
+            "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+            "Event Explorer", "Binary Lab", "Depot Diagnostics",
+            "Modification History", "Projects"
         )
         val toolPages = linkedMapOf<String, LinearLayout>()
         for (name in toolPageNames) {
@@ -472,12 +475,17 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
         }
-        val categoryNames = listOf("Home", "Cars", "Tracks", "Events", "Data", "Settings")
+        val categoryNames = listOf("Home", "Cars", "Tracks", "Events", "Data", "Workshop", "Settings")
         val categoryTools = linkedMapOf(
             "Cars" to listOf("Car Editor", "Liveries"),
             "Tracks" to listOf("Track Inspector"),
             "Events" to listOf("Career"),
             "Data" to listOf("Index", "Save Editor", "Data Editor"),
+            "Workshop" to listOf(
+                "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+                "Event Explorer", "Binary Lab", "Depot Diagnostics",
+                "Modification History", "Projects"
+            ),
             "Settings" to listOf("Settings", "About")
         )
         val categoryLabels = mapOf(
@@ -489,13 +497,23 @@ class MainActivity : Activity() {
             "Career" to "Career Inspector",
             "Track Inspector" to "Track Inspector",
             "Settings" to "Preferences",
-            "About" to "About & Diagnostics"
+            "About" to "About & Diagnostics",
+            "Vehicle Lab" to "Vehicle Lab",
+            "Livery Studio" to "Livery Studio",
+            "Batch Tools" to "Batch Tools",
+            "Asset Graph" to "Asset Graph",
+            "Event Explorer" to "Event Explorer",
+            "Binary Lab" to "Binary Inspector",
+            "Depot Diagnostics" to "Depot Diagnostics",
+            "Modification History" to "History & Recovery",
+            "Projects" to "Projects"
         )
         val categoryDescriptions = mapOf(
             "Cars" to "Vehicle specifications, liveries and new-car packages.",
             "Tracks" to "Inspect RR3 circuit records and track metadata.",
             "Events" to "Inspect event, series and career database structures.",
             "Data" to "Browse the depot, edit supported files and manage save data.",
+            "Workshop" to "Vehicle engineering, asset relationships, binary research, batch patches and project history.",
             "Settings" to "Storage access, app preferences and engine information."
         )
         val categoryPages = linkedMapOf<String, LinearLayout>()
@@ -518,7 +536,7 @@ class MainActivity : Activity() {
 
         val navGlyphs = mapOf(
             "Home" to "⌂", "Cars" to "◈", "Tracks" to "⚑",
-            "Events" to "▦", "Data" to "▤", "Settings" to "⚙"
+            "Events" to "▦", "Data" to "▤", "Workshop" to "⚒", "Settings" to "⚙"
         )
         val bottomNavigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -562,7 +580,12 @@ class MainActivity : Activity() {
                 "Index" to "Data", "Save Editor" to "Data", "Data Editor" to "Data",
                 "Car Editor" to "Cars", "Liveries" to "Cars",
                 "Track Inspector" to "Tracks", "Career" to "Events",
-                "About" to "Settings"
+                "About" to "Settings",
+                "Vehicle Lab" to "Workshop", "Livery Studio" to "Workshop",
+                "Batch Tools" to "Workshop", "Asset Graph" to "Workshop",
+                "Event Explorer" to "Workshop", "Binary Lab" to "Workshop",
+                "Depot Diagnostics" to "Workshop", "Modification History" to "Workshop",
+                "Projects" to "Workshop"
             )
             val category = if (selected in categoryPages) selected else aliases[selected] ?: "Home"
             categoryPages.forEach { (name, content) ->
@@ -613,7 +636,12 @@ class MainActivity : Activity() {
                 "Index" to "Data", "Save Editor" to "Data", "Data Editor" to "Data",
                 "Car Editor" to "Cars", "Liveries" to "Cars",
                 "Track Inspector" to "Tracks", "Career" to "Events",
-                "About" to "Settings"
+                "About" to "Settings",
+                "Vehicle Lab" to "Workshop", "Livery Studio" to "Workshop",
+                "Batch Tools" to "Workshop", "Asset Graph" to "Workshop",
+                "Event Explorer" to "Workshop", "Binary Lab" to "Workshop",
+                "Depot Diagnostics" to "Workshop", "Modification History" to "Workshop",
+                "Projects" to "Workshop"
             )
             val category = if (requested in categoryPages) requested else aliases[requested] ?: "Home"
             selectCategory(category, requested.takeIf { it in categoryTools[category].orEmpty() })
@@ -1172,7 +1200,7 @@ class MainActivity : Activity() {
         }, matchWrap(bottom = 8))
         val quickRowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val quickRowTwo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Cars", "Tracks", "Events", "Data").forEachIndexed { index, category ->
+        listOf("Cars", "Tracks", "Events", "Data", "Workshop").forEachIndexed { index, category ->
             val button = actionButton(category) { selectCategory(category) }
             val row = if (index < 2) quickRowOne else quickRowTwo
             row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1334,10 +1362,58 @@ class MainActivity : Activity() {
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
+        val workshopToolNames = listOf(
+            "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+            "Event Explorer", "Binary Lab", "Depot Diagnostics",
+            "Modification History", "Projects"
+        )
+        val workshopPages = Rr3WorkshopPages(
+            activity = this,
+            indexedFiles = { indexedGameFiles },
+            cars = {
+                rr3IndexedCars.mapNotNull { car ->
+                    val expectedName = car.id.toString() + "_" +
+                        car.dataFolder.substringAfterLast('/') + ".bin.nct"
+                    val entry = indexedGameFiles.firstOrNull {
+                        it.relativePath.replace('\\', '/').substringAfterLast('/')
+                            .equals(expectedName, ignoreCase = true)
+                    } ?: return@mapNotNull null
+                    WorkshopCar(
+                        id = car.id,
+                        dataFolder = car.dataFolder,
+                        modelFolder = car.modelFolder,
+                        displayName = car.displayName,
+                        brand = car.brand,
+                        dataFile = entry
+                    )
+                }
+            },
+            readFile = { entry -> readGameFile(entry) },
+            inspectCar = { entry ->
+                JSONObject(NativeBridge.nativeInspectRr3Car(readGameFile(entry)))
+            },
+            openFile = { entry -> showGameFileActions(entry) },
+            openCareer = { entry -> inspectCareerGameFile(entry) },
+            openTool = { name -> selectTabFromView(name) },
+            exportFile = { file, name ->
+                pendingTransformedData = null
+                pendingTransformedFile = file
+                pendingTransformedName = name
+                pendingOutputForDataEditor = false
+                pendingOutputForCarEditor = false
+                pendingOutputForBrowser = true
+                launchRr3OutputPicker()
+            }
+        )
+        workshopToolNames.forEach { name ->
+            toolPages.getValue(name).addView(workshopPages.create(name), matchWrap())
+        }
+
         addCategoryHeader("Cars", categoryDescriptions["Cars"], categoryTools["Cars"].orEmpty())
         addCategoryHeader("Tracks", categoryDescriptions["Tracks"], categoryTools["Tracks"].orEmpty())
         addCategoryHeader("Events", categoryDescriptions["Events"], categoryTools["Events"].orEmpty())
         addCategoryHeader("Data", categoryDescriptions["Data"], categoryTools["Data"].orEmpty())
+        addCategoryHeader("Workshop", categoryDescriptions["Workshop"], categoryTools["Workshop"].orEmpty())
         addCategoryHeader("Settings", categoryDescriptions["Settings"], categoryTools["Settings"].orEmpty())
         renderHomePanels()
         selectCategory(preferences.getString("last_category", "Home") ?: "Home")
