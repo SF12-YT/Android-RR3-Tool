@@ -51,7 +51,7 @@ jobs:
             -dname "CN=RR3 Tool Debug,O=SF12-YT,C=AU"
 
       - name: Prepare release signing key
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/integration/preview-387-new-car-creator') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
         env:
           RR3_RELEASE_KEYSTORE_BASE64: ${{ secrets.RR3_RELEASE_KEYSTORE_BASE64 }}
           RR3_RELEASE_STORE_PASSWORD: ${{ secrets.RR3_RELEASE_STORE_PASSWORD }}
@@ -92,18 +92,18 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 "$APK"
 
       - name: Build signed release APK
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/integration/preview-387-new-car-creator') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
         run: gradle assembleRelease
 
       - name: Verify signed release APK
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/integration/preview-387-new-car-creator') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 "$APK"
 
       - name: Upload signed release APK artifact
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/integration/preview-387-new-car-creator') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_release == true }}
         uses: actions/upload-artifact@v4
         with:
           name: rr3-signed-release-apk
