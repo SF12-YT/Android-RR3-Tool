@@ -2071,7 +2071,7 @@ class MainActivity : Activity() {
         val rootPath = preferences.getString("game_data_root_dir", null)
             ?.takeIf { it.isNotBlank() }
             ?: run {
-                setGameDataStatus("Detect the installed RR3 depot with Root or Shizuku before indexing.")
+                setGameDataStatus("Detect the RR3 depot with Root/Shizuku or choose it using Android Files.")
                 setIndexButtonsEnabled(false)
                 return
             }
@@ -2163,7 +2163,7 @@ class MainActivity : Activity() {
         val rootPath = preferences.getString("game_data_root_dir", null)
             ?.takeIf { it.isNotBlank() }
             ?: run {
-                settingsIndexStatus.text = "Detect the RR3 depot with Root or Shizuku first."
+                settingsIndexStatus.text = "Detect the RR3 depot with Root/Shizuku or choose it using Android Files first."
                 return
             }
         if (indexedGameFiles.isEmpty()) {
@@ -5623,10 +5623,6 @@ class MainActivity : Activity() {
                 return
             }
         val backend = preferences.getString("game_data_backend", "root") ?: "root"
-        if (backend == "saf") {
-            carEditorStatus.text = "This depot was opened through Android Files with read access. Direct car-folder deletion is not available through this storage provider; export the change and manage the original folder in Files."
-            return
-        }
         if (backend == "shizuku" && shizukuStorageService == null) {
             ensureShizukuStorageService { removeCarFolders(car, modelFolder) }
             return
@@ -5639,6 +5635,10 @@ class MainActivity : Activity() {
                     val service = shizukuStorageService
                         ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
                     service.deleteCarFolders(depotPath, modelFolder, carDataFile)
+                } else if (backend == "saf") {
+                    GameDataBrowser.deleteCarFolders(
+                        contentResolver, Uri.parse(depotPath), modelFolder, carDataFile
+                    )
                 } else {
                     val vehiclesRoot = File(depotPath, "vehicles").canonicalFile
                     val targets = listOf(
@@ -8554,8 +8554,9 @@ class MainActivity : Activity() {
             rr3CarCatalogStatus = "The RR3 car catalogue has not been indexed yet."
             gameDataValue.text = displayFolder(treeUri) + " · Android Files (rootless)"
             setupIndexButton.isEnabled = true
-            setupStatus.text = "Folder permission saved. Tap Index EVERYTHING."
+            setupStatus.text = "Folder permission saved. Indexing the depot…"
             setGameDataStatus("Using the saved Android Files permission. The original depot remains in place.")
+            indexGameDataFiles()
             return
         }
         if (requestCode == requestNewCarExteriorModel || requestCode == requestNewCarInteriorModel) {
