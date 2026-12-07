@@ -523,14 +523,17 @@ class MainActivity : Activity() {
         val bottomNavigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setBackgroundColor(UiPalette.surface)
-            elevation = dp(10).toFloat()
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = rounded(UiPalette.surface, dp(16).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
+            elevation = dp(12).toFloat()
         }
         categoryNames.forEach { category ->
-            val button = text("${navGlyphs[category]}\n$category", 10, UiPalette.textMuted, bold = true).apply {
+            val button = text("${navGlyphs[category]}\n${category.uppercase(Locale.ROOT)}", 9, UiPalette.textMuted, bold = true).apply {
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
+                letterSpacing = 0.035f
                 setPadding(dp(2), dp(5), dp(2), dp(5))
                 minHeight = dp(54)
                 isClickable = true
@@ -574,8 +577,9 @@ class MainActivity : Activity() {
             }
             categoryNavButtons.forEach { (name, button) ->
                 val active = name == category
-                button.background = if (active) rounded(UiPalette.burgundy, dp(10).toFloat()) else null
+                button.background = if (active) rounded(UiPalette.burgundy, dp(11).toFloat()) else null
                 button.setTextColor(if (active) UiPalette.primary else UiPalette.textMuted)
+                button.alpha = if (active) 1f else 0.82f
             }
             subToolButtons[category]?.forEach { (tool, button) ->
                 val active = tool == activeTool
@@ -1134,13 +1138,28 @@ class MainActivity : Activity() {
         }
 
         val homePage = categoryPages.getValue("Home")
-        homePage.addView(text("RR3 Tool", 27, UiPalette.text, bold = true), matchWrap())
-        homePage.addView(
-            text("Real Racing 3 asset and data workspace", 13, UiPalette.textMuted),
-            matchWrap(top = 3, bottom = 14)
+        val heroCard = card(homePage)
+        heroCard.addView(
+            text("RR3 TOOL  /  ANDROID EDITION", 10, UiPalette.accent, bold = true).apply {
+                letterSpacing = 0.13f
+            },
+            matchWrap()
+        )
+        heroCard.addView(text("RR3 Tool", 30, UiPalette.text, bold = true), matchWrap(top = 7))
+        heroCard.addView(
+            text("A focused workspace for Real Racing 3 assets, vehicle data and depot files.", 13, UiPalette.textMuted),
+            matchWrap(top = 5)
+        )
+        heroCard.addView(
+            text("INSPECT  ·  EDIT  ·  EXPORT", 9, UiPalette.textSecondary, bold = true).apply {
+                letterSpacing = 0.11f
+            },
+            matchWrap(top = 13)
         )
         val depotCard = card(homePage)
-        depotCard.addView(text("DEPOT STATUS", 11, UiPalette.accent, bold = true), matchWrap())
+        depotCard.addView(text("DEPOT STATUS", 10, UiPalette.accent, bold = true).apply {
+            letterSpacing = 0.12f
+        }, matchWrap())
         homeDepotStatus = text("Checking indexed RR3 files…", 14, UiPalette.text, bold = true)
         depotCard.addView(homeDepotStatus, matchWrap(top = 7))
         depotCard.addView(
@@ -1148,7 +1167,9 @@ class MainActivity : Activity() {
             matchWrap(top = 5)
         )
         val quickCard = card(homePage)
-        quickCard.addView(text("QUICK ACCESS", 11, UiPalette.accent, bold = true), matchWrap(bottom = 8))
+        quickCard.addView(text("QUICK ACCESS", 10, UiPalette.accent, bold = true).apply {
+            letterSpacing = 0.12f
+        }, matchWrap(bottom = 8))
         val quickRowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val quickRowTwo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("Cars", "Tracks", "Events", "Data").forEachIndexed { index, category ->
@@ -1162,18 +1183,24 @@ class MainActivity : Activity() {
         quickCard.addView(quickRowOne, matchWrap())
         quickCard.addView(quickRowTwo, matchWrap(top = 6))
         val searchCard = card(homePage)
-        searchCard.addView(text("GLOBAL SEARCH", 11, UiPalette.accent, bold = true), matchWrap(bottom = 7))
+        searchCard.addView(text("GLOBAL SEARCH", 10, UiPalette.accent, bold = true).apply {
+            letterSpacing = 0.12f
+        }, matchWrap(bottom = 7))
         val globalSearch = editBox("Search tools, vehicles, tracks and depot files", "", numeric = false)
         searchCard.addView(globalSearch, matchWrap())
         val globalSearchResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         searchCard.addView(globalSearchResults, matchWrap(top = 8))
         homeFavoritesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val favoritesCard = card(homePage)
-        favoritesCard.addView(text("FAVOURITES", 11, UiPalette.accent, bold = true), matchWrap(bottom = 7))
+        favoritesCard.addView(text("FAVOURITES", 10, UiPalette.accent, bold = true).apply {
+            letterSpacing = 0.12f
+        }, matchWrap(bottom = 7))
         favoritesCard.addView(homeFavoritesContainer, matchWrap())
         homeRecentContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val recentCard = card(homePage)
-        recentCard.addView(text("RECENTLY OPENED", 11, UiPalette.accent, bold = true), matchWrap(bottom = 7))
+        recentCard.addView(text("RECENTLY OPENED", 10, UiPalette.accent, bold = true).apply {
+            letterSpacing = 0.12f
+        }, matchWrap(bottom = 7))
         recentCard.addView(homeRecentContainer, matchWrap())
 
         fun addHomeRow(parent: LinearLayout, title: String, subtitle: String, action: () -> Unit) {
@@ -7953,17 +7980,21 @@ class MainActivity : Activity() {
     }
     private fun addSection(parent: LinearLayout, title: String) {
         parent.addView(
-            text(title, 11, UiPalette.accent, bold = true),
-            matchWrap(top = 18, bottom = 8)
+            text(title, 10, UiPalette.accent, bold = true).apply {
+                letterSpacing = 0.13f
+            },
+            matchWrap(top = 20, bottom = 9)
         )
     }
     private fun card(parent: LinearLayout): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = rounded(UiPalette.surface, dp(16).toFloat())
+            background = rounded(UiPalette.surface, dp(16).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
         }
-        parent.addView(box, matchWrap())
+        parent.addView(box, matchWrap(bottom = 10))
         return box
     }
     private fun actionButton(label: String, action: () -> Unit): TextView {
@@ -7971,6 +8002,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(13), dp(16), dp(13))
             background = interactiveBackground(UiPalette.primary, dp(12).toFloat())
+            elevation = dp(1).toFloat()
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -8025,7 +8057,9 @@ class MainActivity : Activity() {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
             setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = rounded(UiPalette.background, dp(10).toFloat())
+            background = rounded(UiPalette.surfaceRaised, dp(10).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
             setText(value)
         }
     }
