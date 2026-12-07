@@ -510,44 +510,34 @@ int rr3CarOwnSoundFiles(Rr3Car& car, uint32_t ownId, const std::vector<std::stri
                         const std::function<bool(const std::string&, Bytes&)>& readAsset,
                         std::vector<std::pair<std::string, Bytes>>& files, std::string& report) {
     if (!car.ok || car.iDrive < 0 || car.iSteady <= car.iDrive) return 0;
-    auto low = [](std::string t) { for (char& c : t) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a'); return t; };
-    int copied = 0, missing = 0;
-    std::string own = "id_" + std::to_string(ownId) + "_";
+
+    // RR3 sound sample assets are shareable. Keep the donor's existing
+    // audio/Vehicles/... references intact instead of rewriting them to the
+    // new car ID and trying to duplicate every sample file. A rewritten path
+    // can point at a file that was not indexed/copied, which leaves the new
+    // car with a broken or missing sound configuration.
+    (void)ownId;
+    (void)assets;
+    (void)readAsset;
+    (void)files;
+
+    bool retained = false;
     for (int i = car.iDrive + 1; i < car.iSteady; ++i) {
-        Rr3Car::Tok& t = car.toks[i];
-        if (!t.str || low(t.s).compare(0, 15, "audio/vehicles/") != 0) continue;
-        size_t at = low(t.s).find("/id_");
-        if (at == std::string::npos) continue;
-        size_t idEnd = t.s.find('_', at + 4);
-        if (idEnd == std::string::npos) continue;
-        std::string theirs = t.s.substr(at + 1, idEnd - at);        // id_109_
-        if (theirs == own) continue;
-        std::string renamed = t.s.substr(0, at + 1) + own + t.s.substr(idEnd + 1);
-        // every file of that name, whatever its ending (.gnsu, .z ...)
-        std::string key = low(t.s);
-        int found = 0;
-        for (const std::string& a : assets) {
-            std::string la = low(a);
-            size_t k = la.find(key);
-            if (k == std::string::npos) continue;
-            size_t after = k + key.size();
-            if (after < la.size() && la[after] != '.') continue;      // id_109_accel, not id_109_accel_2
-            Bytes data;
-            if (!readAsset(a, data)) continue;
-            std::string to = a.substr(0, k) + renamed + a.substr(after);
-            files.push_back({ to, std::move(data) });
-            ++found;
+        const Rr3Car::Tok& token = car.toks[i];
+        if (!token.str) continue;
+        std::string path = token.s;
+        for (char& ch : path) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         }
-        if (found) { t.s = renamed; copied += found; }
-        else ++missing;
+        if (path.compare(0, 15, "audio/vehicles/") == 0) {
+            retained = true;
+            break;
+        }
     }
-    if (copied)
-        report += "Sound: " + std::to_string(copied) + " engine sample file(s) copied under " + own +
-                  "..., and the car's data points at them.\n";
-    if (missing)
-        report += "Sound: " + std::to_string(missing) + " engine sample(s) the data names are not among the files "
-                  "opened - open the game's audio folder too, or the car may keep its old sound.\n";
-    return copied;
+    if (retained) {
+        report += "Sound: donor audio references preserved; the new car reuses the donor's existing RR3 sound assets.\\n";
+    }
+    return 0;
 }
 
 Bytes rr3CarPlain(const Rr3Car& car) {
