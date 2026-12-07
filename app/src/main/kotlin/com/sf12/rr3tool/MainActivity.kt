@@ -964,7 +964,7 @@ class MainActivity : Activity() {
         indexCard.addView(text("STEP 2  ·  INDEX EVERYTHING", 12, UiPalette.accent, bold = true), matchWrap())
         indexCard.addView(
             text(
-                "Build one complete file index for the depot, including models, textures, animations, sidecars and RR3 car records. The car catalogue is parsed here and reused by the 3D Viewer.",
+                "Build one complete file index for the depot, including models, textures, animations, sidecars and RR3 car records. The car catalogue is parsed here and reused by the Car Editor and Livery Manager.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 7)
@@ -5061,9 +5061,9 @@ class MainActivity : Activity() {
                 val stored = preferences.getString("game_data_tree", null)
                 val allAssets = if (!rootPath.isNullOrBlank()) {
                     val listing = runRootCommand("find ${shellQuote(rootPath)} -type f -print")
-                    GameDataBrowser.fromRootListing(rootPath, listing, includeVisualAssets = true)
+                    GameDataBrowser.fromRootListing(rootPath, listing)
                 } else if (!stored.isNullOrBlank()) {
-                    GameDataBrowser.scan(contentResolver, Uri.parse(stored), includeVisualAssets = true)
+                    GameDataBrowser.scan(contentResolver, Uri.parse(stored))
                 } else throw IllegalStateException("Choose and index the RR3 .depot folder first.")
 
                 val donorFolder = donorEntry.name.substringAfter('_').substringBefore(".bin.nct")
