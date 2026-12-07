@@ -161,7 +161,8 @@ internal object Rr3WorkshopStore {
     fun exportRevisionSnapshot(context: Context, id: String, before: Boolean): File? = synchronized(lock) {
         val source = File(File(revisionsRoot(context), id), if (before) "before.bin" else "after.bin")
         if (!source.isFile) return@synchronized null
-        val output = File(context.cacheDir, "rr3-revision-$id-\${if (before) "original" else "modified"}.bin")
+        val snapshotName = if (before) "original" else "modified"
+        val output = File(context.cacheDir, "rr3-revision-$id-$snapshotName.bin")
         source.copyTo(output, overwrite = true)
         output
     }
