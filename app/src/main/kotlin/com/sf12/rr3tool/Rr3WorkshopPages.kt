@@ -1110,7 +1110,7 @@ internal class Rr3WorkshopPages(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            heading.addView(label("FIELD \${fieldRows.size + 1}", 10, muted = true, bold = true),
+            heading.addView(label("FIELD ${fieldRows.size + 1}", 10, muted = true, bold = true),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             heading.addView(compactButton("Remove") {
                 val item = fieldRows.firstOrNull { it.container === rowContainer } ?: return@compactButton
@@ -1188,7 +1188,7 @@ internal class Rr3WorkshopPages(
                 status.text = "Each field may appear only once in a batch. Remove duplicate rows."
                 return@button
             }
-            status.text = "Validating \${changes.size} field(s) across \${targets.size} vehicle(s)…"
+            status.text = "Validating ${changes.size} field(s) across ${targets.size} vehicle(s)…"
             Thread {
                 val output = File(activity.cacheDir, "rr3-batch-" + System.currentTimeMillis() + ".zip")
                 try {
@@ -1260,7 +1260,7 @@ internal class Rr3WorkshopPages(
                         zip.closeEntry()
                     }
                     activity.runOnUiThread {
-                        status.text = "Validated and built \${changes.size} field change(s) across \${targets.size} vehicle(s), with originals and manifest. Choose where to save the ZIP."
+                        status.text = "Validated and built ${changes.size} field change(s) across ${targets.size} vehicle(s), with originals and manifest. Choose where to save the ZIP."
                         exportFile(output, "rr3-batch-modifications.zip")
                     }
                 } catch (error: Exception) {
