@@ -55,6 +55,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
@@ -5931,80 +5932,189 @@ class MainActivity : Activity() {
     }
 
     private fun removeCarFolders(car: Rr3IndexedCar, modelFolder: String) {
-        val depotPath = preferences.getString("game_data_root_dir", null)
-            ?.takeIf { it.isNotBlank() }
-            ?: run {
-                carEditorStatus.text = "Detect the RR3 .depot before removing a car."
-                return
-            }
+        val depotPath = preferences.getString("game_data_root_dir", null)?.takeIf { it.isNotBlank() }
+            ?: run { carEditorStatus.text = "Detect the RR3 .depot before removing a car."; return }
         val backend = preferences.getString("game_data_backend", "root") ?: "root"
         if (backend == "shizuku" && shizukuStorageService == null) {
             ensureShizukuStorageService { removeCarFolders(car, modelFolder) }
             return
         }
-        val carDataFile = "${car.id}_${car.dataFolder.substringAfterLast('/')}.bin.nct"
-        carEditorStatus.text = "Removing ${car.displayName}…"
+        val dataFolder = car.dataFolder.substringAfterLast('/')
+        val carDataFile = car.id.toString() + "_" + dataFolder + ".bin.nct"
+        val dataPath = "vehicles/data/" + carDataFile
+        val registryPaths = listOf(
+            "vehicles/data/cardesc.list.nct",
+            "vehicles/data/carappearances.appearances.nct",
+            "vehicles/data/cardamagethresholds.damage.nct",
+            "vehicles/data/suspensionbehaviour.suspensiondata.nct",
+            "asset_list_base.txtCache.txt"
+        )
+        carEditorStatus.text = "Preparing safe removal of " + car.displayName + "…"
         Thread {
             try {
-                val deleted = if (backend == "shizuku") {
-                    val service = shizukuStorageService
-                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
-                    service.deleteCarFolders(depotPath, modelFolder, carDataFile)
-                } else if (backend == "saf") {
-                    GameDataBrowser.deleteCarFolders(
-                        contentResolver, Uri.parse(depotPath), modelFolder, carDataFile
-                    )
-                } else {
-                    val vehiclesRoot = File(depotPath, "vehicles").canonicalFile
-                    val targets = listOf(
-                        File(vehiclesRoot, modelFolder).canonicalFile,
-                        File(vehiclesRoot, "livery/$modelFolder").canonicalFile,
-                        File(vehiclesRoot, "data/$carDataFile").canonicalFile
-                    )
-                    val prefix = vehiclesRoot.path.trimEnd(File.separatorChar) + File.separator
-                    if (targets.any { !it.path.startsWith(prefix) }) {
-                        throw SecurityException("Removal blocked: target path escaped vehicles/.")
+                fun normalPath(entry: GameDataFile) =
+                    entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                fun findEntry(path: String): GameDataFile =
+                    indexedGameFiles.firstOrNull { normalPath(it) == path.lowercase(Locale.ROOT) }
+                        ?: throw IllegalStateException("Required depot file is missing from the index: " + path)
+                val carDataEntry = findEntry(dataPath)
+                val registryEntries = registryPaths.map(::findEntry)
+                val result = JSONObject(NativeBridge.nativeRemoveRr3CarRegistries(
+                    readGameFile(carDataEntry),
+                    readGameFile(registryEntries[0]),
+                    readGameFile(registryEntries[1]),
+                    readGameFile(registryEntries[2]),
+                    readGameFile(registryEntries[3]),
+                    readGameFile(registryEntries[4]),
+                    modelFolder
+                ))
+                if (!result.optBoolean("ok")) throw IllegalStateException(
+                    result.optString("error", "RR3 refused to prepare the registry changes.")
+                )
+                val outputFiles = result.optJSONArray("files")
+                    ?: throw IllegalStateException("The native car-removal planner returned no registry files.")
+                if (outputFiles.length() != registryPaths.size)
+                    throw IllegalStateException("The car-removal planner returned an incomplete registry update.")
+                val updates = ArrayList<Pair<GameDataFile, ByteArray>>(outputFiles.length())
+                for (index in 0 until outputFiles.length()) {
+                    val item = outputFiles.optJSONObject(index)
+                        ?: throw IllegalStateException("A registry update was malformed.")
+                    val path = item.optString("path")
+                    val expected = registryPaths.firstOrNull { it.equals(path, true) }
+                        ?: throw IllegalStateException("Unexpected registry path: " + path)
+                    val bytes = try { Base64.decode(item.optString("data"), Base64.DEFAULT) }
+                    catch (_: IllegalArgumentException) {
+                        throw IllegalStateException("Could not decode updated registry: " + expected)
                     }
-                    var count = 0
-                    for (target in targets) {
-                        if (!target.exists()) continue
-                        if (target == targets[2]) {
-                            if (!target.isFile) throw IllegalStateException("Expected a car data file: ${target.path}")
-                            runRootCommand("rm -f -- ${shellQuote(target.path)}")
-                        } else {
-                            if (!target.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
-                            runRootCommand("rm -rf -- ${shellQuote(target.path)}")
+                    if (bytes.isEmpty()) throw IllegalStateException("Updated registry is empty: " + expected)
+                    updates.add(findEntry(expected) to bytes)
+                }
+                if (updates.map { normalPath(it.first) }.toSet().size != registryPaths.size)
+                    throw IllegalStateException("The native planner returned duplicate registry updates.")
+
+                fun writeAndVerify(entry: GameDataFile, bytes: ByteArray) {
+                    when (backend) {
+                        "saf" -> GameDataBrowser.writeFile(contentResolver, Uri.parse(depotPath), entry.relativePath, bytes)
+                        "shizuku" -> {
+                            val service = shizukuStorageService
+                                ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                            val pipe = ParcelFileDescriptor.createPipe()
+                            val failure = AtomicReference<Exception?>(null)
+                            val writer = Thread {
+                                try { service.writeFile(depotPath, entry.relativePath, pipe[0]) }
+                                catch (error: Exception) {
+                                    failure.set(error)
+                                    runCatching { pipe[0].close() }
+                                }
+                            }
+                            writer.start()
+                            try {
+                                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use {
+                                    it.write(bytes)
+                                    it.flush()
+                                }
+                            } catch (error: Exception) {
+                                runCatching { pipe[1].close() }
+                                throw error
+                            }
+                            writer.join()
+                            failure.get()?.let { throw IllegalStateException(it.message ?: "Shizuku write failed.", it) }
                         }
-                        if (target.exists()) throw IllegalStateException("Could not remove ${target.path}.")
-                        count++
+                        else -> {
+                            val rootPath = entry.rootPath
+                                ?: throw IllegalStateException("Lost root path for " + entry.relativePath + ". Re-index the depot.")
+                            val staged = newCacheFile("rr3-registry-write", ".bin")
+                            try {
+                                FileOutputStream(staged).use { it.write(bytes); it.fd.sync() }
+                                copyToRootPath(staged, rootPath)
+                            } finally { staged.delete() }
+                        }
                     }
-                    if (count == 0) throw IllegalStateException("Neither vehicles/$modelFolder nor vehicles/livery/$modelFolder exists.")
-                    count
+                    if (!readGameFile(entry).contentEquals(bytes))
+                        throw IllegalStateException("Read-back verification failed for " + entry.relativePath + ".")
+                }
+
+                val originals = updates.map { it.first to readGameFile(it.first) }
+                val written = ArrayList<Pair<GameDataFile, ByteArray>>()
+                try {
+                    for ((entry, bytes) in updates) {
+                        written.add(entry to originals.first { it.first === entry }.second)
+                        writeAndVerify(entry, bytes)
+                    }
+                } catch (writeError: Exception) {
+                    val rollbackErrors = ArrayList<String>()
+                    for ((entry, original) in written.asReversed()) {
+                        try { writeAndVerify(entry, original) }
+                        catch (rollbackError: Exception) {
+                            rollbackErrors.add(entry.relativePath + ": " + (rollbackError.message ?: "rollback failed"))
+                        }
+                    }
+                    if (rollbackErrors.isNotEmpty()) throw IllegalStateException(
+                        (writeError.message ?: "Registry update failed.") +
+                            " WARNING: registry rollback incomplete: " + rollbackErrors.joinToString("; ")
+                    )
+                    throw IllegalStateException(
+                        (writeError.message ?: "Registry update failed.") + " Original registry files were restored."
+                    )
+                }
+
+                val deleted = when (backend) {
+                    "shizuku" -> shizukuStorageService!!.deleteCarFolders(depotPath, modelFolder, carDataFile)
+                    "saf" -> GameDataBrowser.deleteCarFolders(contentResolver, Uri.parse(depotPath), modelFolder, carDataFile)
+                    else -> {
+                        val vehiclesRoot = File(depotPath, "vehicles").canonicalFile
+                        val targets = listOf(
+                            File(vehiclesRoot, modelFolder).canonicalFile,
+                            File(vehiclesRoot, "data/" + carDataFile).canonicalFile,
+                            File(vehiclesRoot, "data/liveries/" + modelFolder + ".liveries.bin.nct").canonicalFile
+                        )
+                        val prefix = vehiclesRoot.path.trimEnd(File.separatorChar) + File.separator
+                        if (targets.any { !it.path.startsWith(prefix) })
+                            throw SecurityException("Removal blocked: target path escaped vehicles/.")
+                        var count = 0
+                        for (target in targets) {
+                            if (!target.exists()) continue
+                            if (target.isDirectory) runRootCommand("rm -rf -- " + shellQuote(target.path))
+                            else {
+                                if (!target.isFile) throw IllegalStateException("Expected a car asset file: " + target.path)
+                                runRootCommand("rm -f -- " + shellQuote(target.path))
+                            }
+                            if (target.exists()) throw IllegalStateException("Could not remove " + target.path + ".")
+                            count++
+                        }
+                        if (count == 0) throw IllegalStateException("No model folder or per-car asset file was found.")
+                        count
+                    }
                 }
                 val removedPrefixes = listOf(
-                    "vehicles/$modelFolder/".lowercase(Locale.ROOT),
-                    "vehicles/livery/$modelFolder/".lowercase(Locale.ROOT),
-                    "vehicles/data/$carDataFile".lowercase(Locale.ROOT)
+                    ("vehicles/" + modelFolder + "/").lowercase(Locale.ROOT),
+                    ("vehicles/data/" + carDataFile).lowercase(Locale.ROOT),
+                    ("vehicles/data/liveries/" + modelFolder + ".liveries.bin.nct").lowercase(Locale.ROOT)
                 )
                 indexedGameFiles = indexedGameFiles.filterNot { file ->
-                    val path = file.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                    val path = normalPath(file)
                     removedPrefixes.any { path.startsWith(it) }
                 }
-                rr3IndexedCars = rr3IndexedCars.filterNot { it.id == car.id && it.modelFolder.equals(car.modelFolder, true) }
+                rr3IndexedCars = rr3IndexedCars.filterNot {
+                    it.id == car.id && it.modelFolder.equals(car.modelFolder, true)
+                }
                 saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus)
                 runOnUiThread {
                     renderCarEditorIndexedChoices()
                     renderLiveryCarChoices()
-                    carEditorStatus.text = "Removed ${car.displayName}: $deleted matching folder/data item(s) deleted."
-                    gameFilesStatus.text = "Index updated · ${indexedGameFiles.size} files remain."
+                    carEditorStatus.text = "Removed " + car.displayName + ": updated " + updates.size +
+                        " shared registries and deleted " + deleted + " car asset item(s)."
+                    gameFilesStatus.text = "Index updated · " + indexedGameFiles.size + " files remain."
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    carEditorStatus.text = "Could not remove ${car.displayName}: ${error.message ?: "unknown error"}"
+                    carEditorStatus.text = "Could not remove " + car.displayName + ": " +
+                        (error.message ?: "unknown error")
                 }
             }
         }.start()
     }
+
 
     private fun readCarIdentity(entry: GameDataFile): Pair<String, String> {
         val payload = JSONObject(NativeBridge.nativeInspectRr3Car(readGameFile(entry)))
