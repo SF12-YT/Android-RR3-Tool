@@ -5501,19 +5501,20 @@ class MainActivity : Activity() {
             ensureShizukuStorageService { removeCarFolders(car, modelFolder) }
             return
         }
+        val carDataFile = "${car.id}_${car.dataFolder.substringAfterLast('/')}.bin.nct"
         carEditorStatus.text = "Removing ${car.displayName}…"
         Thread {
             try {
                 val deleted = if (backend == "shizuku") {
                     val service = shizukuStorageService
                         ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
-                    service.deleteCarFolders(depotPath, modelFolder, "${car.id}_${car.dataFolder.substringAfterLast('/')} .bin.nct".replace("} .bin", "}.bin"))
+                    service.deleteCarFolders(depotPath, modelFolder, carDataFile)
                 } else {
                     val vehiclesRoot = File(depotPath, "vehicles").canonicalFile
                     val targets = listOf(
                         File(vehiclesRoot, modelFolder).canonicalFile,
                         File(vehiclesRoot, "livery/$modelFolder").canonicalFile,
-                        File(vehiclesRoot, "data/${car.id}_${car.dataFolder.substringAfterLast('/')} .bin.nct".replace("} .bin", "}.bin")).canonicalFile
+                        File(vehiclesRoot, "data/$carDataFile").canonicalFile
                     )
                     val prefix = vehiclesRoot.path.trimEnd(File.separatorChar) + File.separator
                     if (targets.any { !it.path.startsWith(prefix) }) {
@@ -5522,8 +5523,13 @@ class MainActivity : Activity() {
                     var count = 0
                     for (target in targets) {
                         if (!target.exists()) continue
-                        if (!target.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
-                        runRootCommand("rm -rf -- ${shellQuote(target.path)}")
+                        if (target == targets[2]) {
+                            if (!target.isFile) throw IllegalStateException("Expected a car data file: ${target.path}")
+                            runRootCommand("rm -f -- ${shellQuote(target.path)}")
+                        } else {
+                            if (!target.isDirectory) throw IllegalStateException("Expected a car folder: ${target.path}")
+                            runRootCommand("rm -rf -- ${shellQuote(target.path)}")
+                        }
                         if (target.exists()) throw IllegalStateException("Could not remove ${target.path}.")
                         count++
                     }
@@ -5533,7 +5539,7 @@ class MainActivity : Activity() {
                 val removedPrefixes = listOf(
                     "vehicles/$modelFolder/".lowercase(Locale.ROOT),
                     "vehicles/livery/$modelFolder/".lowercase(Locale.ROOT),
-                    "vehicles/data/${car.id}_${car.dataFolder.substringAfterLast('/')} .bin.nct".replace("} .bin", "}.bin").lowercase(Locale.ROOT)
+                    "vehicles/data/$carDataFile".lowercase(Locale.ROOT)
                 )
                 indexedGameFiles = indexedGameFiles.filterNot { file ->
                     val path = file.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
