@@ -2374,6 +2374,50 @@ Java_com_sf12_rr3tool_NativeBridge_nativeCreateRr3CarPackage(
         if (!nfsnl::rr3AddCar(job, assets, read, outputs, report))
             return toJava(env, errorJson(report.empty() ? "Monkey Tool could not create the new vehicle." : report));
 
+        // New-car creation must retain the donor's original audio references.
+        // The upstream add-car routine tries to clone/renumber sound samples;
+        // if the depot index does not contain every matching sample, that can
+        // leave the new data pointing at a non-existent audio path. Restore the
+        // complete donor sound block verbatim and omit those cloned sidecars.
+        {
+            const std::string wantedDonor = job.donor;
+            const auto cars = nfsnl::rr3ListCars(assets, read);
+            auto donorInfo = std::find_if(cars.begin(), cars.end(), [&](const nfsnl::Rr3CarInfo& item) {
+                return item.readable &&
+                    (item.modelFolder == wantedDonor || item.folder == wantedDonor);
+            });
+            auto newData = std::find_if(outputs.begin(), outputs.end(), [&](const nfsnl::Rr3CarOutput& item) {
+                std::string path = item.path;
+                std::transform(path.begin(), path.end(), path.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                const std::string suffix = "_" + job.folder + ".bin.nct";
+                return path.rfind("vehicles/data/", 0) == 0 &&
+                    path.size() >= suffix.size() &&
+                    path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0;
+            });
+            if (donorInfo == cars.end() || newData == outputs.end()) {
+                return toJava(env, errorJson("The new car was built, but its donor sound references could not be verified. No package was produced."));
+            }
+            nfsnl::Bytes donorRaw;
+            nfsnl::Rr3Car donorCar, newCar;
+            if (!read("vehicles/data/" + donorInfo->dataFile, donorRaw) ||
+                !nfsnl::rr3CarRead(donorRaw.data(), donorRaw.size(), donorCar) ||
+                !nfsnl::rr3CarRead(newData->data.data(), newData->data.size(), newCar)) {
+                return toJava(env, errorJson("The donor or generated vehicle sound configuration could not be decoded. No package was produced."));
+            }
+            std::string soundWhy, soundWriteReport;
+            nfsnl::Bytes restoredData;
+            if (!nfsnl::rr3CarCopySound(newCar, donorCar, soundWhy) ||
+                !nfsnl::rr3CarWrite(newCar, restoredData, soundWriteReport)) {
+                return toJava(env, errorJson("Could not preserve the donor's original sound references: " +
+                    (soundWhy.empty() ? soundWriteReport : soundWhy)));
+            }
+            newData->data = std::move(restoredData);
+            outputs.erase(std::remove_if(outputs.begin(), outputs.end(), [](const nfsnl::Rr3CarOutput& item) {
+                return item.note == "engine sample";
+            }), outputs.end());
+            report += "Sound: donor audio paths preserved exactly; no sound pointers were renumbered.\\n";
+        }
+
         // A newly introduced manufacturer needs its own game-text key and
         // localized value. Existing manufacturer keys are left untouched.
         if (!job.make.empty() && !job.makeKey.empty()) {
