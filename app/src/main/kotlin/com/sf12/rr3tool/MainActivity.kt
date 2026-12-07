@@ -243,6 +243,7 @@ class MainActivity : Activity() {
     private lateinit var setupScreen: LinearLayout
     private lateinit var setupIndexButton: TextView
     private lateinit var gameFilesSearch: EditText
+    private var gameFilesSearchRunnable: Runnable? = null
     private lateinit var gameFilesContainer: LinearLayout
     private lateinit var indexGameFilesButton: TextView
     private lateinit var locateRootGameDataButton: TextView
@@ -330,6 +331,7 @@ class MainActivity : Activity() {
     private lateinit var advancedSearch: EditText
     private lateinit var loadSaveButton: TextView
     private var currentSavePayload: JSONObject? = null
+    private var saveWriteInProgress = false
     private var pendingTransformedData: ByteArray? = null
     private var pendingTransformedFile: File? = null
     private var pendingTransformedSize: Long = 0L
@@ -346,6 +348,7 @@ class MainActivity : Activity() {
     private var currentCarOriginal: ByteArray? = null
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
+    private var currentCarTextByteLimits: Map<String, Int> = emptyMap()
     private val carFieldInputs = linkedMapOf<String, EditText>()
     private val carUndoHistory = mutableListOf<Map<String, String>>()
     private val carRedoHistory = mutableListOf<Map<String, String>>()
@@ -678,7 +681,12 @@ class MainActivity : Activity() {
         gameCard.addView(gameFilesContainer, matchWrap(top = 10))
         gameFilesSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = renderGameFiles()
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                gameFilesSearchRunnable?.let { gameFilesSearch.removeCallbacks(it) }
+                val pending = Runnable { renderGameFiles() }
+                gameFilesSearchRunnable = pending
+                gameFilesSearch.postDelayed(pending, 250L)
+            }
             override fun afterTextChanged(s: Editable?) = Unit
         })
         addSection(savePage, "SAVE EDITOR")
@@ -2483,6 +2491,7 @@ class MainActivity : Activity() {
         val matches = indexedGameFiles.filter {
             query.isEmpty() || it.relativePath.lowercase(Locale.ROOT).contains(query)
         }
+        val displayedMatches = if (query.isNotEmpty()) matches.take(300) else matches
         if (matches.isEmpty()) {
             gameFilesContainer.addView(
                 text("No matching RR3 files.", 12, UiPalette.textSubtle),
@@ -2491,7 +2500,7 @@ class MainActivity : Activity() {
             return
         }
         val root = GameDataTreeNode("", "")
-        for (entry in matches) {
+        for (entry in displayedMatches) {
             val parts = entry.relativePath.replace('\\', '/').split('/').filter { it.isNotBlank() }
             var node = root
             var pathSoFar = ""
@@ -2560,7 +2569,11 @@ class MainActivity : Activity() {
         gameFilesStatus.text = if (query.isEmpty()) {
             "Indexed ${indexedGameFiles.size} files across the full RR3 .depot. ${rr3CarCatalogStatus}"
         } else {
-            "Showing ${matches.size} file(s) matching “${gameFilesSearch.text}”. Matching folders are expanded."
+            if (matches.size > displayedMatches.size) {
+                "Showing the first ${displayedMatches.size} of ${matches.size} files matching “${gameFilesSearch.text}”. Refine the search to narrow the result set."
+            } else {
+                "Showing ${displayedMatches.size} file(s) matching “${gameFilesSearch.text}”. Matching folders are expanded."
+            }
         }
         homeRefreshAction?.invoke()
     }
@@ -5523,25 +5536,54 @@ class MainActivity : Activity() {
     }
     private fun renderTrackDetails(name: String, size: Int, payload: JSONObject) {
         trackDetailsContainer.removeAllViews()
-        val values = listOf(
-            "Track ID" to payload.optInt("id").toString(),
-            "Display name" to payload.optString("name"),
-            "Track folder" to payload.optString("folder"),
-            "Layout" to payload.optString("layout"),
-            "Time of day" to payload.optString("time"),
-            "Country" to payload.optString("country"),
-            "Data file" to name,
-            "File size" to "$size bytes"
+        val trackIdPresent = payload.has("id") && !payload.isNull("id")
+        val trackId = payload.optString("id", "")
+        if (trackIdPresent) {
+            trackDetailsContainer.addView(
+                actionButton("Copy track ID · $trackId") {
+                    val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("RR3 track ID", trackId))
+                    trackInspectorStatus.text = "Copied track ID $trackId."
+                },
+                matchWrap(bottom = 10)
+            )
+        }
+        val groups = listOf(
+            "TRACK IDENTITY" to listOf(
+                Triple("Track ID", "id", trackId),
+                Triple("Display name", "name", payload.optString("name")),
+                Triple("Track folder", "folder", payload.optString("folder")),
+                Triple("Country", "country", payload.optString("country"))
+            ),
+            "LAYOUT" to listOf(
+                Triple("Layout", "layout", payload.optString("layout")),
+                Triple("Time of day", "time", payload.optString("time"))
+            ),
+            "SOURCE FILE" to listOf(
+                Triple("Data file", "", name),
+                Triple("File size", "", "$size bytes")
+            )
         )
-        for ((label, value) in values) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(11), dp(9), dp(11), dp(9))
-                background = rounded(UiPalette.background, dp(10).toFloat())
+        for ((heading, values) in groups) {
+            trackDetailsContainer.addView(
+                text(heading, 11, UiPalette.accent, bold = true),
+                matchWrap(top = 9, bottom = 6)
+            )
+            for ((label, key, value) in values) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(11), dp(9), dp(11), dp(9))
+                    background = rounded(UiPalette.background, dp(10).toFloat())
+                }
+                trackDetailsContainer.addView(row, matchWrap(bottom = 6))
+                row.addView(text(label, 11, UiPalette.textSecondary, bold = true), matchWrap())
+                val displayed = if (key.isNotEmpty() && (!payload.has(key) || payload.isNull(key))) {
+                    "Not provided by this file"
+                } else {
+                    value.ifBlank { "Not provided by this file" }
+                }
+                row.addView(text(displayed, 14, UiPalette.text), matchWrap(top = 3))
             }
-            trackDetailsContainer.addView(row, matchWrap(bottom = 6))
-            row.addView(text(label, 11, UiPalette.textSecondary, bold = true), matchWrap())
-            row.addView(text(value.ifBlank { "—" }, 14, UiPalette.text), matchWrap(top = 3))
         }
     }
     private fun renderCarEditorIndexedChoices() {
@@ -6205,6 +6247,7 @@ class MainActivity : Activity() {
         carFieldInputs.clear()
         val fields = payload.optJSONArray("fields") ?: return
         val original = linkedMapOf<String, String>()
+        val textByteLimits = linkedMapOf<String, Int>()
         for (i in 0 until fields.length()) {
             val item = fields.optJSONObject(i) ?: continue
             val key = item.optString("key")
@@ -6212,6 +6255,9 @@ class MainActivity : Activity() {
             val label = item.optString("label", key)
             val value = item.optString("value")
             original[key] = value
+            if (item.optBoolean("text")) {
+                textByteLimits[key] = value.toByteArray(Charsets.UTF_8).size
+            }
             val fieldCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(11), dp(12), dp(11))
@@ -6222,6 +6268,25 @@ class MainActivity : Activity() {
             val isNumericField = !item.optBoolean("text") && key != "gear_ratios"
             val input = editBox("Whole number value", value, numeric = isNumericField)
             fieldCard.addView(input, matchWrap(top = 7))
+            if (item.optBoolean("text")) {
+                val originalByteCount = value.toByteArray(Charsets.UTF_8).size
+                val byteStatus = text(
+                    "UTF-8 length: $originalByteCount / $originalByteCount bytes",
+                    10,
+                    UiPalette.textSubtle
+                )
+                fieldCard.addView(byteStatus, matchWrap(top = 5))
+                input.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        val currentBytes = s?.toString()?.toByteArray(Charsets.UTF_8)?.size ?: 0
+                        val valid = currentBytes == originalByteCount
+                        byteStatus.text = "UTF-8 length: $currentBytes / $originalByteCount bytes"
+                        byteStatus.setTextColor(if (valid) UiPalette.textSubtle else UiPalette.accent)
+                    }
+                    override fun afterTextChanged(s: Editable?) = Unit
+                })
+            }
             val wholeNumber = value.toLongOrNull()
             if (isNumericField && wholeNumber != null &&
                 wholeNumber in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
@@ -6268,6 +6333,7 @@ class MainActivity : Activity() {
             carFieldInputs[key] = input
         }
         currentCarOriginalFields = original
+        currentCarTextByteLimits = textByteLimits
         carUndoHistory.clear()
         carRedoHistory.clear()
         carUndoHistory.add(carFieldInputs.mapValues { it.value.text.toString() })
@@ -6378,6 +6444,17 @@ class MainActivity : Activity() {
             carEditorStatus.text = "No changes detected. Edit at least one field before building."
             return
         }
+        val invalidTextFields = changedValues.keys.filter { key ->
+            val requiredBytes = currentCarTextByteLimits[key] ?: return@filter false
+            (editedValues[key] ?: "").toByteArray(Charsets.UTF_8).size != requiredBytes
+        }
+        if (invalidTextFields.isNotEmpty()) {
+            val names = invalidTextFields.take(4).joinToString(", ")
+            val remainder = if (invalidTextFields.size > 4) " and ${invalidTextFields.size - 4} more" else ""
+            carEditorStatus.text =
+                "Cannot build: UTF-8 byte length changed for $names$remainder. Keep each text field at its original byte length; no output was written."
+            return
+        }
         val revisionName = currentCarName
         carEditorStatus.text = "Rebuilding " + changedValues.size + " changed field(s)…"
         Thread {
@@ -6450,7 +6527,7 @@ class MainActivity : Activity() {
     private fun renderCareerDetails(name: String, size: Int, payload: JSONObject) {
         careerDetailsContainer.removeAllViews()
         val summary = text(
-            "$name · ${size} bytes\nFormat version: 0x${payload.optInt("version").toString(16).uppercase()}\n" +
+            "$name · $size bytes\nFormat version: 0x${payload.optInt("version").toString(16).uppercase()}\n" +
                 "Tracks: ${payload.optInt("tracks")} · Series: ${payload.optInt("seriesCount")} · " +
                 "Tiers: ${payload.optInt("tiersCount")} · Events: ${payload.optInt("eventsCount")} · " +
                 "Career groups: ${payload.optInt("superGroups")}",
@@ -6459,49 +6536,99 @@ class MainActivity : Activity() {
         )
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         careerDetailsContainer.addView(
-            text("SERIES (internal text keys)", 11, UiPalette.accent, bold = true),
+            text(
+                "Search every decoded series and tier. The display is capped per group so large career files remain responsive.",
+                11,
+                UiPalette.textSubtle
+            ),
             matchWrap(bottom = 7)
         )
+        val search = editBox("Search series IDs, text keys, types, or tier IDs", "", numeric = false)
+        careerDetailsContainer.addView(search, matchWrap(bottom = 10))
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        careerDetailsContainer.addView(results, matchWrap())
         val series = payload.optJSONArray("series")
-        if (series != null) {
-            val count = minOf(series.length(), 80)
-            for (i in 0 until count) {
-                val item = series.optJSONObject(i) ?: continue
-                val row = "${item.optInt("id")}  ·  ${item.optString("titleKey")}\n" +
-                    "${item.optString("descriptionKey")}  ·  type ${item.optInt("type")}"
-                careerDetailsContainer.addView(
-                    text(row, 11, UiPalette.text),
-                    matchWrap(bottom = 5)
-                )
+        val tiers = payload.optJSONArray("tiers")
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderCareerSearchResults(s?.toString().orEmpty(), series, tiers, results)
             }
-            if (series.length() > count) {
-                careerDetailsContainer.addView(
-                    text("Showing the first $count of ${series.length()} series.", 11, UiPalette.textSubtle),
-                    matchWrap(top = 4)
-                )
-            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        renderCareerSearchResults("", series, tiers, results)
+    }
+
+    private fun renderCareerSearchResults(
+        rawQuery: String,
+        series: org.json.JSONArray?,
+        tiers: org.json.JSONArray?,
+        target: LinearLayout
+    ) {
+        target.removeAllViews()
+        val query = rawQuery.trim().lowercase(Locale.ROOT)
+        val maxRowsPerGroup = 120
+        val matchingSeries = (0 until (series?.length() ?: 0)).mapNotNull { index ->
+            series?.optJSONObject(index)
+        }.filter { item ->
+            query.isEmpty() || listOf(
+                item.optInt("id").toString(),
+                item.optString("titleKey"),
+                item.optString("descriptionKey"),
+                item.optInt("type").toString()
+            ).any { it.lowercase(Locale.ROOT).contains(query) }
         }
-        careerDetailsContainer.addView(
-            text("TIER STRUCTURE", 11, UiPalette.accent, bold = true),
+        target.addView(
+            text("SERIES · ${matchingSeries.size} match(es)", 11, UiPalette.accent, bold = true),
+            matchWrap(bottom = 7)
+        )
+        matchingSeries.take(maxRowsPerGroup).forEach { item ->
+            val row = "${item.optInt("id")}  ·  ${item.optString("titleKey")}\n" +
+                "${item.optString("descriptionKey")}  ·  type ${item.optInt("type")}"
+            target.addView(text(row, 11, UiPalette.text), matchWrap(bottom = 5))
+        }
+        if (matchingSeries.size > maxRowsPerGroup) {
+            target.addView(
+                text("Showing the first $maxRowsPerGroup of ${matchingSeries.size} matches. Refine the search to find a specific series.", 11, UiPalette.textSubtle),
+                matchWrap(top = 4)
+            )
+        }
+        val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { index ->
+            tiers?.optJSONObject(index)
+        }.filter { item ->
+            query.isEmpty() || listOf(
+                item.optInt("id").toString(),
+                item.optInt("seriesId").toString(),
+                item.optInt("cars").toString(),
+                item.optInt("events").toString()
+            ).any { it.lowercase(Locale.ROOT).contains(query) }
+        }
+        target.addView(
+            text("TIER STRUCTURE · ${matchingTiers.size} match(es)", 11, UiPalette.accent, bold = true),
             matchWrap(top = 12, bottom = 7)
         )
-        val tiers = payload.optJSONArray("tiers")
-        if (tiers != null) {
-            val count = minOf(tiers.length(), 80)
-            for (i in 0 until count) {
-                val item = tiers.optJSONObject(i) ?: continue
-                careerDetailsContainer.addView(
-                    text(
-                        "Tier ${item.optInt("id")} · series ${item.optInt("seriesId")} · " +
-                            "${item.optInt("cars")} allowed cars · ${item.optInt("events")} events",
-                        11,
-                        UiPalette.text
-                    ),
-                    matchWrap(bottom = 4)
-                )
-            }
+        matchingTiers.take(maxRowsPerGroup).forEach { item ->
+            target.addView(
+                text(
+                    "Tier ${item.optInt("id")} · series ${item.optInt("seriesId")} · " +
+                        "${item.optInt("cars")} allowed cars · ${item.optInt("events")} events",
+                    11,
+                    UiPalette.text
+                ),
+                matchWrap(bottom = 4)
+            )
+        }
+        if (matchingTiers.size > maxRowsPerGroup) {
+            target.addView(
+                text("Showing the first $maxRowsPerGroup of ${matchingTiers.size} matches. Refine the search to find a specific tier.", 11, UiPalette.textSubtle),
+                matchWrap(top = 4)
+            )
+        }
+        if (matchingSeries.isEmpty() && matchingTiers.isEmpty()) {
+            target.addView(text("No series or tiers match this search.", 12, UiPalette.textSubtle), matchWrap())
         }
     }
+
     private fun recentFiles(): List<JSONObject> {
         val stored = preferences.getString("recent_files", "[]") ?: "[]"
         val array = runCatching { org.json.JSONArray(stored) }.getOrElse { org.json.JSONArray() }
@@ -8849,7 +8976,15 @@ class MainActivity : Activity() {
             FileInputStream(source).use { input -> input.copyTo(destination) }
         }
     }
-    private fun createPersistentBackups(treeUri: Uri) {
+    private fun saveFilesMatch(expected: File, actual: File): Boolean {
+        if (!expected.isFile || !actual.isFile || expected.length() != actual.length()) return false
+        return expected.readBytes().contentEquals(actual.readBytes())
+    }
+    private fun createPersistentBackups(
+        treeUri: Uri,
+        saveSource: File = stagedSave,
+        tempSource: File? = stagedTempSave.takeIf { it.exists() }
+    ) {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val treeId = DocumentsContract.getTreeDocumentId(treeUri)
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
@@ -8863,8 +8998,8 @@ class MainActivity : Activity() {
             ) ?: throw IllegalStateException("Could not create backup file: $backupName")
             copyFileToUri(source, backupUri)
         }
-        createBackup(stagedSave, "character.2.dat")
-        if (stagedTempSave.exists()) createBackup(stagedTempSave, "TempSaveGame.dat")
+        createBackup(saveSource, "character.2.dat")
+        tempSource?.takeIf { it.exists() }?.let { createBackup(it, "TempSaveGame.dat") }
     }
     private fun renderSavePayload(payload: JSONObject) {
         currentSavePayload = payload
@@ -9005,46 +9140,185 @@ class MainActivity : Activity() {
         val rootDir = preferences.getString("save_root_dir", null)
         val stored = preferences.getString("save_tree", null)
         if (rootDir.isNullOrBlank() && stored.isNullOrBlank()) return
-        saveStatus.text = "Updating save…"
+        if (saveWriteInProgress) {
+            saveStatus.text = "A save write is already in progress."
+            return
+        }
+        saveWriteInProgress = true
+        if (::loadSaveButton.isInitialized) loadSaveButton.isEnabled = false
+        saveStatus.text = "Preparing a verified save update…"
         runBackground {
             val treeUri = if (rootDir.isNullOrBlank()) Uri.parse(stored!!) else null
-            if (!rootDir.isNullOrBlank()) createPersistentRootBackups(rootDir)
-            else createPersistentBackups(treeUri!!)
-            val result = JSONObject(
-                NativeBridge.nativeSetRr3SaveField(
-                    stagedSave.absolutePath,
-                    keysFile.absolutePath,
-                    field,
-                    value
+            val rollbackSave = File(stageDir, "rollback_character.2.dat")
+            val rollbackTemp = File(stageDir, "rollback_TempSaveGame.dat")
+            val candidateSave = File(stageDir, "candidate_character.2.dat")
+            val verifySave = File(stageDir, "verify_character.2.dat")
+            val verifyTemp = File(stageDir, "verify_TempSaveGame.dat")
+            var saveUri: Uri? = null
+            var tempUri: Uri? = null
+            var hasTemp = false
+            var mainWriteAttempted = false
+            var tempWriteAttempted = false
+            try {
+                stageDir.mkdirs()
+                if (!rootDir.isNullOrBlank()) {
+                    copyFromRootPath("$rootDir/character.2.dat", rollbackSave)
+                    hasTemp = stagedTempSave.exists()
+                    val liveTempExists = rootFileExists("$rootDir/TempSaveGame.dat")
+                    if (hasTemp && !liveTempExists) {
+                        throw IllegalStateException("TempSaveGame.dat disappeared after the save was loaded. Reload the save before editing.")
+                    }
+                    if (hasTemp) copyFromRootPath("$rootDir/TempSaveGame.dat", rollbackTemp)
+                } else {
+                    saveUri = findChildDocument(treeUri!!, "character.2.dat")
+                        ?: throw IllegalStateException("character.2.dat was not found in the selected folder.")
+                    copyUriToFile(saveUri!!, rollbackSave)
+                    hasTemp = stagedTempSave.exists()
+                    tempUri = findChildDocument(treeUri, "TempSaveGame.dat")
+                    if (hasTemp && tempUri == null) {
+                        throw IllegalStateException("TempSaveGame.dat disappeared after the save was loaded. Reload the save before editing.")
+                    }
+                    if (hasTemp) copyUriToFile(tempUri!!, rollbackTemp)
+                }
+
+                if (!saveFilesMatch(stagedSave, rollbackSave)) {
+                    throw IllegalStateException("character.2.dat changed outside the editor after it was loaded. Reload the save before making changes.")
+                }
+                if (hasTemp && !saveFilesMatch(stagedTempSave, rollbackTemp)) {
+                    throw IllegalStateException("TempSaveGame.dat changed outside the editor after it was loaded. Reload the save before making changes.")
+                }
+
+                rollbackSave.copyTo(candidateSave, overwrite = true)
+                val result = JSONObject(
+                    NativeBridge.nativeSetRr3SaveField(
+                        candidateSave.absolutePath,
+                        keysFile.absolutePath,
+                        field,
+                        value
+                    )
                 )
-            )
-            if (!result.optBoolean("ok")) {
-                throw IllegalStateException(result.optString("error", "Could not update save."))
-            }
-            if (!rootDir.isNullOrBlank()) {
-                copyToRootPath(stagedSave, "$rootDir/character.2.dat")
-                if (stagedTempSave.exists()) {
-                    copyToRootPath(stagedTempSave, "$rootDir/TempSaveGame.dat")
-                    copyFromRootPath("$rootDir/TempSaveGame.dat", stagedTempSave)
+                if (!result.optBoolean("ok")) {
+                    throw IllegalStateException(result.optString("error", "Could not update save."))
                 }
-                copyFromRootPath("$rootDir/character.2.dat", stagedSave)
-            } else {
-                val saveUri = findChildDocument(treeUri!!, "character.2.dat")
-                    ?: throw IllegalStateException("The save file disappeared from the selected folder.")
-                copyFileToUri(stagedSave, saveUri)
-                if (stagedTempSave.exists()) {
-                    val tempUri = findChildDocument(treeUri, "TempSaveGame.dat")
-                        ?: throw IllegalStateException("TempSaveGame.dat is missing; the main save was written, but the secondary copy could not be updated.")
-                    copyFileToUri(stagedTempSave, tempUri)
+                val candidateInspection = JSONObject(
+                    NativeBridge.nativeInspectRr3Save(candidateSave.absolutePath, keysFile.absolutePath)
+                )
+                if (!candidateInspection.optBoolean("ok")) {
+                    throw IllegalStateException(
+                        candidateInspection.optString("error", "The edited save did not pass inspection; nothing was written.")
+                    )
                 }
-            }
-            val inspected = JSONObject(
-                NativeBridge.nativeInspectRr3Save(stagedSave.absolutePath, keysFile.absolutePath)
-            )
-            runOnUiThread {
-                saveStatus.text = "Save written and verified. Original save copies were backed up."
-                renderSavePayload(inspected)
+
+                if (!rootDir.isNullOrBlank()) createPersistentRootBackups(rootDir)
+                else createPersistentBackups(treeUri!!, rollbackSave, rollbackTemp.takeIf { hasTemp })
+
+                if (!rootDir.isNullOrBlank()) {
+                    mainWriteAttempted = true
+                    copyToRootPath(candidateSave, "$rootDir/character.2.dat")
+                    if (hasTemp) {
+                        tempWriteAttempted = true
+                        copyToRootPath(rollbackTemp, "$rootDir/TempSaveGame.dat")
+                    }
+                    copyFromRootPath("$rootDir/character.2.dat", verifySave)
+                    if (!saveFilesMatch(candidateSave, verifySave)) {
+                        throw IllegalStateException("The written character.2.dat did not match the staged output.")
+                    }
+                    if (hasTemp) {
+                        copyFromRootPath("$rootDir/TempSaveGame.dat", verifyTemp)
+                        if (!saveFilesMatch(rollbackTemp, verifyTemp)) {
+                            throw IllegalStateException("The written TempSaveGame.dat did not match its original contents.")
+                        }
+                    }
+                } else {
+                    mainWriteAttempted = true
+                    copyFileToUri(candidateSave, saveUri!!)
+                    if (hasTemp) {
+                        tempWriteAttempted = true
+                        copyFileToUri(rollbackTemp, tempUri!!)
+                    }
+                    copyUriToFile(saveUri!!, verifySave)
+                    if (!saveFilesMatch(candidateSave, verifySave)) {
+                        throw IllegalStateException("The written character.2.dat did not match the staged output.")
+                    }
+                    if (hasTemp) {
+                        copyUriToFile(tempUri!!, verifyTemp)
+                        if (!saveFilesMatch(rollbackTemp, verifyTemp)) {
+                            throw IllegalStateException("The written TempSaveGame.dat did not match its original contents.")
+                        }
+                    }
+                }
+
+                candidateSave.copyTo(stagedSave, overwrite = true)
+                if (hasTemp) rollbackTemp.copyTo(stagedTempSave, overwrite = true)
+                val inspected = JSONObject(
+                    NativeBridge.nativeInspectRr3Save(stagedSave.absolutePath, keysFile.absolutePath)
+                )
+                if (!inspected.optBoolean("ok")) {
+                    throw IllegalStateException(inspected.optString("error", "The written save could not be re-opened."))
+                }
+                runOnUiThread {
+                    saveStatus.text = if (hasTemp) {
+                        "Save update written and verified. Both files were backed up before writing."
+                    } else {
+                        "Save update written and verified. The original save was backed up before writing."
+                    }
+                    renderSavePayload(inspected)
+                }
+            } catch (failure: Exception) {
+                val rollbackFailures = ArrayList<String>()
+                if (tempWriteAttempted) {
+                    try {
+                        if (!rootDir.isNullOrBlank()) {
+                            copyToRootPath(rollbackTemp, "$rootDir/TempSaveGame.dat")
+                            copyFromRootPath("$rootDir/TempSaveGame.dat", verifyTemp)
+                        } else {
+                            copyFileToUri(rollbackTemp, tempUri!!)
+                            copyUriToFile(tempUri!!, verifyTemp)
+                        }
+                        if (!saveFilesMatch(rollbackTemp, verifyTemp)) {
+                            throw IllegalStateException("TempSaveGame.dat rollback did not verify")
+                        }
+                    } catch (rollbackError: Exception) {
+                        rollbackFailures.add("TempSaveGame.dat: " + (rollbackError.message ?: "restore failed"))
+                    }
+                }
+                if (mainWriteAttempted) {
+                    try {
+                        if (!rootDir.isNullOrBlank()) {
+                            copyToRootPath(rollbackSave, "$rootDir/character.2.dat")
+                            copyFromRootPath("$rootDir/character.2.dat", verifySave)
+                        } else {
+                            copyFileToUri(rollbackSave, saveUri!!)
+                            copyUriToFile(saveUri!!, verifySave)
+                        }
+                        if (!saveFilesMatch(rollbackSave, verifySave)) {
+                            throw IllegalStateException("character.2.dat rollback did not verify")
+                        }
+                    } catch (rollbackError: Exception) {
+                        rollbackFailures.add("character.2.dat: " + (rollbackError.message ?: "restore failed"))
+                    }
+                }
+                if (rollbackFailures.isNotEmpty()) {
+                    throw IllegalStateException(
+                        (failure.message ?: "Save update failed.") +
+                            " Rollback verification failed (" + rollbackFailures.joinToString("; ") +
+                            "). Do not launch RR3 until you restore the persistent backup.",
+                        failure
+                    )
+                }
+                throw failure
+            } finally {
+                rollbackSave.delete()
+                rollbackTemp.delete()
+                candidateSave.delete()
+                verifySave.delete()
+                verifyTemp.delete()
+                runOnUiThread {
+                    saveWriteInProgress = false
+                    if (::loadSaveButton.isInitialized) loadSaveButton.isEnabled = true
+                }
             }
         }
     }
+
 }
