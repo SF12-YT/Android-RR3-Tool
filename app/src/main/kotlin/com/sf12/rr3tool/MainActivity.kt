@@ -5208,26 +5208,38 @@ class MainActivity : Activity() {
             val outputRoot = newCacheFile("rr3-newcar-output")
             val zipFile = newCacheFile("rr3-newcar-package", ".zip")
             try {
-                val rootPath = preferences.getString("game_data_root_dir", null)
-                val stored = preferences.getString("game_data_tree", null)
-                val allAssets = if (!rootPath.isNullOrBlank()) {
-                    val listing = runRootCommand("find ${shellQuote(rootPath)} -type f -print")
-                    GameDataBrowser.fromRootListing(rootPath, listing)
-                } else if (!stored.isNullOrBlank()) {
-                    GameDataBrowser.scan(contentResolver, Uri.parse(stored))
-                } else throw IllegalStateException("Choose and index the RR3 .depot folder first.")
+                // Reuse the exact entries produced by the app's completed depot index.
+                // Re-scanning here with runRootCommand broke Shizuku/rootless installs,
+                // and could produce a different path set from the one shown in the UI.
+                val allAssets = indexedGameFiles.toList()
+                if (allAssets.isEmpty()) {
+                    throw IllegalStateException("The RR3 asset index is empty. Complete Index first, then retry.")
+                }
+
+                fun normalizedAssetPath(entry: GameDataFile): String =
+                    entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
 
                 val donorFolder = donorEntry.name.substringAfter('_').substringBefore(".bin.nct")
                 val donorId = donorEntry.name.substringBefore('_')
+                val donorFolderPrefix = "vehicles/${donorFolder}/".lowercase(Locale.ROOT)
                 val required = allAssets.filter { entry ->
-                    val path = entry.relativePath.replace('\\', '/')
-                    path.startsWith("vehicles/data/") || path.startsWith("vehicles/${donorFolder}/") ||
-                        path == "gametext.txt" || path == "asset_list_base.txtCache.txt" ||
-                        (!path.contains('/') && path.substringAfterLast('/').lowercase().let { it.startsWith("text_") && it.endsWith(".txt") }) ||
-                        (path.startsWith("audio/Vehicles/") && path.substringAfterLast('/').contains("id_${donorId}_"))
+                    val path = normalizedAssetPath(entry)
+                    path.startsWith("vehicles/data/") || path.startsWith(donorFolderPrefix) ||
+                        path == "gametext.txt" || path == "asset_list_base.txtcache.txt" ||
+                        (!path.contains('/') && path.substringAfterLast('/').let { it.startsWith("text_") && it.endsWith(".txt") }) ||
+                        (path.startsWith("audio/vehicles/") && path.substringAfterLast('/').contains("id_${donorId}_"))
                 }
-                if (required.none { it.relativePath.startsWith("vehicles/${donorFolder}/") }) {
-                    throw IllegalStateException("The donor's complete vehicle folder was not found. Re-index the full .depot folder, including model and texture assets.")
+                val donorAssets = required.filter { normalizedAssetPath(it).startsWith(donorFolderPrefix) }
+                if (donorAssets.isEmpty()) {
+                    val indexedMatches = allAssets.count {
+                        normalizedAssetPath(it).startsWith("vehicles/") &&
+                            normalizedAssetPath(it).contains(donorFolder.lowercase(Locale.ROOT))
+                    }
+                    throw IllegalStateException(
+                        "The indexed depot does not contain vehicles/${donorFolder}/. " +
+                            "The index contains ${allAssets.size} files; found ${indexedMatches} similarly named vehicle paths. " +
+                            "Check that the selected donor's model-folder name matches its vehicle asset folder."
+                    )
                 }
                 assetRoot.mkdirs(); outputRoot.mkdirs()
                 for (entry in required) copyGameFileToFile(entry, File(assetRoot, entry.relativePath))
