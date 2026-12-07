@@ -1055,16 +1055,76 @@ internal class Rr3WorkshopPages(
     }
 
     private fun batchTools(): View {
+        data class BatchFieldRow(
+            val container: LinearLayout,
+            val key: Spinner,
+            val value: EditText
+        )
+
         val root = page(
             "Batch Vehicle Modifications",
-            "Apply one inspected RR3 car field to several selected vehicles and package the results with original backups. This creates an export archive; it does not modify the installed depot."
+            "Apply several inspected RR3 car fields to multiple vehicles and package the results with original backups. This creates an export archive; it does not modify the installed depot."
         )
         val setup = card(root, "Batch selection")
         val selectedCars = linkedMapOf<Int, WorkshopCar>()
         val selectedLabel = label("No vehicles selected.", 12, muted = true)
-        val keySpinner = Spinner(activity)
-        val value = input("New field value")
+        val fieldRowsContainer = column()
+        val fieldRows = mutableListOf<BatchFieldRow>()
+        var availableKeys: List<String> = emptyList()
         val status = label("Choose one or more vehicles.", 12, muted = true)
+
+        fun updateFieldAdapters() {
+            fieldRows.forEach { row ->
+                val selected = row.key.selectedItem?.toString()
+                val adapter = ArrayAdapter(
+                    activity,
+                    android.R.layout.simple_spinner_item,
+                    availableKeys
+                )
+                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                row.key.adapter = adapter
+                val index = availableKeys.indexOf(selected)
+                if (index >= 0) row.key.setSelection(index)
+            }
+        }
+
+        fun addFieldRow() {
+            val rowContainer = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(9), dp(8), dp(9), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(UiPalette.background)
+                    cornerRadius = dp(9).toFloat()
+                }
+            }
+            val selector = Spinner(activity)
+            val keyAdapter = ArrayAdapter(
+                activity,
+                android.R.layout.simple_spinner_item,
+                availableKeys
+            )
+            keyAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            selector.adapter = keyAdapter
+            val replacement = input("Replacement value")
+            val heading = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            heading.addView(label("FIELD \${fieldRows.size + 1}", 10, muted = true, bold = true),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            heading.addView(compactButton("Remove") {
+                val item = fieldRows.firstOrNull { it.container === rowContainer } ?: return@compactButton
+                fieldRows.remove(item)
+                fieldRowsContainer.removeView(rowContainer)
+                if (fieldRows.isEmpty()) addFieldRow()
+            })
+            rowContainer.addView(heading, wrap())
+            rowContainer.addView(selector, wrap(top = 5))
+            rowContainer.addView(replacement, wrap(top = 5))
+            fieldRowsContainer.addView(rowContainer, wrap(top = 6))
+            fieldRows.add(BatchFieldRow(rowContainer, selector, replacement))
+        }
+
         setup.addView(selectedLabel, wrap(top = 7))
         setup.addView(button("Add vehicle") {
             carPicker("Add vehicle to batch") { car ->
@@ -1078,61 +1138,91 @@ internal class Rr3WorkshopPages(
                         val snapshot = inspectSnapshot(car)
                         val keys = snapshot.fields.keys.toList()
                         activity.runOnUiThread {
-                            val adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, keys)
-                            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-                            keySpinner.adapter = adapter
-                            status.text = keys.size.toString() + " editable field key(s) loaded from " + car.displayName + "."
+                            if (availableKeys.isEmpty()) {
+                                availableKeys = keys
+                                if (fieldRows.isEmpty()) addFieldRow() else updateFieldAdapters()
+                            }
+                            status.text = keys.size.toString() +
+                                " editable field key(s) loaded from " + car.displayName +
+                                ". Fields are validated against every selected vehicle before export."
                         }
                     } catch (error: Exception) {
-                        activity.runOnUiThread { status.text = error.message ?: "Could not inspect vehicle fields." }
+                        activity.runOnUiThread {
+                            status.text = error.message ?: "Could not inspect vehicle fields."
+                        }
                     }
                 }.start()
             }
         }, wrap(top = 8))
-        setup.addView(button("Clear selection") {
+        setup.addView(button("Clear vehicle selection") {
             selectedCars.clear()
             selectedLabel.text = "No vehicles selected."
         }, wrap(top = 7))
-        setup.addView(label("Field key", 11, muted = true), wrap(top = 9))
-        setup.addView(keySpinner, wrap(top = 3))
-        setup.addView(label("Replacement value", 11, muted = true), wrap(top = 9))
-        setup.addView(value, wrap(top = 3))
+        setup.addView(label("Modification fields", 11, muted = true, bold = true), wrap(top = 10))
+        setup.addView(fieldRowsContainer, wrap())
+        setup.addView(button("Add another field") {
+            if (availableKeys.isEmpty()) {
+                status.text = "Add a vehicle and load its field schema first."
+            } else {
+                addFieldRow()
+            }
+        }, wrap(top = 7))
+        if (fieldRows.isEmpty()) addFieldRow()
+
         setup.addView(button("Build batch patch ZIP") {
             val targets = selectedCars.values.toList()
-            val key = keySpinner.selectedItem?.toString().orEmpty()
-            val replacement = value.text.toString()
+            val changes = fieldRows.mapNotNull { row ->
+                val key = row.key.selectedItem?.toString().orEmpty().trim()
+                val replacement = row.value.text.toString().trim()
+                if (key.isBlank() || replacement.isBlank()) null else key to replacement
+            }
             if (targets.isEmpty()) {
                 status.text = "Add at least one vehicle."
                 return@button
             }
-            if (key.isBlank()) {
-                status.text = "Choose an editable field key from the first vehicle."
+            if (changes.isEmpty() || changes.size != fieldRows.size) {
+                status.text = "Choose a field key and enter a replacement value for every row."
                 return@button
             }
-            if (replacement.isBlank()) {
-                status.text = "Enter a replacement value."
+            if (changes.map { it.first }.distinct().size != changes.size) {
+                status.text = "Each field may appear only once in a batch. Remove duplicate rows."
                 return@button
             }
-            status.text = "Building " + targets.size + " vehicle modification(s)…"
+            status.text = "Validating \${changes.size} field(s) across \${targets.size} vehicle(s)…"
             Thread {
                 val output = File(activity.cacheDir, "rr3-batch-" + System.currentTimeMillis() + ".zip")
                 try {
                     val manifest = JSONObject()
                         .put("format", "RR3_TOOL_BATCH_PATCH_V1")
-                        .put("field", key)
-                        .put("replacement", replacement)
                         .put("createdAt", System.currentTimeMillis())
+                    val changeArray = JSONArray()
+                    changes.forEach { (key, replacement) ->
+                        changeArray.put(JSONObject().put("field", key).put("replacement", replacement))
+                    }
+                    manifest.put("changes", changeArray)
                     val report = JSONArray()
                     ZipOutputStream(FileOutputStream(output).buffered()).use { zip ->
                         for (car in targets) {
                             val original = readFile(car.dataFile)
                             val inspected = inspectSnapshot(car)
-                            val oldValue = inspected.fields[key]?.second
-                                ?: throw IllegalStateException(car.displayName + " does not contain the field '" + key + "'. No archive was produced.")
-                            val modified = NativeBridge.nativeSetRr3CarField(original, key, replacement)
-                                ?: throw IllegalStateException(car.displayName + ": " + NativeBridge.nativeGetRr3CarError())
+                            val oldValues = JSONObject()
+                            var modified = original
+                            for ((key, replacement) in changes) {
+                                val oldValue = inspected.fields[key]?.second
+                                    ?: throw IllegalStateException(
+                                        car.displayName + " does not contain the field '" + key +
+                                            "'. No archive was produced."
+                                    )
+                                oldValues.put(key, oldValue)
+                                modified = NativeBridge.nativeSetRr3CarField(modified, key, replacement)
+                                    ?: throw IllegalStateException(
+                                        car.displayName + ": " + NativeBridge.nativeGetRr3CarError()
+                                    )
+                            }
                             if (modified.contentEquals(original)) {
-                                throw IllegalStateException(car.displayName + ": native writer produced no byte changes.")
+                                throw IllegalStateException(
+                                    car.displayName + ": native writer produced no byte changes."
+                                )
                             }
                             val destinationPath = car.dataFile.relativePath.replace('\\', '/')
                             zip.putNextEntry(ZipEntry(destinationPath))
@@ -1142,14 +1232,18 @@ internal class Rr3WorkshopPages(
                             zip.write(original)
                             zip.closeEntry()
                             Rr3WorkshopStore.recordRevision(
-                                activity, "Batch Tools", destinationPath, original, modified, listOf(key)
+                                activity, "Batch Tools", destinationPath, original, modified,
+                                changes.map { it.first }
                             )
+                            val newValues = JSONObject()
+                            changes.forEach { (key, replacement) -> newValues.put(key, replacement) }
                             report.put(
-                                JSONObject().put("id", car.id)
+                                JSONObject()
+                                    .put("id", car.id)
                                     .put("name", car.displayName)
                                     .put("path", destinationPath)
-                                    .put("oldValue", oldValue)
-                                    .put("newValue", replacement)
+                                    .put("oldValues", oldValues)
+                                    .put("newValues", newValues)
                                     .put("originalSha256", sha(original))
                                     .put("modifiedSha256", sha(modified))
                             )
@@ -1159,20 +1253,26 @@ internal class Rr3WorkshopPages(
                         zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                         zip.putNextEntry(ZipEntry("README.txt"))
-                        zip.write(("RR3 Tool batch patch. Review the manifest and backups before importing.\\n" +
-                            "The archive does not install itself into the game.\\n").toByteArray(Charsets.UTF_8))
+                        zip.write((
+                            "RR3 Tool batch patch. Review the manifest and backups before importing.\n" +
+                                "The archive does not install itself into the game.\n"
+                            ).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                     }
                     activity.runOnUiThread {
-                        status.text = "Built " + targets.size + " modified vehicle file(s), with originals and manifest. Choose where to save the ZIP."
+                        status.text = "Validated and built \${changes.size} field change(s) across \${targets.size} vehicle(s), with originals and manifest. Choose where to save the ZIP."
                         exportFile(output, "rr3-batch-modifications.zip")
                     }
                 } catch (error: Exception) {
                     output.delete()
-                    activity.runOnUiThread { status.text = error.message ?: "Batch modification failed." }
+                    activity.runOnUiThread {
+                        status.text = error.message ?: "Batch modification failed."
+                    }
                 } catch (_: OutOfMemoryError) {
                     output.delete()
-                    activity.runOnUiThread { status.text = "Android ran out of memory. No depot files were changed." }
+                    activity.runOnUiThread {
+                        status.text = "Android ran out of memory. No depot files were changed."
+                    }
                 }
             }.start()
         }, wrap(top = 10))
