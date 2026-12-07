@@ -2384,6 +2384,7 @@ class MainActivity : Activity() {
         } else {
             "Showing ${matches.size} file(s) matching “${gameFilesSearch.text}”. Matching folders are expanded."
         }
+        homeRefreshAction?.invoke()
     }
     /** Returns assets from the app-wide depot index; tabs must not rescan the game folder. */
     private fun scanLiveryCarAssets(liveryEntry: GameDataFile, carFolder: String): List<GameDataFile> {
