@@ -994,14 +994,15 @@ class MainActivity : Activity() {
             recreate()
         }
         appPreferencesCard.addView(themePreferenceButton, matchWrap(top = 10))
-        lateinit var hapticsPreferenceButton: TextView
-        hapticsPreferenceButton = actionButton(
+        val hapticsButtonRef = arrayOfNulls<TextView>(1)
+        val hapticsPreferenceButton = actionButton(
             if (preferences.getBoolean("haptics_enabled", true)) "Disable haptic feedback" else "Enable haptic feedback"
         ) {
             val next = !preferences.getBoolean("haptics_enabled", true)
             preferences.edit().putBoolean("haptics_enabled", next).apply()
-            hapticsPreferenceButton.text = if (next) "Disable haptic feedback" else "Enable haptic feedback"
+            hapticsButtonRef[0]?.text = if (next) "Disable haptic feedback" else "Enable haptic feedback"
         }
+        hapticsButtonRef[0] = hapticsPreferenceButton
         appPreferencesCard.addView(hapticsPreferenceButton, matchWrap(top = 8))
         addSection(settingsPage, "DEPOT INDEX SETTINGS")
         val settingsCard = card(settingsPage)
