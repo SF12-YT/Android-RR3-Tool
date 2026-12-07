@@ -105,68 +105,17 @@ internal object NativeBridge {
 
     external fun nativeInspectRr3Points(input: ByteArray): String
 
+    external fun nativeCreateRr3CarPackage(
+        assetRoot: String, assetPaths: Array<String>, donor: String, folder: String,
+        make: String, makeKey: String, model: String, outputRoot: String,
+        exteriorModelPath: String, interiorModelPath: String
+    ): String
+
     /** Lists installed cars from RR3's cardesc and appearance registries. */
     external fun nativeInspectRr3CarCatalogue(
         assetPaths: Array<String>,
         assetData: Array<ByteArray>
     ): String
-
-    /** Creates a native Monkey Tool model/texture session for the software viewer. */
-    external fun nativeCreateRr3Viewer(
-        modelPath: String,
-        dataFolder: String,
-        model: ByteArray,
-        assetPaths: Array<String>,
-        assetData: Array<ByteArray>
-    ): String
-
-    /** Renders a frame with Monkey Tool's own camera and software rasteriser. */
-    external fun nativeRenderRr3ViewerFrame(
-        handle: Long,
-        width: Int,
-        height: Int,
-        yaw: Float,
-        pitch: Float,
-        zoom: Float,
-        preview: Boolean
-    ): ByteArray?
-
-    /** Creates GPU buffers and uploads model textures on the current OpenGL ES thread. */
-    external fun nativeInitRr3ViewerGl(handle: Long): String
-
-    /** Draws the prepared RR3 model directly into the current OpenGL framebuffer. */
-    external fun nativeDrawRr3ViewerGl(
-        handle: Long,
-        width: Int,
-        height: Int,
-        yaw: Float,
-        pitch: Float,
-        zoom: Float
-    )
-
-    /** Releases GL objects while the viewer's EGL context is current. */
-    external fun nativeReleaseRr3ViewerGl(handle: Long)
-
-    /** Updates preview camera pan and vertical field of view. */
-    external fun nativeUpdateRr3ViewerCamera(handle: Long, panX: Float, panY: Float, fovY: Float)
-
-    /** Sets an explicit camera eye and look-at point in model-space units. */
-    external fun nativeSetRr3ViewerCameraPose(
-        handle: Long,
-        eyeX: Float, eyeY: Float, eyeZ: Float,
-        targetX: Float, targetY: Float, targetZ: Float,
-        enabled: Boolean
-    )
-
-    /** Uploads a decoded RGBA equirectangular panorama to the current GLES context. */
-    external fun nativeSetRr3ViewerEnvironment(handle: Long, width: Int, height: Int, rgba: ByteArray)
-
-    /** Enables or disables the uploaded panorama background. */
-    external fun nativeUpdateRr3ViewerEnvironment(handle: Long, enabled: Boolean)
-
-    external fun nativeFreeRr3Viewer(handle: Long)
-
-    external fun nativeGetRr3ViewerError(): String
 
     external fun nativeUpdateRr3Points(
         input: ByteArray,
