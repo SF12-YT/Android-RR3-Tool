@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_preview:
-        description: "Publish the signed preview APK as a prerelease in this private repository"
+        description: "Publish the signed preview APK as a prerelease in this repository"
         required: true
         default: false
         type: boolean
@@ -74,12 +74,13 @@ jobs:
       - name: Verify signatures on every generated APK
         run: |
           set -euo pipefail
-          shopt -s globstar nullglob
-          apks=(app/build/outputs/apk/**/*.apk)
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$APKSIGNER" || { echo "::error::apksigner not found at $APKSIGNER"; exit 1; }
+          mapfile -d '' apks < <(find app/build/outputs/apk -type f -name '*.apk' -print0)
           test "${#apks[@]}" -gt 0 || { echo "::error::No APKs were produced"; exit 1; }
           for apk in "${apks[@]}"; do
             echo "Verifying $apk"
-            apksigner verify --verbose --print-certs "$apk"
+            "$APKSIGNER" verify --verbose --print-certs "$apk"
           done
 
       - name: Upload signed APKs
