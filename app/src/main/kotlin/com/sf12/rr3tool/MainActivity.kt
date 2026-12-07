@@ -6304,7 +6304,7 @@ class MainActivity : Activity() {
         val folder = draft.folder.trim().lowercase(Locale.ROOT)
         val donorFolder = draft.donorFolder.trim().replace('\\', '/').trim('/').lowercase(Locale.ROOT)
         val modelPrefix = "vehicles/$folder/"
-        val liveryPrefix = "vehicles/livery/$folder/"
+        val liveryDefinitionPath = "vehicles/data/liveries/$folder.liveries.bin.nct"
         val donorPrefix = "vehicles/$donorFolder/"
         val donorAssets = files.count { normalPath(it).startsWith(donorPrefix) }
         val carDataCount = files.count {
@@ -6320,7 +6320,7 @@ class MainActivity : Activity() {
         val gametextPresent = files.any { normalPath(it) == "gametext.txt" }
         val modelCollision = files.any { normalPath(it).startsWith(modelPrefix) } ||
             rr3IndexedCars.any { it.modelFolder.equals(folder, true) || it.dataFolder.equals(folder, true) }
-        val liveryCollision = files.any { normalPath(it).startsWith(liveryPrefix) }
+        val liveryCollision = files.any { normalPath(it) == liveryDefinitionPath }
         val dataCollision = files.any {
             val path = normalPath(it)
             path.substringBeforeLast('/', "") == "vehicles/data" &&
@@ -6335,7 +6335,7 @@ class MainActivity : Activity() {
         if (!donorIndexed) errors += "The selected donor data file is no longer in the current index."
         if (donorAssets == 0) errors += "No files were indexed under vehicles/$donorFolder/."
         if (modelCollision) errors += "The destination model folder or catalogue mapping already exists."
-        if (liveryCollision) errors += "The destination livery folder already exists."
+        if (liveryCollision) errors += "The destination livery definition already exists."
         if (dataCollision) errors += "A vehicle data file already uses the destination folder name."
 
         if (errors.isNotEmpty()) {
