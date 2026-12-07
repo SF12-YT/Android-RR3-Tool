@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_preview:
-        description: "Publish the built APK as a prerelease in this private repository"
+        description: "Publish the signed preview APK as a prerelease in this private repository"
         required: true
         default: false
         type: boolean
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  debug-apk:
+  android-apks:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source and Monkey Tool submodule
@@ -46,10 +46,51 @@ jobs:
         with:
           gradle-version: "9.6.0"
 
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Prepare and validate personal release keystore
+        env:
+          RI_KEYSTORE: ${{ secrets.RI_KEYSTORE }}
+          RI_PWD: ${{ secrets.RI_PWD }}
+          RI_ALIAS: ${{ secrets.RI_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$RI_KEYSTORE" || { echo "::error::Missing RI_KEYSTORE secret (base64-encoded JKS/PKCS12 file)"; exit 1; }
+          test -n "$RI_PWD" || { echo "::error::Missing RI_PWD secret"; exit 1; }
+          test -n "$RI_ALIAS" || { echo "::error::Missing RI_ALIAS secret"; exit 1; }
+          printf '%s' "$RI_KEYSTORE" | base64 --decode > app/release-key.jks
+          test -s app/release-key.jks
+          keytool -list -keystore app/release-key.jks -storepass "$RI_PWD" -alias "$RI_ALIAS" >/dev/null
+          echo "Personal release keystore decoded and validated."
 
-      - name: Publish preview APK
+      - name: Build every APK variant with the personal signing key
+        env:
+          RI_PWD: ${{ secrets.RI_PWD }}
+          RI_PWD2: ${{ secrets.RI_PWD2 }}
+          RI_ALIAS: ${{ secrets.RI_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$RI_PWD2" || { echo "::error::Missing RI_PWD2 secret"; exit 1; }
+          gradle assembleDebug assembleRelease
+
+      - name: Verify signatures on every generated APK
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/**/*.apk)
+          test "${#apks[@]}" -gt 0 || { echo "::error::No APKs were produced"; exit 1; }
+          for apk in "${apks[@]}"; do
+            echo "Verifying $apk"
+            apksigner verify --verbose --print-certs "$apk"
+          done
+
+      - name: Upload signed APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: rr3-signed-apks
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish signed preview APK
         if: (github.event_name == 'workflow_dispatch' && inputs.publish_preview == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-apk]'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,4 +100,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --prerelease \
             --title "Android RR3 Tool preview $GITHUB_RUN_NUMBER" \
-            --notes "Preview APK built from commit $GITHUB_SHA. This is an early development build."
+            --notes "Signed preview APK built from commit $GITHUB_SHA. This is an early development build."
