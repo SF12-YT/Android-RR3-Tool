@@ -50,19 +50,24 @@ internal object GameDataBrowser {
         val root = rootPath.trimEnd('/')
         val result = ArrayList<GameDataFile>()
         for (rawLine in listing.lineSequence()) {
-            val absolutePath = rawLine.trim()
+            val line = rawLine.trimEnd('\r')
+            if (line.isEmpty()) continue
+            // Root and Shizuku emit a size<TAB>absolute-path record. Keep
+            // accepting the old path-only format so cached/older services
+            // remain readable while their index is refreshed.
+            val separator = line.indexOf('\t')
+            val reportedSize = if (separator > 0) line.substring(0, separator).toLongOrNull() else null
+            val absolutePath = if (reportedSize != null) line.substring(separator + 1) else line.trim()
             if (absolutePath.isEmpty() || !absolutePath.startsWith(root + "/")) continue
             val relativePath = absolutePath.removePrefix(root + "/")
             if (relativePath.isEmpty()) continue
             val name = relativePath.substringAfterLast('/')
-            val effectiveName = name.removeSuffixIgnoreCase(".bin")
-                .removeSuffixIgnoreCase(".z")
             result.add(
                 GameDataFile(
                     name = name,
                     relativePath = relativePath,
                     uri = null,
-                    sizeBytes = -1L,
+                    sizeBytes = reportedSize ?: -1L,
                     rootPath = absolutePath,
                     depotRootPath = root,
                     isShizuku = useShizuku

@@ -40,8 +40,10 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         Thread({
             ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
                 depot.walkTopDown().filter { it.isFile }.forEach { file ->
-                    output.write(file.canonicalPath.toByteArray(StandardCharsets.UTF_8))
-                    output.write('\n'.code)
+                    // Include length with each path so the Android index can
+                    // show byte sizes without opening every asset.
+                    val record = file.length().toString() + "\t" + file.canonicalPath + "\n"
+                    output.write(record.toByteArray(StandardCharsets.UTF_8))
                 }
             }
         }, "rr3-shizuku-list").apply { isDaemon = true }.start()

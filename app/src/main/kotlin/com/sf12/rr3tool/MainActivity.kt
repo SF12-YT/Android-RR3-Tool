@@ -58,6 +58,12 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
     private data class CareerTextPage(val label: String, val text: String)
+    private data class CareerTextSearchHit(
+        val pageIndex: Int,
+        val start: Int,
+        val end: Int,
+        val lineNumber: Long
+    )
     private data class NewCarDraft(val donor: GameDataFile, val donorFolder: String, val folder: String, val make: String, val makeKey: String, val model: String, var exteriorModel: File? = null, var interiorModel: File? = null)
     private data class DetachedToolView(
         val view: View,
@@ -172,6 +178,91 @@ class MainActivity : Activity() {
                 rows.joinToString("\n")
             )
         }
+        @Synchronized
+        fun findMatch(
+            query: String,
+            startPage: Int,
+            startOffset: Int,
+            forward: Boolean,
+            pageOverrides: List<String>
+        ): CareerTextSearchHit? {
+            if (query.isEmpty()) return null
+            var pageIndex = 0
+            var recordNumber = 0L
+            var pageFirstRecord = 1L
+            var currentType = ""
+            val rows = ArrayList<String>(pageSize)
+            var preferredHit: CareerTextSearchHit? = null
+            var wrappedHit: CareerTextSearchHit? = null
+
+            fun findInPage(content: String, from: Int, backwards: Boolean): Int {
+                return if (backwards) {
+                    if (from < 0) -1 else content.lastIndexOf(query, from.coerceAtMost(content.length), ignoreCase = true)
+                } else {
+                    content.indexOf(query, from.coerceIn(0, content.length), ignoreCase = true)
+                }
+            }
+
+            fun inspectPage() {
+                if (rows.isEmpty()) return
+                val content = pageOverrides.getOrNull(pageIndex) ?: rows.joinToString("\n")
+                val from = if (pageIndex == startPage) startOffset else if (forward) 0 else content.length
+                val position = findInPage(content, from, backwards = !forward)
+                if (position >= 0) {
+                    val hit = CareerTextSearchHit(
+                        pageIndex,
+                        position,
+                        position + query.length,
+                        pageFirstRecord + content.substring(0, position).count { it == '\n' }
+                    )
+                    if (forward) {
+                        if (pageIndex >= startPage) {
+                            if (preferredHit == null) preferredHit = hit
+                        } else if (wrappedHit == null) {
+                            wrappedHit = hit
+                        }
+                    } else {
+                        if (pageIndex <= startPage) preferredHit = hit
+                        else wrappedHit = hit
+                    }
+                }
+                if (pageIndex == startPage && position < 0) {
+                    val wrappedPosition = findInPage(
+                        content, if (forward) 0 else content.length, backwards = !forward
+                    )
+                    if (wrappedPosition >= 0 && wrappedHit == null) {
+                        wrappedHit = CareerTextSearchHit(
+                            pageIndex,
+                            wrappedPosition,
+                            wrappedPosition + query.length,
+                            pageFirstRecord + content.substring(0, wrappedPosition).count { it == '\n' }
+                        )
+                    }
+                }
+                pageIndex++
+                rows.clear()
+            }
+
+            sourceFile.bufferedReader(Charsets.UTF_8).use { source ->
+                while (true) {
+                    val line = source.readLine() ?: break
+                    if (line.isBlank() || line.startsWith("#")) continue
+                    val type = line.substringBefore('\t')
+                    if (rows.isNotEmpty() && (type != currentType || rows.size >= pageSize)) {
+                        inspectPage()
+                    }
+                    if (rows.isEmpty()) {
+                        currentType = type
+                        pageFirstRecord = recordNumber + 1L
+                    }
+                    rows.add(line)
+                    recordNumber++
+                }
+            }
+            inspectPage()
+            return preferredHit ?: wrappedHit
+        }
+
         private fun takeNextRecord(): String? {
             pendingLine?.let {
                 pendingLine = null
@@ -332,6 +423,8 @@ class MainActivity : Activity() {
     private lateinit var loadSaveButton: TextView
     private var currentSavePayload: JSONObject? = null
     private var saveWriteInProgress = false
+    private val pendingSaveEdits = linkedMapOf<String, String>()
+    private lateinit var savePendingContainer: LinearLayout
     private var pendingTransformedData: ByteArray? = null
     private var pendingTransformedFile: File? = null
     private var pendingTransformedSize: Long = 0L
@@ -708,7 +801,7 @@ class MainActivity : Activity() {
         saveCard.addView(text("RR3 save location", 17, UiPalette.text, bold = true), matchWrap())
         saveCard.addView(
             text(
-                "Choose the folder containing character.2.dat. The original save is backed up before every write.",
+                "Choose the folder containing character.2.dat. A verified backup pair is created for each applied batch.",
                 13,
                 UiPalette.textMuted
             ),
@@ -742,6 +835,10 @@ class MainActivity : Activity() {
             UiPalette.textMuted
         )
         saveCard.addView(saveStatus, matchWrap(top = 10))
+        savePendingContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        saveCard.addView(savePendingContainer, matchWrap(top = 10))
         saveFieldsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -2127,7 +2224,7 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=$(stat -c %s \"$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"$size\" \"$file\"; done' sh {} +")
                     }
                     GameDataBrowser.fromRootListing(
                         rootPath, listing, useShizuku = backend == "shizuku"
@@ -2222,11 +2319,25 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -print")
+                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=$(stat -c %s \"$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"$size\" \"$file\"; done' sh {} +")
                     }
                     GameDataBrowser.fromRootListing(
                         rootPath, listing, useShizuku = backend == "shizuku"
                     )
+                }
+                val discoveredByPath = discovered.associateBy {
+                    it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                }
+                var refreshedMetadataCount = 0
+                val refreshedExisting = indexedGameFiles.map { old ->
+                    val key = old.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                    val fresh = discoveredByPath[key]
+                    if (fresh != null && old.sizeBytes != fresh.sizeBytes) {
+                        refreshedMetadataCount++
+                        old.copy(sizeBytes = fresh.sizeBytes)
+                    } else {
+                        old
+                    }
                 }
                 val knownPaths = indexedGameFiles.map {
                     it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
@@ -2234,7 +2345,7 @@ class MainActivity : Activity() {
                 val newFiles = discovered.filter {
                     it.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) !in knownPaths
                 }
-                val merged = (indexedGameFiles + newFiles).sortedBy {
+                val merged = (refreshedExisting + newFiles).sortedBy {
                     it.relativePath.lowercase(Locale.ROOT)
                 }
                 val newCarPaths = newFiles.asSequence()
@@ -2261,7 +2372,11 @@ class MainActivity : Activity() {
                     renderLiveryCarChoices()
                                         renderCarEditorIndexedChoices()
                     settingsIndexStatus.text = if (newFiles.isEmpty()) {
-                        "No new files found. The existing ${indexedGameFiles.size}-file index was kept."
+                        if (refreshedMetadataCount > 0) {
+                            "No new files found. Refreshed size metadata for $refreshedMetadataCount existing file(s)."
+                        } else {
+                            "No new files found. The existing ${indexedGameFiles.size}-file index was unchanged."
+                        }
                     } else {
                         "Added ${newFiles.size} new file(s). The index now contains ${indexedGameFiles.size} files. ${catalogue.second}"
                     }
@@ -3014,6 +3129,20 @@ class MainActivity : Activity() {
             )
         }
     }
+    private fun liveryReferenceProblem(reference: String): String? {
+        val normalized = reference.trim().replace('\\', '/')
+        if (normalized.isEmpty()) return null
+        if (normalized.startsWith("/") || normalized.split('/').any { it == "." || it == ".." }) {
+            return "invalid relative depot path"
+        }
+        if (indexedGameFiles.isEmpty()) return "the depot is not indexed"
+        val present = indexedGameFiles.any {
+            it.relativePath.replace('\\', '/').trimStart('/')
+                .equals(normalized.trimStart('/'), ignoreCase = true)
+        }
+        return if (present) null else "not found in the current depot index"
+    }
+
     private fun showEditLiveryEntryDialog(liveryIndex: Int, target: LinearLayout) {
         val entry = selectedLiveryEntry ?: run {
             liveryStatus.text = "Select a car livery list first."
@@ -3052,12 +3181,42 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save entry", null)
             .create()
+        var unverifiedLiveryReferencesConfirmed = false
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val driver = driverInput.text.toString().trim()
                 val swatch = swatchInput.text.toString().trim()
                 if (driver.length > 1024 || swatch.length > 1024) {
                     liveryStatus.text = "Driver and swatch fields must be at most 1024 characters."
+                    return@setOnClickListener
+                }
+                val unsafe = listOf(driver, swatch).filter {
+                    liveryReferenceProblem(it) == "invalid relative depot path"
+                }
+                if (unsafe.isNotEmpty()) {
+                    liveryStatus.text = "Driver and swatch references must be relative depot paths without . or .. segments."
+                    return@setOnClickListener
+                }
+                val unverified = listOf("Driver suit" to driver, "Preview image" to swatch)
+                    .mapNotNull { (label, reference) ->
+                        if (reference.isNotBlank() && liveryReferenceProblem(reference) != null) {
+                            "$label: $reference"
+                        } else null
+                    }
+                if (unverified.isNotEmpty() && !unverifiedLiveryReferencesConfirmed) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Unverified livery asset references")
+                        .setMessage(
+                            "These references were not found in the current depot index:\n" +
+                                unverified.joinToString("\n") +
+                                "\n\nSaving them may leave this livery pointing at a missing asset."
+                        )
+                        .setNegativeButton("Review", null)
+                        .setPositiveButton("Save anyway") { _, _ ->
+                            unverifiedLiveryReferencesConfirmed = true
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                        }
+                        .show()
                     return@setOnClickListener
                 }
                 val meshes = ArrayList<Int>()
@@ -4034,10 +4193,10 @@ class MainActivity : Activity() {
         val isWrapped = lower.endsWith(".z") || lower.endsWith(".bin")
         if (isWrapped) actions.add("Unwrap RR3 container and export")
         if (lower == "camtweaks.dat") actions.add("Edit camera tweaks")
-        if (lower == "events.dat.nct") actions.add("Inspect RR3 career data")
+        if (lower == "events.dat.nct" || lower == "events.dat") actions.add("Inspect RR3 career data")
         if (entry.relativePath.replace('\\', '/').lowercase().startsWith("tracks/data/") && lower.endsWith(".bin.nct")) actions.add("Inspect RR3 track data")
         if (lower.matches(Regex("""\d+_.+\.bin\.nct"""))) actions.add("Open in RR3 car editor")
-        if (lower.endsWith(".bin") || effectiveName.endsWith(".nct") ||
+        if (lower == "events.dat" || lower.endsWith(".bin") || effectiveName.endsWith(".nct") ||
             effectiveName.endsWith(".gui") || effectiveName.endsWith(".xml")) {
             actions.add("Decode / encode RR3 data")
         }
@@ -4154,6 +4313,43 @@ class MainActivity : Activity() {
     private fun decodeGameDataFile(entry: GameDataFile) {
         gameFilesStatus.text = "Decoding ${entry.relativePath}…"
         val fileExtension = entry.name.substringAfterLast('.', "").lowercase()
+        if (entry.name.equals("events.dat", ignoreCase = true) ||
+            entry.name.equals("events.dat.nct", ignoreCase = true)
+        ) {
+            Thread {
+                val sourceFile = newCacheFile("rr3-events-source")
+                val outputFile = newCacheFile("rr3-events-plain", ".dat")
+                try {
+                    copyGameFileToFile(entry, sourceFile)
+                    val detail = decodeCareerFile(sourceFile, entry.name, outputFile)
+                    pendingTransformedData = null
+                    pendingTransformedFile?.delete()
+                    pendingTransformedFile = outputFile
+                    pendingTransformedSize = outputFile.length()
+                    pendingTransformedName = "events.dat"
+                    pendingOutputForDataEditor = false
+                    pendingOutputForBrowser = true
+                    pendingOutputForCarEditor = false
+                    runOnUiThread {
+                        gameFilesStatus.text = detail + " Choose an output file."
+                        launchRr3OutputPicker()
+                    }
+                } catch (error: Exception) {
+                    outputFile.delete()
+                    runOnUiThread {
+                        gameFilesStatus.text = error.message ?: "Could not decode the RR3 career file."
+                    }
+                } catch (error: OutOfMemoryError) {
+                    outputFile.delete()
+                    runOnUiThread {
+                        gameFilesStatus.text = "Android ran out of memory while processing events.dat. The depot original was not changed."
+                    }
+                } finally {
+                    sourceFile.delete()
+                }
+            }.start()
+            return
+        }
         if (fileExtension == "nct") {
             Thread {
                 val outputFile = newCacheFile("rr3-decoded")
@@ -6215,7 +6411,20 @@ class MainActivity : Activity() {
         Thread {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
-                val size = transformGameFileToCache(entry, plainFile)
+                val size = if (entry.name.equals("events.dat", ignoreCase = true) ||
+                    entry.name.equals("events.dat.nct", ignoreCase = true)
+                ) {
+                    val sourceFile = newCacheFile("rr3-career-inspect-source")
+                    try {
+                        copyGameFileToFile(entry, sourceFile)
+                        decodeCareerFile(sourceFile, entry.name, plainFile)
+                        plainFile.length()
+                    } finally {
+                        sourceFile.delete()
+                    }
+                } else {
+                    transformGameFileToCache(entry, plainFile)
+                }
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerFile(plainFile.absolutePath))
                 if (!payload.optBoolean("ok")) {
                     throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
@@ -6845,8 +7054,8 @@ class MainActivity : Activity() {
                     val firstPage = pager.readNextPage() ?: ""
                     plainTextHandedToEditor = true
                     runOnUiThread {
-                        dataEditorStatus.text = "Opened $name as a section-loaded text file."
-                        showSectionedTextFileEditor(
+                        dataEditorStatus.text = "Opened $name as one continuous virtualised document. Find searches the entire file."
+                        showPagedTextEditorInline(
                             name, plainTextFile, pager, firstPage,
                             encodeGameText = needsGameTextEncoding
                         )
@@ -7239,6 +7448,10 @@ class MainActivity : Activity() {
         var reachedEnd = false
         var building = false
         var closed = false
+        var activeCareerHit: CareerTextSearchHit? = null
+        var findGeneration = 0
+        val findHandler = Handler(Looper.getMainLooper())
+        var pendingCareerFind: Runnable? = null
         var buildButton: TextView? = null
         var closeButton: TextView? = null
         val help = text(
@@ -7272,6 +7485,30 @@ class MainActivity : Activity() {
             )
         }
         val loadStatus = text("Scroll to load more of the file…", 11, UiPalette.accent)
+        val findInput = editBox("Find across all series, tiers and events…", "", numeric = false).apply {
+            setSingleLine(true)
+        }
+        val findStatus = text("Find searches the complete career file, including unloaded sections.", 10, UiPalette.textSecondary)
+        val findPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(UiPalette.surface, dp(11).toFloat())
+        }
+        val findControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val previousFind = actionButton("Prev") { }
+        val nextFind = actionButton("Next") { }
+        findControls.addView(findInput, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+            marginEnd = dp(5)
+        })
+        findControls.addView(previousFind, LinearLayout.LayoutParams(dp(68), dp(44)).apply {
+            marginEnd = dp(5)
+        })
+        findControls.addView(nextFind, LinearLayout.LayoutParams(dp(68), dp(44)))
+        findPanel.addView(findControls, matchWrap())
+        findPanel.addView(findStatus, matchWrap(top = 5))
         fun addPage(page: CareerTextPage) {
             val rowEditor = EditText(this).apply {
                 setText(page.text)
@@ -7303,13 +7540,23 @@ class MainActivity : Activity() {
             }
             if (closed) return
             closed = true
+            pendingCareerFind?.let(findHandler::removeCallbacks)
+            findGeneration++
             pager.close()
             sourcePlainFile.delete()
             workingTextFile.delete()
             closeDataEditorScreen()
         }
-        fun loadNextSection() {
-            if (isLoadingPage || reachedEnd || building || closed) return
+        val pendingPageLoadCallbacks = mutableListOf<() -> Unit>()
+        fun loadNextSection(onLoaded: (() -> Unit)? = null) {
+            if (isLoadingPage) {
+                onLoaded?.let(pendingPageLoadCallbacks::add)
+                return
+            }
+            if (reachedEnd || building || closed) {
+                onLoaded?.invoke()
+                return
+            }
             isLoadingPage = true
             loadStatus.text = "Loading more career data…"
             Thread {
@@ -7319,6 +7566,8 @@ class MainActivity : Activity() {
                     nextPage = pager.readNextPage()
                 } catch (e: Exception) {
                     failure = e.message ?: "Could not read the next part of the file."
+                } catch (e: OutOfMemoryError) {
+                    failure = "Android ran out of memory while loading the next career section."
                 }
                 runOnUiThread {
                     isLoadingPage = false
@@ -7331,19 +7580,127 @@ class MainActivity : Activity() {
                         loadStatus.text = "End of file."
                     } else {
                         addPage(nextPage!!)
-                        loadStatus.text = "Keep scrolling; more text will load automatically."
-                        editorScroll.post {
-                            val child = editorScroll.getChildAt(0)
-                            if (child != null &&
-                                editorScroll.scrollY + editorScroll.height >= child.height - dp(600)
-                            ) {
-                                loadNextSection()
-                            }
+                        loadStatus.text = "Keep scrolling; more text is loaded automatically."
+                    }
+                    onLoaded?.invoke()
+                    val queued = pendingPageLoadCallbacks.toList()
+                    pendingPageLoadCallbacks.clear()
+                    queued.forEach { it.invoke() }
+                    editorScroll.post {
+                        val child = editorScroll.getChildAt(0)
+                        if (child != null &&
+                            editorScroll.scrollY + editorScroll.height >= child.height - dp(600)
+                        ) {
+                            loadNextSection()
                         }
                     }
                 }
             }.start()
         }
+        fun ensureCareerPageLoaded(pageIndex: Int, onReady: () -> Unit) {
+            if (pageEditors.size > pageIndex) {
+                onReady()
+                return
+            }
+            if (closed) return
+            if (reachedEnd) {
+                findStatus.text = "The requested career section could not be loaded."
+                return
+            }
+            loadNextSection { ensureCareerPageLoaded(pageIndex, onReady) }
+        }
+        fun performCareerFind(forward: Boolean, restart: Boolean) {
+            if (closed || building) return
+            if (isLoadingPage) {
+                findStatus.text = "A career section is loading. Try again when it finishes."
+                return
+            }
+            val query = findInput.text.toString()
+            if (query.isEmpty()) {
+                activeCareerHit = null
+                findStatus.text = "Enter text to find throughout the career file."
+                return
+            }
+            val generation = ++findGeneration
+            val current = activeCareerHit
+            val startPage = if (restart || current == null) {
+                if (forward) 0 else Int.MAX_VALUE
+            } else current.pageIndex
+            val startOffset = if (restart || current == null) {
+                if (forward) 0 else Int.MAX_VALUE
+            } else {
+                if (forward) current.end else current.start - 1
+            }
+            val overrides = pageEditors.map { it.text.toString() }
+            findStatus.text = "Searching all series, tiers and events…"
+            Thread {
+                val found = try {
+                    pager.findMatch(query, startPage, startOffset, forward, overrides)
+                } catch (error: Exception) {
+                    null
+                }
+                runOnUiThread {
+                    if (closed || generation != findGeneration) return@runOnUiThread
+                    if (found == null) {
+                        activeCareerHit = null
+                        findStatus.text = "No match found throughout the career file."
+                        return@runOnUiThread
+                    }
+                    ensureCareerPageLoaded(found.pageIndex) {
+                        if (closed || generation != findGeneration) return@ensureCareerPageLoaded
+                        val editor = pageEditors.getOrNull(found.pageIndex)
+                        if (editor == null) {
+                            findStatus.text = "Could not display the matching career section."
+                            return@ensureCareerPageLoaded
+                        }
+                        val safeStart = found.start.coerceIn(0, editor.text.length)
+                        val safeEnd = found.end.coerceIn(safeStart, editor.text.length)
+                        if (safeStart >= safeEnd) {
+                            findStatus.text = "The matching text changed while Find was navigating."
+                            return@ensureCareerPageLoaded
+                        }
+                        activeCareerHit = found.copy(start = safeStart, end = safeEnd)
+                        editor.requestFocus()
+                        editor.setSelection(safeStart, safeEnd)
+                        editor.post {
+                            val layout = editor.layout ?: return@post
+                            val lineTop = layout.getLineTop(layout.getLineForOffset(safeStart))
+                            editorScroll.smoothScrollTo(
+                                0,
+                                (editor.top + lineTop - editorScroll.height / 3).coerceAtLeast(0)
+                            )
+                        }
+                        findStatus.text = "Match at line ${found.lineNumber} · section ${found.pageIndex + 1}. Prev/Next wrap through the entire file."
+                    }
+                }
+            }.start()
+        }
+        previousFind.setOnClickListener {
+            pendingCareerFind?.let(findHandler::removeCallbacks)
+            performCareerFind(forward = false, restart = activeCareerHit == null)
+        }
+        nextFind.setOnClickListener {
+            pendingCareerFind?.let(findHandler::removeCallbacks)
+            performCareerFind(forward = true, restart = activeCareerHit == null)
+        }
+        findInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                pendingCareerFind?.let(findHandler::removeCallbacks)
+                activeCareerHit = null
+                findGeneration++
+                if (s.isNullOrBlank()) {
+                    findStatus.text = "Find searches the complete career file, including unloaded sections."
+                } else {
+                    findStatus.text = "Ready to search the complete career file…"
+                    val task = Runnable { performCareerFind(forward = true, restart = true) }
+                    pendingCareerFind = task
+                    findHandler.postDelayed(task, 400L)
+                }
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
         fun buildOutput() {
             if (isLoadingPage || building || closed) {
                 loadStatus.text = "Wait for the current loading operation to finish."
@@ -7431,7 +7788,7 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(help, matchWrap(bottom = 8))
-            refreshFindResults = addPagedTextFindControls(this, pageEditors, editorScroll)
+            addView(findPanel, matchWrap(bottom = 6))
             addView(
                 editorScroll,
                 LinearLayout.LayoutParams(
@@ -8391,17 +8748,118 @@ class MainActivity : Activity() {
         }
         return uri.lastPathSegment ?: "rr3-data.bin"
     }
+    private fun rr3CareerHeaderVersion(file: File): Long? {
+        if (!file.isFile || file.length() < 8L) return null
+        val header = ByteArray(8)
+        FileInputStream(file).use { input ->
+            var offset = 0
+            while (offset < header.size) {
+                val count = input.read(header, offset, header.size - offset)
+                if (count < 0) break
+                offset += count
+            }
+        }
+        if (String(header.copyOfRange(0, 4), Charsets.US_ASCII) != "RRCE") return null
+        return (header[4].toLong() and 0xffL) or
+            ((header[5].toLong() and 0xffL) shl 8) or
+            ((header[6].toLong() and 0xffL) shl 16) or
+            ((header[7].toLong() and 0xffL) shl 24)
+    }
+
+    private fun decodeCareerFile(sourceFile: File, sourceName: String, outputFile: File): String {
+        val isNctNamed = sourceName.equals("events.dat.nct", ignoreCase = true)
+        if (isNctNamed) {
+            val decodedSize = FileInputStream(sourceFile).use { input ->
+                FileOutputStream(outputFile).use { output -> transformNctStream(input, output) }
+            }
+            if (decodedSize != sourceFile.length()) {
+                throw IllegalStateException(
+                    "The NCT stream produced $decodedSize bytes from a ${sourceFile.length()}-byte events.dat.nct source."
+                )
+            }
+        } else {
+            sourceFile.copyTo(outputFile, overwrite = true)
+        }
+
+        var version = rr3CareerHeaderVersion(outputFile)
+        var usedFallback = false
+        if (version == null && !isNctNamed) {
+            val fallback = newCacheFile("rr3-events-nct-fallback", ".dat")
+            try {
+                val decodedSize = FileInputStream(sourceFile).use { input ->
+                    FileOutputStream(fallback).use { output -> transformNctStream(input, output) }
+                }
+                val fallbackVersion = rr3CareerHeaderVersion(fallback)
+                if (decodedSize == sourceFile.length() && fallbackVersion != null) {
+                    if (outputFile.exists() && !outputFile.delete()) {
+                        throw IllegalStateException("Could not replace the temporary events.dat copy.")
+                    }
+                    if (!fallback.renameTo(outputFile)) {
+                        FileInputStream(fallback).use { input ->
+                            FileOutputStream(outputFile).use { output -> input.copyTo(output, 256 * 1024) }
+                        }
+                    }
+                    version = fallbackVersion
+                    usedFallback = true
+                }
+            } finally {
+                fallback.delete()
+            }
+        }
+
+        if (version == null) {
+            outputFile.delete()
+            throw IllegalStateException(
+                "This file did not decode to the RR3 career signature (RRCE). " +
+                    "The source was not changed. A plain events.dat must already start with RRCE; " +
+                    "events.dat.nct is decoded with the NCT stream before that check."
+            )
+        }
+        val versionLabel = "RRCE version 0x" + version.toString(16).uppercase(Locale.ROOT)
+        return when {
+            isNctNamed -> "Decoded events.dat.nct · $versionLabel · ${outputFile.length()} bytes."
+            usedFallback -> "Decoded encrypted events.dat · $versionLabel · ${outputFile.length()} bytes."
+            else -> "events.dat was already plaintext · $versionLabel · ${outputFile.length()} bytes. No cipher transform was applied."
+        }
+    }
+
     private fun transformRr3File(uri: Uri) {
         dataStatus.text = "Reading RR3 data file…"
         Thread {
             try {
                 val name = displayName(uri)
-                val lower = name.lowercase()
+                val lower = name.lowercase(Locale.ROOT)
+                if (lower == "events.dat" || lower == "events.dat.nct") {
+                    val sourceFile = newCacheFile("rr3-events-source")
+                    val outputFile = newCacheFile("rr3-events-plain", ".dat")
+                    try {
+                        copyUriToFile(uri, sourceFile)
+                        val detail = decodeCareerFile(sourceFile, name, outputFile)
+                        pendingTransformedData = null
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = outputFile
+                        pendingTransformedSize = outputFile.length()
+                        pendingOutputForDataEditor = false
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        pendingTransformedName = "events.dat"
+                        runOnUiThread {
+                            dataStatus.text = detail + " Choose where to save the decoded file."
+                            launchRr3OutputPicker()
+                        }
+                    } catch (error: Exception) {
+                        outputFile.delete()
+                        throw error
+                    } finally {
+                        sourceFile.delete()
+                    }
+                    return@Thread
+                }
                 val extension = name.substringAfterLast('.', "").lowercase()
                 val isGameText = extension == "txt" &&
                     (lower == "gametext.txt" ||
                         (lower.startsWith("text_") && lower.length > 9))
-                if (extension !in setOf("nct", "bin", "gui", "xml") && !isGameText) {
+                if (extension !in setOf("nct", "bin", "gui", "xml") && !isGameText && lower != "events.dat") {
                     throw IllegalArgumentException("Choose .nct/.bin/.gui/.xml or RR3 gametext/text_<language>.txt.")
                 }
                 if (isGameText) {
@@ -8928,6 +9386,10 @@ class MainActivity : Activity() {
         }.start()
     }
     private fun loadRr3Save() {
+        if (pendingSaveEdits.isNotEmpty()) {
+            saveStatus.text = "Apply or discard the staged changes before loading another save copy."
+            return
+        }
         val rootDir = preferences.getString("save_root_dir", null)
         val stored = preferences.getString("save_tree", null)
         if (rootDir.isNullOrBlank() && stored.isNullOrBlank()) {
@@ -8958,6 +9420,7 @@ class MainActivity : Activity() {
                     throw IllegalStateException(json.optString("error", "Could not read the RR3 save."))
                 }
                 runOnUiThread {
+                    pendingSaveEdits.clear()
                     saveStatus.text = "Save loaded. Calibrate hidden values once using the values shown in-game."
                     renderSavePayload(json)
                 }
@@ -9028,8 +9491,64 @@ class MainActivity : Activity() {
     private fun renderSavePayload(payload: JSONObject) {
         currentSavePayload = payload
         renderHiddenFields(payload)
+        renderSavePendingChanges()
         renderAdvancedFields()
     }
+
+    private fun stageSaveEdit(field: String, value: String) {
+        if (saveWriteInProgress) {
+            saveStatus.text = "A save batch is currently being written."
+            return
+        }
+        pendingSaveEdits[field] = value
+        saveStatus.text = "Staged ${pendingSaveEdits.size} save change(s). Nothing has been written yet."
+        renderSavePendingChanges()
+    }
+
+    private fun renderSavePendingChanges() {
+        if (!::savePendingContainer.isInitialized) return
+        savePendingContainer.removeAllViews()
+        if (pendingSaveEdits.isEmpty()) {
+            savePendingContainer.addView(
+                text("No staged changes. Stage fields below, then apply them together.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+        savePendingContainer.addView(
+            text("STAGED SAVE CHANGES · ${pendingSaveEdits.size}", 11, UiPalette.accent, bold = true),
+            matchWrap(bottom = 5)
+        )
+        pendingSaveEdits.forEach { (field, value) ->
+            savePendingContainer.addView(
+                text("$field  →  $value", 11, UiPalette.text),
+                matchWrap(bottom = 3)
+            )
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        actions.addView(
+            actionButton("Apply ${pendingSaveEdits.size} change(s)") { applyPendingSaveEdits() },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        )
+        actions.addView(
+            actionButton("Discard") {
+                if (saveWriteInProgress) {
+                    saveStatus.text = "Wait for the save batch to finish before discarding."
+                } else {
+                    pendingSaveEdits.clear()
+                    saveStatus.text = "Staged changes discarded. The save was not changed."
+                    renderSavePendingChanges()
+                }
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.55f)
+        )
+        savePendingContainer.addView(actions, matchWrap(top = 5))
+    }
+
     private fun renderAdvancedFields() {
         if (!::advancedFieldsContainer.isInitialized) return
         advancedFieldsContainer.removeAllViews()
@@ -9063,7 +9582,7 @@ class MainActivity : Activity() {
                 val input = editBox("Value", value, numeric)
                 fieldCard.addView(input, matchWrap(top = 8, bottom = 8))
                 fieldCard.addView(
-                    actionButton("Save field") { updateHiddenField(name, input.text.toString()) },
+                    actionButton("Stage field") { stageSaveEdit(name, input.text.toString()) },
                     matchWrap()
                 )
             } else {
@@ -9125,7 +9644,7 @@ class MainActivity : Activity() {
                     if (entered.isEmpty()) {
                         saveStatus.text = "Enter a value first."
                     } else if (calibrated) {
-                        updateHiddenField(field, entered)
+                        stageSaveEdit(field, entered)
                     } else {
                         calibrateHiddenField(index, entered)
                     }
@@ -9160,7 +9679,12 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun updateHiddenField(field: String, value: String) {
+    private fun applyPendingSaveEdits() {
+        val edits = pendingSaveEdits.toMap()
+        if (edits.isEmpty()) {
+            saveStatus.text = "There are no staged save changes to apply."
+            return
+        }
         val rootDir = preferences.getString("save_root_dir", null)
         val stored = preferences.getString("save_tree", null)
         if (rootDir.isNullOrBlank() && stored.isNullOrBlank()) return
@@ -9170,7 +9694,8 @@ class MainActivity : Activity() {
         }
         saveWriteInProgress = true
         if (::loadSaveButton.isInitialized) loadSaveButton.isEnabled = false
-        saveStatus.text = "Preparing a verified save update…"
+        renderSavePendingChanges()
+        saveStatus.text = "Preparing a verified batch of ${edits.size} save change(s)…"
         runBackground {
             val treeUri = if (rootDir.isNullOrBlank()) Uri.parse(stored!!) else null
             val rollbackSave = File(stageDir, "rollback_character.2.dat")
@@ -9213,16 +9738,20 @@ class MainActivity : Activity() {
                 }
 
                 rollbackSave.copyTo(candidateSave, overwrite = true)
-                val result = JSONObject(
-                    NativeBridge.nativeSetRr3SaveField(
-                        candidateSave.absolutePath,
-                        keysFile.absolutePath,
-                        field,
-                        value
+                for ((field, value) in edits) {
+                    val result = JSONObject(
+                        NativeBridge.nativeSetRr3SaveField(
+                            candidateSave.absolutePath,
+                            keysFile.absolutePath,
+                            field,
+                            value
+                        )
                     )
-                )
-                if (!result.optBoolean("ok")) {
-                    throw IllegalStateException(result.optString("error", "Could not update save."))
+                    if (!result.optBoolean("ok")) {
+                        throw IllegalStateException(
+                            "Could not stage '$field': " + result.optString("error", "The save writer rejected this value.")
+                        )
+                    }
                 }
                 val candidateInspection = JSONObject(
                     NativeBridge.nativeInspectRr3Save(candidateSave.absolutePath, keysFile.absolutePath)
@@ -9275,11 +9804,9 @@ class MainActivity : Activity() {
                 candidateSave.copyTo(stagedSave, overwrite = true)
                 if (hasTemp) rollbackTemp.copyTo(stagedTempSave, overwrite = true)
                 runOnUiThread {
-                    saveStatus.text = if (hasTemp) {
-                        "Save update written and verified. Both files were backed up before writing."
-                    } else {
-                        "Save update written and verified. The original save was backed up before writing."
-                    }
+                    pendingSaveEdits.clear()
+                    saveStatus.text =
+                        "Applied and verified ${edits.size} save change(s). One backup pair was created for this batch."
                     renderSavePayload(candidateInspection)
                 }
             } catch (failure: Exception) {
@@ -9334,6 +9861,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     saveWriteInProgress = false
                     if (::loadSaveButton.isInitialized) loadSaveButton.isEnabled = true
+                    renderSavePendingChanges()
                 }
             }
         }
