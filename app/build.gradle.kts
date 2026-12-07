@@ -64,6 +64,15 @@ android {
         }
     }
 
+    // Keep native libraries in the legacy extracted form. This is required
+    // for compatibility with the manifest packaging mode on older Android
+    // installers and avoids native-library extraction failures.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     buildFeatures {
         aidl = true
     }
