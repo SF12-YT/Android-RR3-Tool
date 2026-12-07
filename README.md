@@ -65,9 +65,25 @@ For GitHub Actions, add these four repository Actions secrets under **Settings �
 
 Encode the keystore without changing it (for example, on macOS/Linux use `base64 -w 0 my-release-key.jks`; on PowerShell use `[Convert]::ToBase64String([IO.File]::ReadAllBytes("my-release-key.jks"))`). Copy the resulting Base64 text into the first secret. Keep a secure offline backup of the keystore; losing it can prevent future updates from being signed with the same app identity.
 
-To build it, open **Actions → Android build → Run workflow**, set `build_signed_release` to `true`, and run the workflow. The workflow decodes the secret keystore into the temporary runner directory, builds `app-release.apk`, verifies its signature and alignment, and uploads it as the `rr3-signed-release-apk` artifact. It does not print the key or passwords in the logs. The signed release artifact is separate from the debug APK and preview prerelease.
+Pushes to the configured build branches automatically build both the debug APK and a release APK signed with the configured keystore. The workflow decodes the keystore into the temporary runner directory, passes the signing values to Gradle, verifies the release signature and ZIP alignment, and uploads `app-release.apk` as the `rr3-signed-release-apk` artifact (7-day retention). The key and passwords are not printed in the logs. Manual workflow dispatch can still request a signed release explicitly.
 
-For a private preview release, open **Actions → Android build → Run workflow**, set `publish_preview` to `true`, and run it. The workflow attaches the APK to a prerelease. Normal pushes only compile the APK; they do not publish a release. A one-off push commit whose message contains `[publish-apk]` also publishes that build as a prerelease, without using GitHub Actions artifact storage.
+For a private preview release, open **Actions → Android build → Run workflow**, set `publish_preview` to `true`, and run it. The workflow attaches the debug APK and its round-trip verification ZIP to a prerelease. A one-off push commit whose message contains `[publish-apk]` also publishes that preview build as a prerelease.
+
+## RR3 Workshop
+
+The Workshop category groups the newer analysis and development tools:
+
+- **Vehicle Configuration Lab** compares native-reader car fields and displays raw power-to-weight only when numeric power and mass/weight fields are both available. It does not assume undocumented units.
+- **Livery Development Studio** inventories a selected car's model and livery folders, recognises common texture candidates, and can inspect dimensions from PNG, JPEG, DDS, KTX 1/2, ASTC and PVR headers. Unknown or wrapped formats are reported as unrecognised rather than guessed.
+- **Batch Vehicle Modifications** applies multiple editable field changes to selected cars, validates that each field exists on every target, and exports a ZIP with modified files, original backups and a JSON manifest. It does not modify the installed depot.
+- **Asset Dependency Graph** groups catalogue-selected vehicle data and path-convention model/livery folders. Additional filename matches are explicitly marked as heuristic candidates, not proven runtime dependencies.
+- **Event Database Explorer** discovers event/career-related indexed files and hands the canonical `events.dat` asset to the existing Career Inspector/native reader.
+- **Binary Inspector & Format Research** provides signature checks, SHA-256, sample entropy, printable-byte ratio, a hex/ASCII header dump, byte comparison and persistent per-path offset/type/description notes. In-memory analysis and comparisons are limited to 32 MiB per file.
+- **Depot Diagnostics** reports index counts, known total size, zero-byte/large entries, file extensions, and exact duplicate hashes among bounded same-size candidates. Hashing is limited to files up to 8 MiB each and 64 MiB total per scan.
+- **Modification History & Recovery** records hashes and, for files up to 12 MiB, before/after snapshots for Car Editor, Data Editor, Camera Tweaks and batch changes. The store retains up to 40 revisions. Snapshots are exported for review or recovery; the app does not silently write them into the game.
+- **Modification Projects** stores named project records, notes and references to indexed depot paths or catalogue vehicles. Project manifests can be exported as JSON.
+
+The Workshop metadata is stored inside the app's private files directory. These tools share the existing depot index and native readers; they do not claim undocumented relationships are verified. They complement rather than replace the existing editors.
 
 ## Upstream and licences
 
