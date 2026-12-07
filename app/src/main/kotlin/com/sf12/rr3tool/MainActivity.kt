@@ -5705,14 +5705,12 @@ class MainActivity : Activity() {
                 if (resolvedDonorFolder.isBlank() || resolvedDonorFolder.contains('/') || resolvedDonorFolder.contains("..")) {
                     throw IllegalStateException("The selected donor has an invalid model-folder mapping: $donorFolder")
                 }
-                val donorId = donorEntry.name.substringBefore('_')
                 val donorFolderPrefix = "vehicles/${resolvedDonorFolder}/"
                 val required = allAssets.filter { entry ->
                     val path = normalizedAssetPath(entry)
                     path.startsWith("vehicles/data/") || path.startsWith(donorFolderPrefix) ||
                         path == "gametext.txt" || path == "asset_list_base.txtcache.txt" ||
-                        (!path.contains('/') && path.substringAfterLast('/').let { it.startsWith("text_") && it.endsWith(".txt") }) ||
-                        (path.startsWith("audio/vehicles/") && path.substringAfterLast('/').contains("id_${donorId}_"))
+                        (!path.contains('/') && path.substringAfterLast('/').let { it.startsWith("text_") && it.endsWith(".txt") })
                 }
                 val donorAssets = required.filter { normalizedAssetPath(it).startsWith(donorFolderPrefix) }
                 if (donorAssets.isEmpty()) {
