@@ -8,6 +8,16 @@ android {
     ndkVersion = "28.2.13676358"
 
     signingConfigs {
+        create("release") {
+            // Values are supplied through local environment variables or GitHub Actions secrets.
+            storeFile = file(System.getenv("RR3_RELEASE_KEYSTORE_PATH") ?: "missing-release-key.jks")
+            storePassword = System.getenv("RR3_RELEASE_STORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("RR3_RELEASE_KEY_ALIAS") ?: ""
+            keyPassword = System.getenv("RR3_RELEASE_KEY_PASSWORD") ?: ""
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+
         create("ciDebug") {
             storeFile = file("${System.getProperty("user.home")}/.android/rr3tool-debug.keystore")
             storePassword = "android"
@@ -40,6 +50,10 @@ android {
     buildTypes {
         getByName("debug") {
             signingConfig = signingConfigs.getByName("ciDebug")
+        }
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
         }
     }
 
