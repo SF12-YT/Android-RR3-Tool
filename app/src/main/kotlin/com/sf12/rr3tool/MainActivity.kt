@@ -372,6 +372,7 @@ class MainActivity : Activity() {
     private var selectedLiveryEntry: GameDataFile? = null
     private var selectedLiveryCarFolder: String = ""
     private var selectedLiveryBytes: ByteArray? = null
+    private var selectedLiveryOriginalBytes: ByteArray? = null
     private var selectedLiveryArray: org.json.JSONArray? = null
     private var selectedLiveryPayload: JSONObject? = null
     private var selectedLiverySourceName: String = ""
@@ -530,7 +531,12 @@ class MainActivity : Activity() {
         val categoryNavButtons = linkedMapOf<String, TextView>()
         val subToolButtons = mutableMapOf<String, MutableMap<String, TextView>>()
         val activeToolByCategory = mutableMapOf<String, String>().apply {
-            categoryTools.forEach { (category, tools) -> if (tools.isNotEmpty()) put(category, tools.first()) }
+            categoryTools.forEach { (category, tools) ->
+                if (tools.isNotEmpty()) {
+                    val remembered = preferences.getString("last_tool_$category", null)
+                    put(category, remembered?.takeIf { it in tools } ?: tools.first())
+                }
+            }
         }
         val contentHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -598,7 +604,10 @@ class MainActivity : Activity() {
             val tools = categoryTools[category].orEmpty()
             val activeTool = requestedTool?.takeIf { it in tools }
                 ?: activeToolByCategory[category]
-            if (activeTool != null) activeToolByCategory[category] = activeTool
+            if (activeTool != null) {
+                activeToolByCategory[category] = activeTool
+                preferences.edit().putString("last_tool_$category", activeTool).apply()
+            }
             tools.forEach { tool ->
                 toolPages[tool]?.visibility = if (tool == activeTool) View.VISIBLE else View.GONE
             }
@@ -2871,6 +2880,7 @@ class MainActivity : Activity() {
         selectedLiveryEntry = null
         selectedLiveryCarFolder = ""
         selectedLiveryBytes = null
+        selectedLiveryOriginalBytes = null
         selectedLiveryArray = null
         selectedLiveryPayload = null
         selectedLiverySourceName = ""
@@ -2890,6 +2900,7 @@ class MainActivity : Activity() {
                     selectedLiveryEntry = entry
                     selectedLiveryCarFolder = carFolder
                     selectedLiveryBytes = liveryBytes
+                    selectedLiveryOriginalBytes = liveryBytes.copyOf()
                     selectedLiveryArray = liveryArray
                     selectedLiveryPayload = payload
                     selectedLiverySourceName = entry.name
@@ -2919,6 +2930,19 @@ class MainActivity : Activity() {
             text("$carFolder · ${liveryArray.length()} existing slot(s)", 16, UiPalette.text, bold = true),
             matchWrap(bottom = 9)
         )
+        val hasUnexportedChanges = selectedLiveryOriginalBytes?.let { original ->
+            selectedLiveryBytes?.let { current -> !original.contentEquals(current) }
+        } == true
+        if (hasUnexportedChanges) {
+            target.addView(
+                text(
+                    "Modified in this session · an updated export is ready. The original depot file has not been changed.",
+                    11,
+                    UiPalette.primary
+                ),
+                matchWrap(bottom = 9)
+            )
+        }
         if (liveryArray.length() == 0) {
             target.addView(
                 text("This car has no readable livery entries to use as a template.", 12, UiPalette.textMuted),
