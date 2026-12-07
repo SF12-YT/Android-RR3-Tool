@@ -1440,8 +1440,7 @@ class MainActivity : Activity() {
 
         val savedRootGameData = preferences.getString("game_data_root_dir", null)
         if (savedRootGameData.isNullOrBlank()) {
-            // Older builds allowed a manually selected document folder. RR3
-            // depot access is now deliberately limited to Root or Shizuku.
+            // Clear stale depot preferences only when no backend has a saved location.
             preferences.edit()
                 .remove("game_data_tree")
                 .remove("game_data_backend")
@@ -1499,8 +1498,16 @@ class MainActivity : Activity() {
             actionButton("Select RR3 folder with Android Files (no root)") { chooseFolder(requestGameDataTree) },
             matchWrap(top = 8)
         )
+        val savedDepotDisplay = if (savedRootGameData.isNullOrBlank()) {
+            "RR3 depot not detected yet."
+        } else if ((preferences.getString("game_data_backend", "root") ?: "root") == "saf") {
+            runCatching { displayFolder(Uri.parse(savedRootGameData)) + " · Android Files (rootless)" }
+                .getOrDefault("Previously selected Android Files folder")
+        } else {
+            savedRootGameData
+        }
         gameDataValue = text(
-            savedRootGameData ?: "RR3 depot not detected yet.",
+            savedDepotDisplay,
             11, UiPalette.text
         ).apply {
             setPadding(dp(10), dp(9), dp(10), dp(9))
@@ -1805,6 +1812,13 @@ class MainActivity : Activity() {
                 cached.optString("rootPath") != rootPath ||
                 cached.optString("backend", "root") != backend
             ) return false
+            if (backend == "saf") {
+                val selectedTree = Uri.parse(rootPath)
+                val hasPersistedReadGrant = contentResolver.persistedUriPermissions.any {
+                    it.uri == selectedTree && it.isReadPermission
+                }
+                if (!hasPersistedReadGrant) return false
+            }
 
             val fileArray = cached.optJSONArray("files") ?: return false
             val restoredFiles = ArrayList<GameDataFile>(fileArray.length())
