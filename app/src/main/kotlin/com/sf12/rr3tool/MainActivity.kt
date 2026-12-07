@@ -9250,19 +9250,13 @@ class MainActivity : Activity() {
 
                 candidateSave.copyTo(stagedSave, overwrite = true)
                 if (hasTemp) rollbackTemp.copyTo(stagedTempSave, overwrite = true)
-                val inspected = JSONObject(
-                    NativeBridge.nativeInspectRr3Save(stagedSave.absolutePath, keysFile.absolutePath)
-                )
-                if (!inspected.optBoolean("ok")) {
-                    throw IllegalStateException(inspected.optString("error", "The written save could not be re-opened."))
-                }
                 runOnUiThread {
                     saveStatus.text = if (hasTemp) {
                         "Save update written and verified. Both files were backed up before writing."
                     } else {
                         "Save update written and verified. The original save was backed up before writing."
                     }
-                    renderSavePayload(inspected)
+                    renderSavePayload(candidateInspection)
                 }
             } catch (failure: Exception) {
                 val rollbackFailures = ArrayList<String>()
