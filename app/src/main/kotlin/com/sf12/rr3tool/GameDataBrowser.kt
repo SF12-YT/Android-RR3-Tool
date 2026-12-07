@@ -133,6 +133,67 @@ internal object GameDataBrowser {
 
 
     /**
+     * Deletes a car's model folder, livery folder and data record through a
+     * persisted document-tree grant. Each target is resolved by document ID,
+     * never by constructing a filesystem path.
+     */
+    fun deleteCarFolders(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        modelFolder: String,
+        carDataFile: String
+    ): Int {
+        require(modelFolder.isNotBlank() && '/' !in modelFolder && '\\' !in modelFolder && ".." !in modelFolder) {
+            "Invalid car model folder."
+        }
+        require(carDataFile.isNotBlank() && '/' !in carDataFile && '\\' !in carDataFile && ".." !in carDataFile) {
+            "Invalid car data filename."
+        }
+
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
+        val depot = if (rootName.equals(".depot", ignoreCase = true)) {
+            Folder(rootId, "", 0)
+        } else {
+            findDepotFolder(resolver, treeUri, rootId)
+        } ?: throw IllegalStateException("The selected folder no longer contains a populated RR3 .depot.")
+
+        fun findDocument(path: List<String>): Uri? {
+            var parentId = depot.documentId
+            var selected: Child? = null
+            for ((index, segment) in path.withIndex()) {
+                val last = index == path.lastIndex
+                selected = children(resolver, treeUri, parentId).firstOrNull {
+                    it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
+                } ?: return null
+                parentId = selected.documentId
+            }
+            val child = selected ?: return null
+            return DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
+        }
+
+        val targets = listOf(
+            listOf("vehicles", modelFolder),
+            listOf("vehicles", "livery", modelFolder),
+            listOf("vehicles", "data", carDataFile)
+        )
+        var deleted = 0
+        for (target in targets) {
+            val uri = findDocument(target) ?: continue
+            if (!DocumentsContract.deleteDocument(resolver, uri)) {
+                throw IllegalStateException(
+                    "The Android Files provider refused to delete " + target.joinToString("/") + "."
+                )
+            }
+            deleted++
+        }
+        if (deleted == 0) {
+            throw IllegalStateException("No matching car folders or data record were found in the selected depot.")
+        }
+        return deleted
+    }
+
+    /**
      * Lists every asset below one car's vehicles/<folder>/ directory, including
      * body textures. This is deliberately scoped to a single car instead of
      * indexing the entire depot's texture tree.
