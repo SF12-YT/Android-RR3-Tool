@@ -5972,6 +5972,9 @@ class MainActivity : Activity() {
                 if (!result.optBoolean("ok")) throw IllegalStateException(
                     result.optString("error", "RR3 refused to prepare the registry changes.")
                 )
+                if (result.optInt("carId", -1) != car.id) {
+                    throw IllegalStateException("Selected data file ID does not match the catalogue entry. No depot files were changed.")
+                }
                 val outputFiles = result.optJSONArray("files")
                     ?: throw IllegalStateException("The native car-removal planner returned no registry files.")
                 if (outputFiles.length() != registryPaths.size)
