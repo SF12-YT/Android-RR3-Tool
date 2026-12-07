@@ -692,6 +692,11 @@ internal class Rr3WorkshopPages(
         var first: GameDataFile? = null
         var second: GameDataFile? = null
         var firstBytes: ByteArray? = null
+        val result = status(selection)
+        val comparisonStatus = label("Choose both files to compare.", 12, muted = true)
+        val offsetText = input("Offset (decimal or 0x hex)")
+        val typeText = input("Field type (u32, f32, string, bytes…)")
+        val noteText = input("What this field appears to represent", multiline = true)
         var firstLabel = label("Primary file: not selected", 11, muted = true)
         var secondLabel = label("Comparison file: optional", 11, muted = true)
         selection.addView(firstLabel, wrap(top = 6))
@@ -716,7 +721,6 @@ internal class Rr3WorkshopPages(
             }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         selection.addView(chooseRow, wrap(top = 8))
-        val result = status(selection)
         val details = label("", 11, muted = true)
         details.typeface = Typeface.MONOSPACE
         val hex = label("", 10)
@@ -759,11 +763,8 @@ internal class Rr3WorkshopPages(
                 }
             }.start()
         }, wrap(top = 8))
-        val comparisonStatus = status(comparison)
+        comparison.addView(comparisonStatus, wrap(top = 8))
         val noteCard = card(root, "Format documentation note", "Record a known offset, type and explanation for the selected file. Notes are stored in the app's private workshop catalogue.")
-        val offsetText = input("Offset (decimal or 0x hex)")
-        val typeText = input("Field type (u32, f32, string, bytes…)")
-        val noteText = input("What this field appears to represent", multiline = true)
         noteCard.addView(offsetText, wrap(top = 7))
         noteCard.addView(typeText, wrap(top = 7))
         noteCard.addView(noteText, wrap(top = 7))
@@ -1068,6 +1069,9 @@ internal class Rr3WorkshopPages(
             "Organise car builds, tracks, depot files and research notes into named projects. Project references point to indexed depot paths; they do not copy or modify game files."
         )
         val createCard = card(root, "Project workspace")
+        val status = status(createCard)
+        val list = column()
+        root.addView(list, wrap())
         val nameInput = input("New project name")
         createCard.addView(nameInput, wrap(top = 7))
         createCard.addView(button("Create project") {
@@ -1080,7 +1084,6 @@ internal class Rr3WorkshopPages(
                 status.text = error.message ?: "Could not create project."
             }
         }, wrap(top = 8))
-        val status = status(createCard)
         createCard.addView(button("Attach depot file to active project") {
             val active = Rr3WorkshopStore.projects(activity).firstOrNull { it.active }
             if (active == null) status.text = "Create or activate a project first."
@@ -1100,8 +1103,6 @@ internal class Rr3WorkshopPages(
                 status.text = "Attached " + it.displayName + " to " + active.name + "."
             }
         }, wrap(top = 7))
-        val list = column()
-        root.addView(list, wrap())
         renderProjects(list)
         return root
     }
