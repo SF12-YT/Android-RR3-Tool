@@ -344,12 +344,10 @@ class MainActivity : Activity() {
     private lateinit var liveryDecodedContainer: LinearLayout
     private val expandedLiveryBrands = mutableSetOf<String>()
     private val expandedCarEditorBrands = mutableSetOf<String>()
-    private val expandedCarCatalogBrands = mutableSetOf<String>()
     private var rr3IndexedCars: List<Rr3IndexedCar> = emptyList()
     private var rr3CarCatalogLoading = false
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
-    private lateinit var carEditorStatus: TextView
     private var selectedLiveryEntry: GameDataFile? = null
     private var selectedLiveryCarFolder: String = ""
     private var selectedLiveryBytes: ByteArray? = null
@@ -420,8 +418,6 @@ class MainActivity : Activity() {
         appRoot.addView(editorScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        // Persistent split viewer layout: controls stay in a left rail and
-        // the 3D surface owns the remaining width on the right.
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         page.addView(
             text("ANDROID EDITION  •  REAL RACING 3", 11, UiPalette.accent).apply {
@@ -631,7 +627,6 @@ class MainActivity : Activity() {
         )
         dataEditorStatus = text("No data file opened.", 12, UiPalette.textMuted)
         editorCard.addView(dataEditorStatus, matchWrap(top = 10))
-        // Camera tweaks are edited from the 3D Viewer menu, alongside the live preview.
         addSection(carPage, "RR3 CAR EDITOR")
         val carCard = card(carPage)
         carCard.addView(
@@ -962,7 +957,7 @@ class MainActivity : Activity() {
         indexCard.addView(text("STEP 2  ·  INDEX EVERYTHING", 12, UiPalette.accent, bold = true), matchWrap())
         indexCard.addView(
             text(
-                "Build one complete file index for the depot, including models, textures, animations, sidecars and RR3 car records. The car catalogue is parsed here and reused by the 3D Viewer.",
+                "Build one complete file index for the depot, including models, textures, animations, sidecars and RR3 car records. The car catalogue is parsed here and reused by the Car Editor and Livery Manager.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 7)
@@ -4411,10 +4406,6 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, dp(28), 1f)
             )
             header.addView(compactActionButton("Close") {
-                camTweaksOverlay?.let { overlay ->
-                    (overlay.parent as? ViewGroup)?.removeView(overlay)
-                }
-                camTweaksOverlay = null
                 camTweaksDialog?.dismiss()
                 camTweaksDialog = null
             }, LinearLayout.LayoutParams(dp(62), dp(32)))
