@@ -10,6 +10,8 @@
 #include <fstream>
 #include <filesystem>
 #include <cstdint>
+#include <cstdlib>
+#include <stdexcept>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -1634,7 +1636,7 @@ std::vector<Rr3AppearanceSpan> rr3AppearanceSpans(const nfsnl::Bytes& plain) {
 }
 nfsnl::Bytes rr3RemoveAppearance(const nfsnl::Bytes& plain, uint32_t appearance, const std::string& folder) {
     const auto spans = rr3AppearanceSpans(plain);
-    nfsnl::Bytes out;
+    nfsnl::Bytes out(plain.begin(), plain.begin() + 8);
     size_t removed = 0;
     for (const auto& span : spans) {
         if (span.index == appearance && span.folder == folder) { ++removed; continue; }
