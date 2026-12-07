@@ -535,7 +535,7 @@ int rr3CarOwnSoundFiles(Rr3Car& car, uint32_t ownId, const std::vector<std::stri
         }
     }
     if (retained) {
-        report += "Sound: donor audio references preserved; the new car reuses the donor's existing RR3 sound assets.\\n";
+        report += "Sound: donor audio references preserved; the new car reuses the donor's existing RR3 sound assets.\n";
     }
     return 0;
 }
