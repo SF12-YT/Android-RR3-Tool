@@ -330,6 +330,10 @@ class MainActivity : Activity() {
     private var pendingOutputForCarEditor: Boolean = false
     private var pendingNewCarDraft: NewCarDraft? = null
     private var selectTabAction: ((String) -> Unit)? = null
+    private var homeRefreshAction: (() -> Unit)? = null
+    private lateinit var homeDepotStatus: TextView
+    private lateinit var homeRecentContainer: LinearLayout
+    private lateinit var homeFavoritesContainer: LinearLayout
     private var currentCarOriginal: ByteArray? = null
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
@@ -954,6 +958,30 @@ class MainActivity : Activity() {
             matchWrap(top = 24)
         )
         val settingsPage = toolPages.getValue("Settings")
+        addSection(settingsPage, "APP PREFERENCES")
+        val appPreferencesCard = card(settingsPage)
+        appPreferencesCard.addView(text("Appearance and interaction", 17, UiPalette.text, bold = true), matchWrap())
+        appPreferencesCard.addView(
+            text("Choose a display theme and decide whether controls provide haptic feedback.", 13, UiPalette.textMuted),
+            matchWrap(top = 6)
+        )
+        val themePreferenceButton = actionButton(
+            if (preferences.getBoolean("light_theme", false)) "Switch to dark theme" else "Switch to light theme"
+        ) {
+            val next = !preferences.getBoolean("light_theme", false)
+            preferences.edit().putBoolean("light_theme", next).apply()
+            UiPalette.setLightTheme(next)
+            recreate()
+        }
+        appPreferencesCard.addView(themePreferenceButton, matchWrap(top = 10))
+        val hapticsPreferenceButton = actionButton(
+            if (preferences.getBoolean("haptics_enabled", true)) "Disable haptic feedback" else "Enable haptic feedback"
+        ) {
+            val next = !preferences.getBoolean("haptics_enabled", true)
+            preferences.edit().putBoolean("haptics_enabled", next).apply()
+            hapticsPreferenceButton.text = if (next) "Disable haptic feedback" else "Enable haptic feedback"
+        }
+        appPreferencesCard.addView(hapticsPreferenceButton, matchWrap(top = 8))
         addSection(settingsPage, "DEPOT INDEX SETTINGS")
         val settingsCard = card(settingsPage)
         settingsCard.addView(text("Find newly added RR3 files", 17, UiPalette.text, bold = true), matchWrap())
@@ -968,6 +996,254 @@ class MainActivity : Activity() {
         settingsCard.addView(settingsIndexStatus, matchWrap(top = 10))
         scanNewFilesButton = actionButton("Scan for new files") { scanNewGameDataFiles() }
         settingsCard.addView(scanNewFilesButton, matchWrap(top = 10))
+
+        fun addCategoryHeader(category: String, description: String?, tools: List<String>) {
+            val container = categoryPages.getValue(category)
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(
+                text(category, 25, UiPalette.text, bold = true),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            if (category != "Home") {
+                val favoriteButton = text(
+                    if (category in (preferences.getStringSet("favorite_categories", emptySet()) ?: emptySet())) "★" else "☆",
+                    22,
+                    UiPalette.primary,
+                    bold = true
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(4), dp(4), dp(4))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        val favorites = (preferences.getStringSet("favorite_categories", emptySet()) ?: emptySet()).toMutableSet()
+                        if (!favorites.add(category)) favorites.remove(category)
+                        preferences.edit().putStringSet("favorite_categories", favorites).apply()
+                        text = if (category in favorites) "★" else "☆"
+                        homeRefreshAction?.invoke()
+                        if (preferences.getBoolean("haptics_enabled", true)) {
+                            performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        }
+                    }
+                }
+                titleRow.addView(favoriteButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+            }
+            container.addView(titleRow, matchWrap(bottom = 4))
+            if (!description.isNullOrBlank()) {
+                container.addView(text(description, 13, UiPalette.textMuted), matchWrap(bottom = 10))
+            }
+            if (tools.size > 1) {
+                val horizontal = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    clipToPadding = false
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val buttons = mutableMapOf<String, TextView>()
+                tools.forEach { tool ->
+                    val button = text(categoryLabels[tool] ?: tool, 12, UiPalette.textMuted, bold = true).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(dp(13), dp(10), dp(13), dp(10))
+                        background = interactiveBackground(UiPalette.surface, dp(10).toFloat())
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            activeToolByCategory[category] = tool
+                            tools.forEach { candidate ->
+                                toolPages.getValue(candidate).visibility =
+                                    if (candidate == tool) View.VISIBLE else View.GONE
+                            }
+                            buttons.forEach { (key, chip) ->
+                                val active = key == tool
+                                chip.background = interactiveBackground(
+                                    if (active) UiPalette.primary else UiPalette.surface,
+                                    dp(10).toFloat()
+                                )
+                                chip.setTextColor(if (active) UiPalette.text else UiPalette.textMuted)
+                            }
+                        }
+                    }
+                    buttons[tool] = button
+                    row.addView(button, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(7) })
+                }
+                horizontal.addView(row)
+                container.addView(horizontal, matchWrap(top = 8, bottom = 4))
+                subToolButtons[category] = buttons
+            }
+            tools.forEach { tool ->
+                val toolPage = toolPages.getValue(tool)
+                toolPage.visibility = if (activeToolByCategory[category] == tool) View.VISIBLE else View.GONE
+                container.addView(toolPage, matchWrap(top = 8))
+            }
+        }
+
+        val homePage = categoryPages.getValue("Home")
+        homePage.addView(text("RR3 Tool", 27, UiPalette.text, bold = true), matchWrap())
+        homePage.addView(
+            text("Real Racing 3 asset and data workspace", 13, UiPalette.textMuted),
+            matchWrap(top = 3, bottom = 14)
+        )
+        val depotCard = card(homePage)
+        depotCard.addView(text("DEPOT STATUS", 11, UiPalette.accent, bold = true), matchWrap())
+        homeDepotStatus = text("Checking indexed RR3 files…", 14, UiPalette.text, bold = true)
+        depotCard.addView(homeDepotStatus, matchWrap(top = 7))
+        depotCard.addView(
+            text("Your original game files remain in place. Changes are exported separately unless a tool explicitly says otherwise.", 12, UiPalette.textMuted),
+            matchWrap(top = 5)
+        )
+        val quickCard = card(homePage)
+        quickCard.addView(text("QUICK ACCESS", 11, UiPalette.accent, bold = true), matchWrap(bottom = 8))
+        val quickRowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val quickRowTwo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("Cars", "Tracks", "Events", "Data").forEachIndexed { index, category ->
+            val button = actionButton(category) { selectCategory(category) }
+            val row = if (index < 2) quickRowOne else quickRowTwo
+            row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+                if (index >= 2) topMargin = dp(6)
+            })
+        }
+        quickCard.addView(quickRowOne, matchWrap())
+        quickCard.addView(quickRowTwo, matchWrap(top = 6))
+        val searchCard = card(homePage)
+        searchCard.addView(text("GLOBAL SEARCH", 11, UiPalette.accent, bold = true), matchWrap(bottom = 7))
+        val globalSearch = editBox("Search tools, vehicles, tracks and depot files", "", numeric = false)
+        searchCard.addView(globalSearch, matchWrap())
+        val globalSearchResults = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        searchCard.addView(globalSearchResults, matchWrap(top = 8))
+        homeFavoritesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val favoritesCard = card(homePage)
+        favoritesCard.addView(text("FAVOURITES", 11, UiPalette.accent, bold = true), matchWrap(bottom = 7))
+        favoritesCard.addView(homeFavoritesContainer, matchWrap())
+        homeRecentContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val recentCard = card(homePage)
+        recentCard.addView(text("RECENTLY OPENED", 11, UiPalette.accent, bold = true), matchWrap(bottom = 7))
+        recentCard.addView(homeRecentContainer, matchWrap())
+
+        fun addHomeRow(parent: LinearLayout, title: String, subtitle: String, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                background = interactiveBackground(UiPalette.background, dp(10).toFloat())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (preferences.getBoolean("haptics_enabled", true)) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    action()
+                }
+            }
+            row.addView(text(title, 13, UiPalette.text, bold = true), matchWrap())
+            row.addView(text(subtitle, 11, UiPalette.textSecondary), matchWrap(top = 3))
+            parent.addView(row, matchWrap(bottom = 6))
+        }
+
+        fun renderHomePanels() {
+            homeDepotStatus.text = if (indexedGameFiles.isEmpty()) {
+                "No depot index loaded"
+            } else {
+                "${indexedGameFiles.size} files indexed · ${rr3IndexedCars.size} cars catalogued"
+            }
+            homeFavoritesContainer.removeAllViews()
+            val favorites = (preferences.getStringSet("favorite_categories", emptySet()) ?: emptySet())
+                .filter { it in categoryNames && it != "Home" }.sorted()
+            if (favorites.isEmpty()) {
+                homeFavoritesContainer.addView(text("Pin a category with ☆ to keep it here.", 12, UiPalette.textSubtle), matchWrap())
+            } else {
+                favorites.forEach { category ->
+                    addHomeRow(homeFavoritesContainer, category, "Favourite category · Tap to open") {
+                        selectCategory(category)
+                    }
+                }
+            }
+            homeRecentContainer.removeAllViews()
+            val recentFiles = recentFiles()
+            if (recentFiles.isNotEmpty()) {
+                recentFiles.take(5).forEach { item ->
+                    addHomeRow(
+                        homeRecentContainer,
+                        item.optString("name", "RR3 file"),
+                        item.optString("kind", "file").replaceFirstChar { it.uppercase() } + " · Tap to reopen"
+                    ) { openRecentFile(item) }
+                }
+            }
+            val recentCategories = preferences.getString("recent_categories", "").orEmpty()
+                .split("|").filter { it.isNotBlank() && it in categoryNames && it != "Home" }.take(4)
+            recentCategories.forEach { category ->
+                addHomeRow(homeRecentContainer, category, "Recently visited category · Tap to open") {
+                    selectCategory(category)
+                }
+            }
+            if (recentFiles.isEmpty() && recentCategories.isEmpty()) {
+                homeRecentContainer.addView(text("Files and categories you open will appear here.", 12, UiPalette.textSubtle), matchWrap())
+            }
+        }
+        homeRefreshAction = { renderHomePanels() }
+
+        val searchableTools = listOf(
+            Triple("Car Editor", "Cars", "Car Editor"),
+            Triple("Liveries", "Cars", "Liveries"),
+            Triple("New Car Creator", "Cars", "Car Editor"),
+            Triple("Track Inspector", "Tracks", "Track Inspector"),
+            Triple("Career Inspector", "Events", "Career"),
+            Triple("Save Editor", "Data", "Save Editor"),
+            Triple("Data Editor", "Data", "Data Editor"),
+            Triple("Depot Browser", "Data", "Index"),
+            Triple("Preferences", "Settings", "Settings"),
+            Triple("About & Diagnostics", "Settings", "About")
+        )
+        globalSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val query = s?.toString()?.trim().orEmpty()
+                globalSearchResults.removeAllViews()
+                if (query.isBlank()) return
+                val folded = query.lowercase(Locale.ROOT)
+                val matchedTools = searchableTools.filter { it.first.lowercase(Locale.ROOT).contains(folded) }
+                matchedTools.forEach { (label, category, tool) ->
+                    addHomeRow(globalSearchResults, label, "Tool · $category") { selectCategory(category, tool) }
+                }
+                val matches = indexedGameFiles.asSequence().filter {
+                    it.name.lowercase(Locale.ROOT).contains(folded) ||
+                        it.relativePath.lowercase(Locale.ROOT).contains(folded)
+                }.take(15).toList()
+                matches.forEach { entry ->
+                    addHomeRow(globalSearchResults, entry.name, entry.relativePath) {
+                        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                        when {
+                            path.contains("vehicles/data/") && path.endsWith(".bin.nct") -> inspectCarGameFile(entry)
+                            path.contains("tracks/data/") && path.endsWith(".bin.nct") -> inspectTrackGameFile(entry)
+                            path.endsWith("events.dat.nct") -> inspectCareerGameFile(entry)
+                            else -> {
+                                selectCategory("Data", "Index")
+                                gameFilesSearch.setText(entry.name)
+                            }
+                        }
+                    }
+                }
+                if (matchedTools.isEmpty() && matches.isEmpty()) {
+                    globalSearchResults.addView(text("No matching tools or indexed files.", 12, UiPalette.textSubtle), matchWrap())
+                }
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        addCategoryHeader("Cars", categoryDescriptions["Cars"], categoryTools["Cars"].orEmpty())
+        addCategoryHeader("Tracks", categoryDescriptions["Tracks"], categoryTools["Tracks"].orEmpty())
+        addCategoryHeader("Events", categoryDescriptions["Events"], categoryTools["Events"].orEmpty())
+        addCategoryHeader("Data", categoryDescriptions["Data"], categoryTools["Data"].orEmpty())
+        addCategoryHeader("Settings", categoryDescriptions["Settings"], categoryTools["Settings"].orEmpty())
+        renderHomePanels()
+        selectCategory(preferences.getString("last_category", "Home") ?: "Home")
+
         val savedRootGameData = preferences.getString("game_data_root_dir", null)
         if (savedRootGameData.isNullOrBlank()) {
             // Older builds allowed a manually selected document folder. RR3
@@ -4971,6 +5247,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     renderTrackDetails(entry.name, bytes.size, payload)
                     trackInspectorStatus.text = "Inspected ${entry.relativePath} (${bytes.size} bytes)."
+                    recordRecentFile(entry.name, "asset:${entry.relativePath}", "track")
                     selectTabFromView("Track Inspector")
                 }
             } catch (e: Exception) {
@@ -4983,6 +5260,7 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val name = displayName(uri)
+                recordRecentFile(name, uri.toString(), "track")
                 if (!name.lowercase().endsWith(".bin.nct")) {
                     throw IllegalArgumentException("Choose an RR3 track-data file ending in .bin.nct.")
                 }
@@ -5417,6 +5695,7 @@ class MainActivity : Activity() {
                     currentCarName = entry.name
                     renderCarFields(payload)
                     carEditorStatus.text = "Loaded ${entry.relativePath} (${bytes.size} bytes)."
+                    recordRecentFile(entry.name, "asset:${entry.relativePath}", "car")
                     selectTabFromView("Car Editor")
                 }
             } catch (e: Exception) {
@@ -5439,6 +5718,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     renderCareerDetails(entry.name, size.toInt(), payload)
                     careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes)."
+                    recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
                     selectTabFromView("Career")
                 }
             } catch (e: Exception) {
@@ -5455,6 +5735,7 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val name = displayName(uri)
+                recordRecentFile(name, uri.toString(), "car")
                 if (!name.lowercase().endsWith(".bin.nct")) {
                     throw IllegalArgumentException("Choose a car data file ending in .bin.nct.")
                 }
@@ -5608,6 +5889,7 @@ class MainActivity : Activity() {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val name = displayName(uri)
+                recordRecentFile(name, uri.toString(), "career")
                 if (!name.equals("events.dat.nct", ignoreCase = true)) {
                     throw IllegalArgumentException("Choose the RR3 data/events.dat.nct file.")
                 }
@@ -5684,6 +5966,60 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun recentFiles(): List<JSONObject> {
+        val stored = preferences.getString("recent_files", "[]") ?: "[]"
+        val array = runCatching { org.json.JSONArray(stored) }.getOrElse { org.json.JSONArray() }
+        return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+    }
+
+    private fun recordRecentFile(name: String, source: String?, kind: String) {
+        val next = org.json.JSONArray()
+        val identity = source?.ifBlank { name } ?: name
+        next.put(
+            JSONObject()
+                .put("name", name)
+                .put("source", source ?: "")
+                .put("kind", kind)
+        )
+        for (item in recentFiles()) {
+            val oldIdentity = item.optString("source").ifBlank { item.optString("name") }
+            if (oldIdentity == identity) continue
+            if (next.length() >= 8) break
+            next.put(item)
+        }
+        preferences.edit().putString("recent_files", next.toString()).apply()
+    }
+
+    private fun openRecentFile(item: JSONObject) {
+        val source = item.optString("source")
+        val kind = item.optString("kind")
+        if (source.startsWith("content://")) {
+            val uri = runCatching { Uri.parse(source) }.getOrNull() ?: return
+            when (kind) {
+                "car" -> { selectTabFromView("Car Editor"); openCarEditorFile(uri) }
+                "track" -> { selectTabFromView("Track Inspector"); openTrackInspectorFile(uri) }
+                "career" -> { selectTabFromView("Career"); openCareerInspectorFile(uri) }
+                else -> { selectTabFromView("Data Editor"); openEditableDataFile(uri) }
+            }
+            return
+        }
+        val path = source.removePrefix("asset:")
+        val entry = indexedGameFiles.firstOrNull { it.relativePath == path }
+        if (entry == null) {
+            setGameDataStatus("This recent depot file is no longer in the current index. Run a depot scan and retry.")
+            return
+        }
+        when (kind) {
+            "car" -> { selectTabFromView("Car Editor"); inspectCarGameFile(entry) }
+            "track" -> { selectTabFromView("Track Inspector"); inspectTrackGameFile(entry) }
+            "career" -> { selectTabFromView("Career"); inspectCareerGameFile(entry) }
+            else -> {
+                selectTabFromView("Index")
+                gameFilesSearch.setText(entry.name)
+            }
+        }
+    }
+
     private fun selectTabFromView(name: String) {
         selectTabAction?.invoke(name)
     }
@@ -5760,6 +6096,7 @@ class MainActivity : Activity() {
             var plainTextPager: DiskBackedTextDocument? = null
             try {
                 val name = displayName(uri)
+                recordRecentFile(name, uri.toString(), "data")
                 val lowerName = name.lowercase(Locale.ROOT)
                 // events.dat is binary RRCE data, not raw UTF-8. Decode/copy it to
                 // disk, then export its editable fields to a compact .txt working
@@ -7617,6 +7954,14 @@ class MainActivity : Activity() {
         }
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data ?: return
+        val persistedFlags = data.flags and (
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+        try {
+            contentResolver.takePersistableUriPermission(uri, persistedFlags)
+        } catch (_: Exception) {
+            // Some document providers grant access only for the current activity session.
+        }
         if (requestCode == requestRr3TransformInput) {
             transformRr3File(uri)
             return
