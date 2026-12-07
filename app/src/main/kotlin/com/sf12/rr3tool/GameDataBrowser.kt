@@ -144,8 +144,8 @@ internal object GameDataBrowser {
         }
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
-        val depot = if (rootName.equals(".depot", ignoreCase = true)) Folder(rootId, "", 0)
-            else findDepotFolder(resolver, treeUri, rootId)
+        val depot = (if (rootName.equals(".depot", ignoreCase = true)) Folder(rootId, "", 0)
+            else findDepotFolder(resolver, treeUri, rootId))
             ?: throw IllegalStateException("The selected folder no longer contains a populated RR3 .depot.")
         var parentId = depot.documentId
         var found: Child? = null
@@ -169,11 +169,7 @@ internal object GameDataBrowser {
         if (!verify.contentEquals(bytes)) throw IllegalStateException("Read-back verification failed for $relativePath.")
     }
 
-    /**
-     * Deletes a car's model folder, livery folder and data record through a
-     * persisted document-tree grant. Each target is resolved by document ID,
-     * never by constructing a filesystem path.
-     */
+    /** Deletes the model folder, per-car data record and separate livery-definition file. */
     fun deleteCarFolders(
         resolver: ContentResolver,
         treeUri: Uri,
