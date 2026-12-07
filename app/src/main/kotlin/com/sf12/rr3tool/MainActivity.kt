@@ -376,9 +376,16 @@ class MainActivity : Activity() {
         get() = File(stageDir, "TempSaveGame.dat")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiPalette.setLightTheme(preferences.getBoolean("light_theme", false))
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.statusBarColor = UiPalette.background
         window.navigationBarColor = UiPalette.background
+        window.decorView.systemUiVisibility = if (UiPalette.isLightTheme) {
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+        } else {
+            0
+        }
         val appRoot = FrameLayout(this)
         val scroll = ScrollView(this).apply {
             setBackgroundColor(UiPalette.background)
@@ -974,7 +981,8 @@ class MainActivity : Activity() {
             recreate()
         }
         appPreferencesCard.addView(themePreferenceButton, matchWrap(top = 10))
-        val hapticsPreferenceButton = actionButton(
+        lateinit var hapticsPreferenceButton: TextView
+        hapticsPreferenceButton = actionButton(
             if (preferences.getBoolean("haptics_enabled", true)) "Disable haptic feedback" else "Enable haptic feedback"
         ) {
             val next = !preferences.getBoolean("haptics_enabled", true)
@@ -7757,7 +7765,12 @@ class MainActivity : Activity() {
             background = interactiveBackground(UiPalette.primary, dp(12).toFloat())
             isClickable = true
             isFocusable = true
-            setOnClickListener { action() }
+            setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
         }
     }
 
@@ -7769,7 +7782,12 @@ class MainActivity : Activity() {
             background = interactiveBackground(UiPalette.burgundy, dp(10).toFloat())
             isClickable = true
             isFocusable = true
-            setOnClickListener { action() }
+            setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
         }
     }
     private fun text(
