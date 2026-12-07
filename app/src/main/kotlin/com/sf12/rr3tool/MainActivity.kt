@@ -7664,6 +7664,7 @@ class MainActivity : Activity() {
         dataFormatName: String = name,
         reencodeNct: Boolean = false
     ) {
+        val originalText = editableText
         val editor = EditText(this).apply {
             setText(editableText)
             setTextColor(UiPalette.text)
@@ -7676,14 +7677,96 @@ class MainActivity : Activity() {
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setHorizontallyScrolling(false)
             isVerticalScrollBarEnabled = true
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(UiPalette.background, dp(8).toFloat())
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(UiPalette.surfaceRaised, dp(12).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
             minLines = 18
             maxLines = 100_000
         }
+        val fileMeta = text(
+            "DECODED DATA  ·  " + original.size + " source bytes",
+            9,
+            UiPalette.accent,
+            bold = true
+        ).apply { letterSpacing = 0.12f }
+        val fileTitle = text(name, 16, UiPalette.text, bold = true)
+        val changeMeta = text("", 11, UiPalette.textSecondary)
+        fun updateEditorMeta() {
+            val value = editor.text
+            val lineCount = if (value.isEmpty()) 1 else value.count { it == '\\n' } + 1
+            val changed = value.toString() != originalText
+            changeMeta.text = (if (changed) "UNSAVED CHANGES" else "NO UNSAVED CHANGES") +
+                "   ·   " + lineCount + " lines   ·   " + value.length + " characters"
+            changeMeta.setTextColor(if (changed) UiPalette.accent else UiPalette.textSecondary)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(13), dp(15), dp(13))
+            background = rounded(UiPalette.surface, dp(13).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
+            addView(fileMeta, matchWrap())
+            addView(fileTitle, matchWrap(top = 5))
+            addView(changeMeta, matchWrap(top = 6))
+        }
+        val searchInput = editBox("Find text in this file…", "", numeric = false)
+        searchInput.singleLine = true
+        val searchStatus = text("Search is local to the opened file.", 10, UiPalette.textSecondary)
+        var lastSearchIndex = -1
+        fun searchInEditor(forward: Boolean) {
+            val query = searchInput.text.toString()
+            if (query.isEmpty()) {
+                searchStatus.text = "Enter text to find."
+                return
+            }
+            val content = editor.text.toString()
+            val cursor = editor.selectionStart.coerceAtLeast(0)
+            val found = if (forward) {
+                val from = if (lastSearchIndex >= 0 && cursor == lastSearchIndex) cursor + query.length else cursor
+                content.indexOf(query, from.coerceAtMost(content.length)).takeIf { it >= 0 }
+                    ?: content.indexOf(query)
+            } else {
+                val from = if (lastSearchIndex >= 0 && cursor == lastSearchIndex) cursor - 1 else cursor
+                content.lastIndexOf(query, (from - 1).coerceAtLeast(0)).takeIf { it >= 0 }
+                    ?: content.lastIndexOf(query)
+            }
+            if (found == null || found < 0) {
+                lastSearchIndex = -1
+                searchStatus.text = "No match found."
+                return
+            }
+            lastSearchIndex = found
+            editor.requestFocus()
+            editor.setSelection(found, found + query.length)
+            searchStatus.text = "Match at character " + (found + 1) + "."
+        }
+        val previousMatch = actionButton("Previous") { searchInEditor(false) }
+        val nextMatch = actionButton("Next") { searchInEditor(true) }
+        val searchActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(searchInput, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                marginEnd = dp(6)
+            })
+            addView(previousMatch, LinearLayout.LayoutParams(dp(92), dp(46)).apply {
+                marginEnd = dp(6)
+            })
+            addView(nextMatch, LinearLayout.LayoutParams(dp(76), dp(46)))
+        }
+        val searchPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(8))
+            background = rounded(UiPalette.surface, dp(12).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
+            addView(searchActions, matchWrap())
+            addView(searchStatus, matchWrap(top = 5))
+        }
         val status = text(
-            "Edit the decoded representation. The original remains unchanged until you choose a separate output.",
-            12,
+            "The original remains unchanged. Build and export creates a separate output file.",
+            11,
             UiPalette.textMuted
         )
         val actions = LinearLayout(this).apply {
@@ -7706,20 +7789,28 @@ class MainActivity : Activity() {
         )
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(
-                text("Source: " + name, 11, UiPalette.accent, bold = true),
-                matchWrap(bottom = 8)
-            )
+            addView(header, matchWrap(bottom = 8))
+            addView(searchPanel, matchWrap(bottom = 8))
             addView(editor, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             ))
             addView(status, matchWrap(top = 8, bottom = 8))
             addView(actions, matchWrap())
         }
+        editor.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                updateEditorMeta()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        updateEditorMeta()
         closeDataEditorAction = { closeDataEditorScreen() }
         buildButton.setOnClickListener {
             buildButton.isEnabled = false
             closeButton.isEnabled = false
+            previousMatch.isEnabled = false
+            nextMatch.isEnabled = false
             val editedText = editor.text.toString()
             status.text = "Rebuilding the RR3 data file…"
             dataEditorStatus.text = "Rebuilding " + name + "…"
@@ -7764,6 +7855,8 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         buildButton.isEnabled = true
                         closeButton.isEnabled = true
+                        previousMatch.isEnabled = true
+                        nextMatch.isEnabled = true
                         status.text = e.message ?: "Could not rebuild the data file."
                     }
                 }
@@ -7771,7 +7864,8 @@ class MainActivity : Activity() {
         }
         openDataEditorScreen(name)
         dataEditorWorkspace.addView(content, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
         ))
     }
     private fun chooseRr3DataFile() {
