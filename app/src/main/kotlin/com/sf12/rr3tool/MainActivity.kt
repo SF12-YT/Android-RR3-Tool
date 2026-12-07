@@ -5856,13 +5856,106 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 pendingNewCarDraft = null
                 dialog.dismiss()
-                createNewCarPackage(
-                    draft.donor, draft.donorFolder, draft.folder, draft.make, draft.makeKey, draft.model,
-                    draft.exteriorModel, draft.interiorModel
-                )
+                confirmNewCarPreflight(draft) {
+                    createNewCarPackage(
+                        draft.donor, draft.donorFolder, draft.folder, draft.make, draft.makeKey, draft.model,
+                        draft.exteriorModel, draft.interiorModel
+                    )
+                }
             }
         }
         dialog.show()
+    }
+
+    private fun confirmNewCarPreflight(draft: NewCarDraft, onContinue: () -> Unit) {
+        val files = indexedGameFiles
+        fun normalPath(entry: GameDataFile) =
+            entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+
+        val folder = draft.folder.trim().lowercase(Locale.ROOT)
+        val donorFolder = draft.donorFolder.trim().replace('\\', '/').trim('/').lowercase(Locale.ROOT)
+        val modelPrefix = "vehicles/$folder/"
+        val liveryPrefix = "vehicles/livery/$folder/"
+        val donorPrefix = "vehicles/$donorFolder/"
+        val donorAssets = files.count { normalPath(it).startsWith(donorPrefix) }
+        val carDataCount = files.count {
+            val path = normalPath(it)
+            path.substringBeforeLast('/', "") == "vehicles/data" &&
+                Regex("^[0-9]{1,6}_.+\\.bin\\.nct$", RegexOption.IGNORE_CASE)
+                    .matches(path.substringAfterLast('/'))
+        }
+        val localizedTextCount = files.count {
+            val leaf = it.name.lowercase(Locale.ROOT)
+            leaf.startsWith("text_") && leaf.endsWith(".txt")
+        }
+        val gametextPresent = files.any { normalPath(it) == "gametext.txt" }
+        val modelCollision = files.any { normalPath(it).startsWith(modelPrefix) } ||
+            rr3IndexedCars.any { it.modelFolder.equals(folder, true) || it.dataFolder.equals(folder, true) }
+        val liveryCollision = files.any { normalPath(it).startsWith(liveryPrefix) }
+        val dataCollision = files.any {
+            val path = normalPath(it)
+            path.substringBeforeLast('/', "") == "vehicles/data" &&
+                path.substringAfterLast('/').endsWith("_$folder.bin.nct", true)
+        }
+        val donorIndexed = files.any { normalPath(it) == normalPath(draft.donor) }
+        val errors = mutableListOf<String>()
+        if (!folder.matches(Regex("""\\d{4}_[a-z0-9_-]+"""))) errors += "The destination folder does not match YYYY_make_model."
+        if (draft.make.isBlank()) errors += "Manufacturer / brand is blank."
+        if (draft.model.isBlank()) errors += "Model name is blank."
+        if (donorFolder.isBlank() || donorFolder.contains('/') || donorFolder.contains("..")) errors += "The donor model-folder mapping is invalid."
+        if (!donorIndexed) errors += "The selected donor data file is no longer in the current index."
+        if (donorAssets == 0) errors += "No files were indexed under vehicles/$donorFolder/."
+        if (modelCollision) errors += "The destination model folder or catalogue mapping already exists."
+        if (liveryCollision) errors += "The destination livery folder already exists."
+        if (dataCollision) errors += "A vehicle data file already uses the destination folder name."
+
+        if (errors.isNotEmpty()) {
+            draft.exteriorModel?.delete()
+            draft.interiorModel?.delete()
+            AlertDialog.Builder(this)
+                .setTitle("New-car preflight failed")
+                .setMessage(errors.joinToString("\\n") { "• $it" } + "\\n\\nNo package was built and no RR3 depot file was changed.")
+                .setPositiveButton("OK", null)
+                .show()
+            carEditorStatus.text = "New-car preflight blocked: " + errors.joinToString(" ")
+            return
+        }
+
+        val warnings = mutableListOf<String>()
+        if (!gametextPresent) warnings += "gametext.txt was not found in the index."
+        if (localizedTextCount == 0) warnings += "No text_<language>.txt localization files were indexed."
+        if (draft.makeKey.isBlank()) warnings += "No manufacturer key was supplied; review the generated brand mapping."
+        if (draft.exteriorModel == null) warnings += "The donor exterior model will be retained."
+        if (draft.interiorModel == null) warnings += "The donor interior model will be retained."
+        val message = buildString {
+            append("Destination: vehicles/").append(folder).append("/")
+            append("\\nDonor: ").append(draft.donor.relativePath)
+            append("\\nDonor model assets: ").append(donorAssets)
+            append("\\nIndexed per-car data records: ").append(carDataCount)
+            append("\\nLocalized text files: ").append(localizedTextCount)
+            append("\\nTotal indexed depot files: ").append(files.size)
+            append("\\n")
+            if (warnings.isNotEmpty()) {
+                append("\\nWARNINGS\\n")
+                warnings.forEach { append("• ").append(it).append('\\n') }
+            } else {
+                append("\\nNo preflight warnings.")
+            }
+            append("\\n\\nThis creates a separate package ZIP. It does not install or overwrite anything in the game.")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New-car preflight")
+            .setMessage(message)
+            .setNegativeButton("Cancel") { _, _ ->
+                draft.exteriorModel?.delete()
+                draft.interiorModel?.delete()
+            }
+            .setPositiveButton("Build package") { _, _ -> onContinue() }
+            .setOnCancelListener {
+                draft.exteriorModel?.delete()
+                draft.interiorModel?.delete()
+            }
+            .show()
     }
 
     private fun chooseNewCarModel(requestCode: Int) {
