@@ -2954,6 +2954,481 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3CareerText(
 }
 
 
+namespace {
+bool rr3NativeSafePath(const std::string& path) {
+    if (path.empty() || path[0] == '/' || path.find('\\') != std::string::npos) return false;
+    std::stringstream parts(path);
+    std::string part;
+    while (std::getline(parts, part, '/')) {
+        if (part.empty() || part == "." || part == "..") return false;
+    }
+    return true;
+}
+
+bool rr3NativeLoadAssetPaths(JNIEnv* env, jobjectArray array, std::vector<std::string>& assets) {
+    if (!array) return false;
+    const jsize count = env->GetArrayLength(array);
+    if (count <= 0 || count > 250000) return false;
+    assets.reserve(static_cast<size_t>(count));
+    for (jsize i = 0; i < count; ++i) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(array, i));
+        if (!item) continue;
+        std::string path = fromJava(env, item);
+        env->DeleteLocalRef(item);
+        std::replace(path.begin(), path.end(), '\\', '/');
+        if (!rr3NativeSafePath(path)) continue;
+        assets.push_back(std::move(path));
+    }
+    return !assets.empty();
+}
+
+bool rr3NativeReadAsset(const std::string& root, const std::string& relativePath,
+                        nfsnl::Bytes& output) {
+    if (!rr3NativeSafePath(relativePath)) return false;
+    const std::filesystem::path file = std::filesystem::path(root) / relativePath;
+    std::ifstream input(file, std::ios::binary);
+    if (!input) return false;
+    input.seekg(0, std::ios::end);
+    const std::streamoff size = input.tellg();
+    if (size < 0 || static_cast<uint64_t>(size) > (uint64_t(1) << 31)) return false;
+    input.seekg(0, std::ios::beg);
+    output.resize(static_cast<size_t>(size));
+    if (size && !input.read(reinterpret_cast<char*>(output.data()), size)) return false;
+    return true;
+}
+
+bool rr3NativeWriteOutputs(const std::string& root,
+                           const std::vector<nfsnl::Rr3CarOutput>& outputs,
+                           std::string& why) {
+    if (root.empty() || outputs.empty()) {
+        why = "The RR3 package has no output files or working directory.";
+        return false;
+    }
+    std::set<std::string> written;
+    for (const auto& output : outputs) {
+        std::string relative = output.path;
+        std::replace(relative.begin(), relative.end(), '\\', '/');
+        if (!rr3NativeSafePath(relative)) {
+            why = "The native RR3 writer returned an unsafe depot path: " + output.path;
+            return false;
+        }
+        std::string key = relative;
+        std::transform(key.begin(), key.end(), key.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!written.insert(key).second) {
+            why = "The native RR3 writer returned the same depot path more than once: " + relative;
+            return false;
+        }
+        const std::filesystem::path target = std::filesystem::path(root) / relative;
+        std::error_code ec;
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec) {
+            why = "Could not create the output directory for " + relative + ": " + ec.message();
+            return false;
+        }
+        std::ofstream file(target, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            why = "Could not create the staged output file " + relative + ".";
+            return false;
+        }
+        if (!output.data.empty()) {
+            file.write(reinterpret_cast<const char*>(output.data.data()),
+                       static_cast<std::streamsize>(output.data.size()));
+        }
+        file.flush();
+        if (!file) {
+            why = "Could not write the complete staged output file " + relative + ".";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string rr3NativePackageJson(size_t fileCount, const std::string& report,
+                                 int32_t madeId = -1) {
+    std::ostringstream out;
+    out << "{\"ok\":true,\"files\":" << fileCount;
+    if (madeId >= 0) out << ",\"id\":" << madeId;
+    out << ",\"report\":" << jsonString(report) << '}';
+    return out.str();
+}
+
+struct Rr3NativeTrackRecord {
+    std::vector<std::pair<uint32_t, std::string>> fields;
+};
+
+bool rr3NativeReadTrackRecord(const nfsnl::Bytes& bytes, Rr3NativeTrackRecord& record) {
+    record.fields.clear();
+    size_t at = 0;
+    while (at < bytes.size()) {
+        if (bytes.size() - at < 8) return false;
+        const uint32_t hash =
+            static_cast<uint32_t>(bytes[at]) |
+            (static_cast<uint32_t>(bytes[at + 1]) << 8) |
+            (static_cast<uint32_t>(bytes[at + 2]) << 16) |
+            (static_cast<uint32_t>(bytes[at + 3]) << 24);
+        const uint32_t length =
+            static_cast<uint32_t>(bytes[at + 4]) |
+            (static_cast<uint32_t>(bytes[at + 5]) << 8) |
+            (static_cast<uint32_t>(bytes[at + 6]) << 16) |
+            (static_cast<uint32_t>(bytes[at + 7]) << 24);
+        at += 8;
+        if (length > bytes.size() - at) return false;
+        record.fields.push_back({
+            hash,
+            std::string(reinterpret_cast<const char*>(bytes.data() + at), length)
+        });
+        at += length;
+    }
+    return !record.fields.empty();
+}
+
+nfsnl::Bytes rr3NativeWriteTrackRecord(const Rr3NativeTrackRecord& record) {
+    nfsnl::Bytes out;
+    for (const auto& field : record.fields) {
+        const uint32_t values[] = {
+            field.first, static_cast<uint32_t>(field.second.size())
+        };
+        for (uint32_t value : values)
+            for (int byte = 0; byte < 4; ++byte)
+                out.push_back(static_cast<uint8_t>(value >> (byte * 8)));
+        out.insert(out.end(), field.second.begin(), field.second.end());
+    }
+    return out;
+}
+
+std::string rr3NativeSlug(const std::string& value) {
+    std::string slug;
+    for (unsigned char ch : value) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9')) {
+            slug.push_back(static_cast<char>(std::toupper(ch)));
+        } else if (!slug.empty() && slug.back() != '_') {
+            slug.push_back('_');
+        }
+    }
+    while (!slug.empty() && slug.back() == '_') slug.pop_back();
+    return slug;
+}
+} // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jint seriesId, jint templateId, jstring titleText, jstring descriptionText,
+    jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    nfsnl::Rr3SeriesJob job;
+    job.seriesId = static_cast<int32_t>(seriesId);
+    job.templateId = static_cast<int32_t>(templateId);
+    job.title = fromJava(env, titleText);
+    job.description = fromJava(env, descriptionText);
+    if (assetRoot.empty() || outputRoot.empty())
+        return toJava(env, errorJson("The indexed asset or output folder is missing."));
+    if (job.title.empty() && job.description.empty())
+        return toJava(env, errorJson("Enter a series title or description to save."));
+
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+
+    try {
+        if (job.seriesId < 0) {
+            if (job.title.empty())
+                return toJava(env, errorJson("A new career series needs a display name."));
+            std::string eventsPath;
+            for (const auto& path : assets) {
+                std::string lower = path;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (lower.size() >= 15 && lower.compare(lower.size() - 15, 15, "data/events.dat.nct") == 0) {
+                    eventsPath = path;
+                    break;
+                }
+            }
+            nfsnl::Bytes raw, plain;
+            if (eventsPath.empty() || !read(eventsPath, raw) ||
+                !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+                return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+            nfsnl::Rr3Career career;
+            std::string why;
+            if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+                return toJava(env, errorJson("Could not read the template career series: " + why));
+            bool templateFound = false;
+            for (const auto& series : career.series)
+                if (series.id() == job.templateId) templateFound = true;
+            if (!templateFound)
+                return toJava(env, errorJson("The selected template series no longer exists in events.dat."));
+            for (const auto& tier : career.tiers) {
+                if (tier.seriesId() != job.templateId) continue;
+                for (const auto& event : tier.events) {
+                    job.events.push_back({
+                        event.track(), event.type(), event.laps(), event.fame(),
+                        event.reward(), tier.indexInSeries()
+                    });
+                }
+            }
+            if (job.events.empty())
+                return toJava(env, errorJson("The selected template series has no events to copy."));
+            job.group = "STREAM_GROUP_AMATEUR";
+        }
+
+        std::vector<nfsnl::Rr3CarOutput> outputs;
+        std::string report;
+        int32_t madeId = -1;
+        if (!nfsnl::rr3SeriesBuild(job, assets, read, outputs, report,
+                                   job.seriesId < 0 ? &madeId : nullptr))
+            return toJava(env, errorJson(report.empty() ? "RR3 could not build the career series." : report));
+        std::string why;
+        if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
+            return toJava(env, errorJson(why));
+        return toJava(env, rr3NativePackageJson(outputs.size(), report, madeId));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of native memory while building the career series. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("The career series builder failed: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The career series builder failed unexpectedly. No depot files were changed."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeHideRr3SeriesPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jint seriesId, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    if (assetRoot.empty() || outputRoot.empty() || seriesId < 0)
+        return toJava(env, errorJson("The indexed assets, output folder or series ID is invalid."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::string eventsPath, assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (lower.size() >= 15 && lower.compare(lower.size() - 15, 15, "data/events.dat.nct") == 0)
+                eventsPath = path;
+            if (lower.size() >= 25 && lower.compare(lower.size() - 25, 25, "asset_list_base.txtcache.txt") == 0)
+                assetListPath = path;
+        }
+        nfsnl::Bytes raw, plain;
+        if (eventsPath.empty() || !read(eventsPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+        nfsnl::Rr3Career career;
+        std::string why;
+        if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+            return toJava(env, errorJson("Could not parse events.dat: " + why));
+        bool found = false;
+        for (const auto& series : career.series)
+            if (series.id() == seriesId) found = true;
+        if (!found) return toJava(env, errorJson("That career series no longer exists in events.dat."));
+
+        bool removed = false;
+        auto groups = nfsnl::rr3CareerGroups(career);
+        for (auto& group : groups) {
+            if (!group.node) continue;
+            for (auto& page : group.node->pages) {
+                const size_t before = page.size();
+                page.erase(std::remove(page.begin(), page.end(), static_cast<int32_t>(seriesId)), page.end());
+                removed = removed || page.size() != before;
+            }
+            auto& pages = group.node->pages;
+            pages.erase(std::remove_if(pages.begin(), pages.end(),
+                [](const std::vector<int32_t>& page) { return page.empty(); }), pages.end());
+        }
+        if (!removed)
+            return toJava(env, errorJson("This series is not listed in a standard career menu. No files were changed."));
+
+        nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
+        nfsnl::Rr3Career check;
+        if (!nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), check, why))
+            return toJava(env, errorJson("The updated career file failed its read-back check: " + why));
+        nfsnl::Bytes encoded = rr3EncodeNct(rebuilt, "events.dat");
+        std::vector<std::pair<std::string, nfsnl::Bytes>> changed = {{eventsPath, encoded}};
+        std::vector<nfsnl::Rr3CarOutput> outputs = {{eventsPath, encoded, "career"}};
+        if (!assetListPath.empty()) {
+            nfsnl::Bytes assetRaw;
+            if (!read(assetListPath, assetRaw))
+                return toJava(env, errorJson("The asset list could not be read; no career files were changed."));
+            outputs.push_back({
+                assetListPath,
+                rr3RemoveAssetListEntries(assetRaw, {}, changed),
+                "asset list"
+            });
+        } else {
+            return toJava(env, errorJson("The asset list is not indexed. Re-index the depot before removing a series."));
+        }
+        if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
+            return toJava(env, errorJson(why));
+        return toJava(env, rr3NativePackageJson(outputs.size(),
+            "Removed series " + std::to_string(seriesId) +
+            " from the standard career menu. Its underlying records and IDs were retained."));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of native memory while removing the series from its menu."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not remove the career series: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("Could not remove the career series from its menu."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3TrackPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jstring donorText, jstring nameText, jstring locationText, jstring countryText,
+    jstring timeText, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    nfsnl::Rr3NewTrackJob job;
+    job.donor = fromJava(env, donorText);
+    job.name = fromJava(env, nameText);
+    job.location = fromJava(env, locationText);
+    job.country = fromJava(env, countryText);
+    job.timeLabel = fromJava(env, timeText);
+    if (assetRoot.empty() || outputRoot.empty() || job.donor.empty() || job.name.empty())
+        return toJava(env, errorJson("Choose a donor track and enter a new in-game track name."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::vector<nfsnl::Rr3CarOutput> outputs;
+        std::string report;
+        if (!nfsnl::rr3AddTrack(job, assets, read, outputs, report))
+            return toJava(env, errorJson(report.empty() ? "RR3 could not create the new track." : report));
+        std::string why;
+        if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
+            return toJava(env, errorJson(why));
+        return toJava(env, rr3NativePackageJson(outputs.size(), report));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of native memory while building the new track. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("The new track builder failed: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The new track builder failed unexpectedly. No depot files were changed."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeRenameRr3TrackPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jstring trackPathText, jstring nameText, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    std::string trackPath = fromJava(env, trackPathText);
+    const std::string newName = fromJava(env, nameText);
+    std::replace(trackPath.begin(), trackPath.end(), '\\', '/');
+    if (assetRoot.empty() || outputRoot.empty() || !rr3NativeSafePath(trackPath) ||
+        newName.empty() || newName.size() > 160)
+        return toJava(env, errorJson("The track path or new display name is invalid."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+
+    try {
+        nfsnl::Bytes raw, plain;
+        if (!read(trackPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed track data file could not be decoded."));
+        Rr3NativeTrackRecord track;
+        if (!rr3NativeReadTrackRecord(plain, track))
+            return toJava(env, errorJson("The selected file is not a supported RR3 track-data record."));
+        constexpr uint32_t kTrackId = 0x9acfeddd;
+        constexpr uint32_t kTrackName = 0x99d35de4;
+        constexpr uint32_t kTrackNameKey = 0xd4533915;
+        std::string* idValue = nullptr;
+        std::string* nameValue = nullptr;
+        std::string* nameKeyValue = nullptr;
+        for (auto& field : track.fields) {
+            if (field.first == kTrackId) idValue = &field.second;
+            if (field.first == kTrackName) nameValue = &field.second;
+            if (field.first == kTrackNameKey) nameKeyValue = &field.second;
+        }
+        if (!idValue || !nameValue)
+            return toJava(env, errorJson("The RR3 track record has no ID or display-name field."));
+        const int trackId = std::atoi(idValue->c_str());
+        if (trackId <= 0)
+            return toJava(env, errorJson("The RR3 track record has an invalid ID."));
+        nfsnl::Rr3Texts texts;
+        if (!texts.load(assets, read))
+            return toJava(env, errorJson("Could not load gametext.txt and the indexed language files. No track files were changed."));
+        std::string key = nameKeyValue ? *nameKeyValue : "";
+        if (key.empty()) {
+            key = "GAMETEXT_TRACK_NAME_" + rr3NativeSlug(newName) + "_" + std::to_string(trackId);
+            for (int suffix = 2; texts.keyLine.find(key) != texts.keyLine.end() && suffix < 1000; ++suffix)
+                key = "GAMETEXT_TRACK_NAME_" + rr3NativeSlug(newName) + "_" +
+                      std::to_string(trackId) + "_" + std::to_string(suffix);
+            if (nameKeyValue) *nameKeyValue = key;
+            else track.fields.push_back({kTrackNameKey, key});
+        }
+        *nameValue = newName;
+        texts.set(key, newName);
+
+        nfsnl::Bytes rebuiltPlain = rr3NativeWriteTrackRecord(track);
+        nfsnl::Bytes encoded = rr3EncodeNct(rebuiltPlain, "track data");
+        nfsnl::Bytes decodedAgain;
+        if (!nfsnl::nctTransform(encoded.data(), encoded.size(), decodedAgain, nullptr) ||
+            decodedAgain != rebuiltPlain)
+            return toJava(env, errorJson("The renamed track data failed its NCT round-trip check."));
+
+        std::vector<nfsnl::Rr3CarOutput> outputs;
+        outputs.push_back({trackPath, encoded, "track"});
+        std::vector<std::pair<std::string, nfsnl::Bytes>> changed = {{trackPath, encoded}};
+        for (const auto& item : texts.changedFiles()) {
+            outputs.push_back({item.first, item.second, "text"});
+            changed.push_back(item);
+        }
+        std::string assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (lower.size() >= 25 && lower.compare(lower.size() - 25, 25, "asset_list_base.txtcache.txt") == 0) {
+                assetListPath = path;
+                break;
+            }
+        }
+        if (assetListPath.empty())
+            return toJava(env, errorJson("The asset list is not indexed. Re-index the depot before renaming a track."));
+        nfsnl::Bytes assetRaw;
+        if (!read(assetListPath, assetRaw))
+            return toJava(env, errorJson("The asset list could not be read. No track files were changed."));
+        outputs.push_back({
+            assetListPath,
+            rr3RemoveAssetListEntries(assetRaw, {}, changed),
+            "asset list"
+        });
+
+        std::string why;
+        if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
+            return toJava(env, errorJson(why));
+        return toJava(env, rr3NativePackageJson(outputs.size(),
+            "Updated the track record and its in-game English name key across the indexed language files."));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of native memory while renaming the track."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not rename the track: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("Could not rename the track. No depot files were changed."));
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Track(
     JNIEnv* env, jobject /* thiz */, jbyteArray input) {
