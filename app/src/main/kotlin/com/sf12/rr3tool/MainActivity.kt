@@ -9089,7 +9089,8 @@ class MainActivity : Activity() {
                     )
                 }
                 if (item.optInt("events") > 0) {
-                    val loadButton = compactActionButton("Show ${item.optInt("events")} event(s)") {
+                    lateinit var loadButton: TextView
+                    loadButton = compactActionButton("Show ${item.optInt("events")} event(s)") {
                         loadCareerTierEvents(seriesId, tierId, tierCard, loadButton)
                     }
                     tierCard.addView(loadButton, matchWrap(top = 5))
