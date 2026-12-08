@@ -2865,8 +2865,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3CareerFile(
         << ",\"superGroups\":" << career.superGroups.size()
         << ",\"eventsCount\":" << eventCount
         << ",\"series\":[";
-    const size_t limit = std::min<size_t>(career.series.size(), 160);
-    for (size_t i = 0; i < limit; ++i) {
+    for (size_t i = 0; i < career.series.size(); ++i) {
         const auto& series = career.series[i];
         if (i) out << ',';
         out << "{\"id\":" << series.id()
@@ -2875,8 +2874,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3CareerFile(
             << ",\"descriptionKey\":" << jsonString(series.descKey()) << '}';
     }
     out << "],\"tiers\":[";
-    const size_t tierLimit = std::min<size_t>(career.tiers.size(), 240);
-    for (size_t i = 0; i < tierLimit; ++i) {
+    for (size_t i = 0; i < career.tiers.size(); ++i) {
         const auto& tier = career.tiers[i];
         if (i) out << ',';
         out << "{\"id\":" << tier.id()
@@ -2885,19 +2883,17 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3CareerFile(
             << ",\"nameKey\":" << jsonString(tier.head.size() > 0 ? tier.head[0].s : std::string{})
             << ",\"displayKey\":" << jsonString(tier.head.size() > 1 ? tier.head[1].s : std::string{})
             << ",\"cars\":" << tier.cars.size()
-            << ",\"events\":" << tier.events.size()
-            << ",\"eventItems\":[";
-        for (size_t j = 0; j < tier.events.size(); ++j) {
-            const auto& event = tier.events[j];
-            if (j) out << ',';
-            out << "{\"id\":" << event.id()
-                << ",\"type\":" << event.type()
-                << ",\"track\":" << jsonString(event.track())
-                << ",\"laps\":" << event.laps()
-                << ",\"fame\":" << event.fame()
-                << ",\"reward\":" << event.reward() << '}';
-        }
-        out << "]}";
+            << ",\"events\":" << tier.events.size() << '}';
+    }
+    std::vector<int32_t> eventTypes;
+    for (const auto& tier : career.tiers)
+        for (const auto& event : tier.events) eventTypes.push_back(event.type());
+    std::sort(eventTypes.begin(), eventTypes.end());
+    eventTypes.erase(std::unique(eventTypes.begin(), eventTypes.end()), eventTypes.end());
+    out << "],\"eventTypes\":[";
+    for (size_t i = 0; i < eventTypes.size(); ++i) {
+        if (i) out << ',';
+        out << eventTypes[i];
     }
     out << "],\"trackNames\":[";
     for (size_t i = 0; i < career.tracks.size(); ++i) {
