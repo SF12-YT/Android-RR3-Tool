@@ -8281,6 +8281,20 @@ class MainActivity : Activity() {
                     item.put("titleResolved", resolvedTitle != null)
                     item.put("descriptionResolved", resolvedDescription != null)
                 }
+                val tierItems = payload.optJSONArray("tiers")
+                for (index in 0 until (tierItems?.length() ?: 0)) {
+                    val item = tierItems?.optJSONObject(index) ?: continue
+                    val nameKey = item.optString("nameKey")
+                    val displayKey = item.optString("displayKey")
+                    val resolvedName = Rr3Localization.resolve(nameKey, names)
+                    val resolvedDisplay = Rr3Localization.resolve(displayKey, names)
+                    item.put("nameText", resolvedName.orEmpty())
+                    item.put("displayText", resolvedDisplay.orEmpty())
+                    item.put("displayName", resolvedName ?: nameKey.takeIf { it.isNotBlank() }?.let { Rr3Localization.fallbackName(it) }.orEmpty())
+                    item.put("displayTitle", resolvedDisplay ?: displayKey.takeIf { it.isNotBlank() }?.let { Rr3Localization.fallbackName(it) }.orEmpty())
+                    item.put("nameResolved", resolvedName != null)
+                    item.put("displayResolved", resolvedDisplay != null)
+                }
                 runOnUiThread {
                     currentCareerEntry = entry.takeIf {
                         it.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
@@ -8290,7 +8304,12 @@ class MainActivity : Activity() {
                     val resolvedSeries = (0 until totalSeries).count { index ->
                         seriesItems?.optJSONObject(index)?.optBoolean("titleResolved", false) == true
                     }
-                    careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes). English titles resolved for ${resolvedSeries}/${totalSeries} series; any remaining labels use readable key fallbacks."
+                    val totalTiers = tierItems?.length() ?: 0
+                    val resolvedTiers = (0 until totalTiers).count { index ->
+                        val tier = tierItems?.optJSONObject(index)
+                        tier?.optBoolean("nameResolved", false) == true || tier?.optBoolean("displayResolved", false) == true
+                    }
+                    careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes). English names resolved for ${resolvedSeries}/${totalSeries} series and ${resolvedTiers}/${totalTiers} tiers; remaining keys use readable fallbacks."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
                     selectTabFromView("Career")
                     openToolFullScreen("Career Inspector · ${entry.name}", careerInspectorStatus, careerDetailsContainer)
@@ -8674,7 +8693,7 @@ class MainActivity : Activity() {
             ),
             matchWrap(bottom = 7)
         )
-        val search = editBox("Search series IDs, text keys, types, or tier IDs", "", numeric = false)
+        val search = editBox("Search series, event/tier names, text keys or IDs", "", numeric = false)
         careerDetailsContainer.addView(search, matchWrap(bottom = 10))
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         careerDetailsContainer.addView(results, matchWrap())
@@ -8769,7 +8788,10 @@ class MainActivity : Activity() {
             Rr3EditorLogic.matchesTextQuery(
                 listOf(
                     item.optInt("id").toString(), item.optInt("seriesId").toString(),
-                    item.optInt("cars").toString(), item.optInt("events").toString()
+                    item.optInt("cars").toString(), item.optInt("events").toString(),
+                    item.optString("nameKey"), item.optString("displayKey"),
+                    item.optString("nameText"), item.optString("displayText"),
+                    item.optString("displayName"), item.optString("displayTitle")
                 ),
                 query
             )
@@ -8786,9 +8808,14 @@ class MainActivity : Activity() {
         )
         if (tiersExpanded) {
         matchingTiers.take(maxRowsPerGroup).forEach { item ->
+            val visibleNames = listOf(
+                item.optString("displayName"),
+                item.optString("displayTitle")
+            ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+            val tierLabel = visibleNames.ifBlank { "Unnamed tier" }
             target.addView(
                 text(
-                    "Tier ${item.optInt("id")} · series ${item.optInt("seriesId")} · " +
+                    "$tierLabel\nTier ${item.optInt("id")} · series ${item.optInt("seriesId")} · " +
                         "${item.optInt("cars")} allowed cars · ${item.optInt("events")} events",
                     11,
                     UiPalette.text
@@ -11088,12 +11115,8 @@ class MainActivity : Activity() {
     private fun manualImportAction(label: String, action: () -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        row.addView(
-            text("Manual file import", 10, UiPalette.textSecondary),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
         val importButton = ImageButton(this).apply {
             setImageResource(R.drawable.ic_upload)
             setColorFilter(UiPalette.primary)

@@ -2808,6 +2808,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
         out << "{\"id\":" << tier.id()
             << ",\"seriesId\":" << tier.seriesId()
             << ",\"index\":" << tier.indexInSeries()
+            << ",\"nameKey\":" << jsonString(tier.head.size() > 0 ? tier.head[0].s : std::string{})
+            << ",\"displayKey\":" << jsonString(tier.head.size() > 1 ? tier.head[1].s : std::string{})
             << ",\"cars\":" << tier.cars.size()
             << ",\"events\":" << tier.events.size() << '}';
     }
