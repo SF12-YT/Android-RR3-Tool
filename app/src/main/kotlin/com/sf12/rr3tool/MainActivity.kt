@@ -416,6 +416,7 @@ class MainActivity : Activity() {
     private var selectedCamTweaksTransformOffset: Int? = null
     private lateinit var camTweaksTransformStatus: TextView
     private var currentCamTweaksName: String = "camTweaks.dat"
+    private var currentCamTweaksEntry: GameDataFile? = null
     private val camTweaksInputs = linkedMapOf<Int, EditText>()
     private lateinit var carFieldsContainer: LinearLayout
     private lateinit var carEditorIndexedCarsContainer: LinearLayout
@@ -5493,7 +5494,7 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val bytes = readGameFile(entry)
-                runOnUiThread { renderCamTweaksEditor(entry.name, bytes) }
+                runOnUiThread { renderCamTweaksEditor(entry.name, bytes, sourceEntry = entry) }
             } catch (error: Exception) {
                 runOnUiThread { carEditorStatus.text = error.message ?: "Could not read camTweaks.dat." }
             }
@@ -5508,14 +5509,14 @@ class MainActivity : Activity() {
                 val input = contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open the selected camera tweak file.")
                 val bytes = input.use { it.readBytes() }
-                runOnUiThread { renderCamTweaksEditor(name, bytes) }
+                runOnUiThread { renderCamTweaksEditor(name, bytes, sourceEntry = null) }
             } catch (error: Exception) {
                 runOnUiThread { carEditorStatus.text = error.message ?: "Could not open camTweaks.dat." }
             }
         }.start()
     }
 
-    private fun renderCamTweaksEditor(name: String, bytes: ByteArray) {
+    private fun renderCamTweaksEditor(name: String, bytes: ByteArray, sourceEntry: GameDataFile? = null) {
         try {
             val decoded = CamTweaksV5.parse(bytes)
             carEditorStatus.text = "Loaded $name · ${decoded.modes.size} camera modes · ${decoded.transforms.size} car transforms"
@@ -5523,13 +5524,14 @@ class MainActivity : Activity() {
             currentCamTweaksWorking = bytes.copyOf()
             currentCamTweaksDecoded = decoded
             currentCamTweaksName = name
+            currentCamTweaksEntry = sourceEntry
             selectedCamTweaksTransformOffset = null
             camTweaksInputs.clear()
             camTweaksStatus = text("", 10, UiPalette.textMuted)
             camTweaksFieldsContainer = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            camTweaksSaveButton = compactActionButton("Export mode edits") {
+            camTweaksSaveButton = compactActionButton(if (sourceEntry != null) "Save changes to depot" else "Export mode edits") {
                 saveCamTweaksFile()
             }
 
@@ -5993,6 +5995,23 @@ class MainActivity : Activity() {
                 return
             }
             buffer.putFloat(offset, value)
+        }
+        val indexedSource = currentCamTweaksEntry
+        if (indexedSource != null) {
+            try {
+                writeIndexedDepotFilesAtomically(
+                    listOf(indexedSource to edited),
+                    "Camera Tweaks",
+                    camTweaksInputs.keys.map { "offset:$it" }
+                )
+                currentCamTweaksOriginal = edited.copyOf()
+                currentCamTweaksWorking = edited.copyOf()
+                camTweaksStatus.text =
+                    "Saved and verified \${indexedSource.relativePath} directly in the RR3 depot. Car transforms and trailing bytes were retained."
+            } catch (error: Exception) {
+                camTweaksStatus.text = error.message ?: "Could not save camTweaks.dat to the depot."
+            }
+            return
         }
         runCatching {
             Rr3WorkshopStore.recordRevision(
