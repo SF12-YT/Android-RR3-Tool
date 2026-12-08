@@ -8908,6 +8908,21 @@ class MainActivity : Activity() {
         )
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         val series = payload.optJSONArray("series")
+        val trackNames = payload.optJSONArray("trackNames")
+        careerTrackNames = (0 until (trackNames?.length() ?: 0))
+            .mapNotNull { trackNames?.optString(it)?.takeIf(String::isNotBlank) }
+            .distinct()
+        val tierPayload = payload.optJSONArray("tiers")
+        careerAvailableEventTypes = buildSet {
+            for (index in 0 until (tierPayload?.length() ?: 0)) {
+                val tier = tierPayload?.optJSONObject(index) ?: continue
+                val events = tier.optJSONArray("eventItems") ?: continue
+                for (eventIndex in 0 until events.length()) {
+                    val event = events.optJSONObject(eventIndex) ?: continue
+                    add(event.optInt("type"))
+                }
+            }
+        }.toList().sorted()
         if (currentCareerEntry != null) {
             careerDetailsContainer.addView(
                 actionButton("Add a series from an existing event template") { showNewCareerSeriesDialog(series) },
@@ -8917,7 +8932,7 @@ class MainActivity : Activity() {
         careerDetailsContainer.addView(
             text(
                 if (currentCareerEntry != null) {
-                    "Series names below are resolved from RR3's English game-text files. Rename a series or remove it from standard Career pages without guessing text keys."
+                    "Series and tier names are resolved from RR3's English game-text files. Each tier lists its event records, with controls to add or remove individual events."
                 } else {
                     "Search every decoded series and tier. The display is capped per group so large career files remain responsive."
                 },
@@ -9018,6 +9033,19 @@ class MainActivity : Activity() {
         val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { index ->
             tiers?.optJSONObject(index)
         }.filter { item ->
+            val eventTerms = buildList {
+                val eventItems = item.optJSONArray("eventItems")
+                for (eventIndex in 0 until (eventItems?.length() ?: 0)) {
+                    val event = eventItems?.optJSONObject(eventIndex) ?: continue
+                    add(event.optInt("id").toString())
+                    add(event.optInt("type").toString())
+                    add(careerEventTypeLabel(event.optInt("type")))
+                    add(event.optString("track"))
+                    add(event.optInt("laps").toString())
+                    add(event.optInt("fame").toString())
+                    add(event.optInt("reward").toString())
+                }
+            }
             Rr3EditorLogic.matchesTextQuery(
                 listOf(
                     item.optInt("id").toString(), item.optInt("seriesId").toString(),
@@ -9025,7 +9053,7 @@ class MainActivity : Activity() {
                     item.optString("nameKey"), item.optString("displayKey"),
                     item.optString("nameText"), item.optString("displayText"),
                     item.optString("displayName"), item.optString("displayTitle")
-                ),
+                ) + eventTerms,
                 query
             )
         }
@@ -9046,15 +9074,73 @@ class MainActivity : Activity() {
                 item.optString("displayTitle")
             ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
             val tierLabel = visibleNames.ifBlank { "Unnamed tier" }
-            target.addView(
+            val seriesId = item.optInt("seriesId")
+            val tierId = item.optInt("id")
+            val tierCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                background = rounded(UiPalette.surface, dp(9).toFloat())
+            }
+            target.addView(tierCard, matchWrap(bottom = 7))
+            tierCard.addView(
                 text(
-                    "$tierLabel\nTier ${item.optInt("id")} · series ${item.optInt("seriesId")} · " +
+                    "$tierLabel\nTier $tierId · series $seriesId · " +
                         "${item.optInt("cars")} allowed cars · ${item.optInt("events")} events",
                     11,
-                    UiPalette.text
+                    UiPalette.text,
+                    bold = true
                 ),
-                matchWrap(bottom = 4)
+                matchWrap()
             )
+            if (currentCareerEntry != null) {
+                tierCard.addView(
+                    compactActionButton("＋  Add event") {
+                        showAddCareerEventDialog(seriesId, tierId)
+                    },
+                    matchWrap(top = 7, bottom = 5)
+                )
+            }
+            val eventItems = item.optJSONArray("eventItems")
+            if (eventItems == null || eventItems.length() == 0) {
+                tierCard.addView(
+                    text("No event records in this tier.", 11, UiPalette.textSubtle),
+                    matchWrap(top = 5)
+                )
+            } else {
+                for (eventIndex in 0 until eventItems.length()) {
+                    val event = eventItems.optJSONObject(eventIndex) ?: continue
+                    val eventId = event.optInt("id", -1)
+                    val eventType = event.optInt("type")
+                    val eventTrack = event.optString("track")
+                    val eventRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(9), dp(8), dp(9), dp(8))
+                        background = rounded(UiPalette.background, dp(8).toFloat())
+                    }
+                    tierCard.addView(eventRow, matchWrap(top = 5))
+                    eventRow.addView(
+                        text("Event $eventId  ·  $eventTrack", 12, UiPalette.text, bold = true),
+                        matchWrap()
+                    )
+                    eventRow.addView(
+                        text(
+                            "${careerEventTypeLabel(eventType)} · ${event.optInt("laps")} laps · " +
+                                "Fame ${event.optInt("fame")} · Reward ${event.optInt("reward")}",
+                            10,
+                            UiPalette.textSecondary
+                        ),
+                        matchWrap(top = 3)
+                    )
+                    if (currentCareerEntry != null && eventId >= 0) {
+                        eventRow.addView(
+                            compactActionButton("Remove event") {
+                                confirmRemoveCareerEvent(seriesId, tierId, eventId, eventTrack)
+                            },
+                            matchWrap(top = 6)
+                        )
+                    }
+                }
+            }
         }
         if (matchingTiers.size > maxRowsPerGroup) {
             target.addView(
