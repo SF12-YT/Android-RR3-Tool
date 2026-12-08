@@ -3486,28 +3486,14 @@ class MainActivity : Activity() {
                     textureEntry.relativePath,
                     updatedTexture
                 ) ?: throw IllegalStateException("Could not update the depot asset-list cache.")
-                zip = newCacheFile("rr3-livery-swatch-update", ".zip")
-                ZipOutputStream(FileOutputStream(zip!!).buffered()).use { output ->
-                    output.putNextEntry(ZipEntry(textureEntry.relativePath))
-                    output.write(updatedTexture)
-                    output.closeEntry()
-                    output.putNextEntry(ZipEntry(assetListEntry.relativePath))
-                    output.write(updatedAssetList)
-                    output.closeEntry()
-                }
-                val ready = zip ?: throw IllegalStateException("The preview-image ZIP was not created.")
+                writeIndexedDepotFilesAtomically(
+                    listOf(textureEntry to updatedTexture, assetListEntry to updatedAssetList),
+                    "Livery Editor",
+                    listOf("preview image", "asset cache")
+                )
                 runOnUiThread {
-                    pendingTransformedData = null
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = ready
-                    pendingTransformedSize = ready.length()
-                    pendingTransformedName = "RR3-${pending.carFolder}-livery-swatch-update.zip"
-                    pendingOutputForDataEditor = false
-                    pendingOutputForBrowser = true
-                    pendingOutputForCarEditor = false
                     liveryStatus.text =
-                        "Built replacement preview image for slot ${pending.liveryIndex + 1} (${textureEntry.relativePath}). Export the ZIP and apply it to a backup of the depot."
-                    launchRr3OutputPicker()
+                        "Saved and verified the preview image for slot \${pending.liveryIndex + 1} (\${textureEntry.relativePath}) and refreshed the asset cache in the RR3 depot."
                 }
             } catch (e: Exception) {
                 zip?.delete()
