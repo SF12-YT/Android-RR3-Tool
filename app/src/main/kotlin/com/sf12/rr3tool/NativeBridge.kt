@@ -90,6 +90,7 @@ internal object NativeBridge {
     external fun nativeInspectRr3Career(input: ByteArray): String
 
     external fun nativeInspectRr3CareerFile(plainPath: String): String
+    external fun nativeInspectRr3CareerTierFile(plainPath: String, seriesId: Int, tierId: Int): String
 
     external fun nativeExportRr3CareerText(plainPath: String, textPath: String): String
 
