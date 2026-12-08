@@ -407,6 +407,10 @@ class MainActivity : Activity() {
     private lateinit var careerInspectorStatus: TextView
     private lateinit var trackInspectorStatus: TextView
     private var currentCareerEntry: GameDataFile? = null
+    private var loadingCareerIndexPath: String? = null
+    private var loadedCareerAutoLoadKey: String? = null
+    private var careerTrackNames: List<String> = emptyList()
+    private var careerAvailableEventTypes: List<Int> = emptyList()
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
@@ -1148,12 +1152,12 @@ class MainActivity : Activity() {
         addSection(careerPage, "RR3 CAREER INSPECTOR")
         val careerCard = card(careerPage)
         careerCard.addView(
-            text("Inspect the career database", 17, UiPalette.text, bold = true),
+            text("Career events and series", 17, UiPalette.text, bold = true),
             matchWrap()
         )
         careerCard.addView(
             text(
-                "Inspect the RRCE career structure and resolve the names RR3 displays. Rename or add a series using explicit in-game text, or hide a series from Career pages without deleting referenced records.",
+                "Browse the indexed RR3 events.dat automatically. Review each series, tier and event; add events or remove individual events with confirmation.",
                 13,
                 UiPalette.textMuted
             ),
@@ -1171,7 +1175,7 @@ class MainActivity : Activity() {
             manualImportAction("Import career file manually") { chooseCareerInspectorFile() },
             matchWrap(top = 8)
         )
-        careerInspectorStatus = text("No career file opened.", 12, UiPalette.textMuted)
+        careerInspectorStatus = text("Career data will load automatically when the depot index is ready.", 12, UiPalette.textMuted)
         careerCard.addView(careerInspectorStatus, matchWrap(top = 10))
         careerDetailsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2753,7 +2757,10 @@ class MainActivity : Activity() {
     private fun renderGameFiles() {
         if (!::gameFilesContainer.isInitialized) return
         restoreStagedLiveryChangesIfNeeded()
-        if (::careerIndexedFilesContainer.isInitialized) renderCareerIndexedChoices()
+        if (::careerIndexedFilesContainer.isInitialized) {
+            renderCareerIndexedChoices()
+            ensureCareerDetailsLoaded()
+        }
         if (::trackIndexedFilesContainer.isInitialized) renderTrackIndexedChoices()
         gameFilesContainer.removeAllViews()
         if (indexedGameFiles.isEmpty()) {
@@ -6822,16 +6829,6 @@ class MainActivity : Activity() {
             item.addView(text(entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             actions.addView(
-                actionButton("Inspect") {
-                    preferences.edit().putBoolean("career_indexed_files_expanded", false).apply()
-                    renderCareerIndexedChoices()
-                    inspectCareerGameFile(entry)
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(6)
-                }
-            )
-            actions.addView(
                 actionButton("Edit") {
                     preferences.edit().putBoolean("career_indexed_files_expanded", false).apply()
                     renderCareerIndexedChoices()
@@ -8271,8 +8268,32 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun inspectCareerGameFile(entry: GameDataFile) {
-        careerInspectorStatus.text = "Streaming and inspecting ${entry.relativePath}…"
+    private fun careerAutoLoadKey(entry: GameDataFile): String =
+        (preferences.getString("game_data_root_dir", "") ?: "") + "|" + entry.relativePath
+
+    private fun ensureCareerDetailsLoaded() {
+        if (!::careerDetailsContainer.isInitialized || indexedGameFiles.isEmpty()) return
+        val entry = indexedGameFiles.firstOrNull { candidate ->
+            candidate.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
+        }
+        if (entry == null) {
+            currentCareerEntry = null
+            loadedCareerAutoLoadKey = null
+            loadingCareerIndexPath = null
+            careerDetailsContainer.removeAllViews()
+            careerInspectorStatus.text = "No indexed data/events.dat.nct file was found."
+            return
+        }
+        val key = careerAutoLoadKey(entry)
+        if (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath) return
+        inspectCareerGameFile(entry, forceReload = true)
+    }
+
+    private fun inspectCareerGameFile(entry: GameDataFile, forceReload: Boolean = false) {
+        val key = careerAutoLoadKey(entry)
+        if (!forceReload && (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath)) return
+        loadingCareerIndexPath = entry.relativePath
+        careerInspectorStatus.text = "Loading ${entry.relativePath}…"
         Thread {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
@@ -8335,15 +8356,21 @@ class MainActivity : Activity() {
                         val tier = tierItems?.optJSONObject(index)
                         tier?.optBoolean("nameResolved", false) == true || tier?.optBoolean("displayResolved", false) == true
                     }
-                    careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes). English names resolved for ${resolvedSeries}/${totalSeries} series and ${resolvedTiers}/${totalTiers} tiers; remaining keys use readable fallbacks."
+                    loadingCareerIndexPath = null
+                    loadedCareerAutoLoadKey = careerAutoLoadKey(entry)
+                    careerInspectorStatus.text = "Loaded ${entry.relativePath} (${size} bytes). English names resolved for ${resolvedSeries}/${totalSeries} series and ${resolvedTiers}/${totalTiers} tiers; remaining keys use readable fallbacks."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
-                    selectTabFromView("Career")
-                    openToolFullScreen("Career Inspector · ${entry.name}", careerInspectorStatus, careerDetailsContainer)
                 }
             } catch (e: Exception) {
-                runOnUiThread { careerInspectorStatus.text = e.message ?: "Could not inspect this career file." }
+                runOnUiThread {
+                    loadingCareerIndexPath = null
+                    careerInspectorStatus.text = e.message ?: "Could not load this career file."
+                }
             } catch (e: OutOfMemoryError) {
-                runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while inspecting this career file." }
+                runOnUiThread {
+                    loadingCareerIndexPath = null
+                    careerInspectorStatus.text = "Android ran out of memory while loading this career file."
+                }
             } finally {
                 plainFile.delete()
             }
