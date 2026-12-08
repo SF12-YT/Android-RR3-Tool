@@ -45,6 +45,23 @@ class Rr3EditorLogicTest {
     }
 
     @Test
+    fun genericSearchRequiresAllTermsButAllowsThemAcrossFields() {
+        assertTrue(Rr3EditorLogic.matchesTextQuery(
+            listOf("Suzuka Circuit", "Japan", "tracks/data/track_04.bin.nct"),
+            "suzuka japan"
+        ))
+        assertTrue(Rr3EditorLogic.matchesTextQuery(
+            listOf("2023 Porsche 911 GT3", "991_gt3"),
+            "porsche 991_gt3"
+        ))
+        assertFalse(Rr3EditorLogic.matchesTextQuery(
+            listOf("Suzuka Circuit", "Japan"),
+            "suzuka monaco"
+        ))
+        assertTrue(Rr3EditorLogic.matchesTextQuery(listOf("Anything"), "  "))
+    }
+
+    @Test
     fun fingerprintsDetectExternalChangesAndAcceptCaseDifferences() {
         val original = "RR3 original data".toByteArray()
         val changed = "RR3 newer data".toByteArray()
