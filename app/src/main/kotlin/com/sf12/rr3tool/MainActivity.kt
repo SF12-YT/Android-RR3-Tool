@@ -515,7 +515,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sofachromeRegular = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_regular.otf") }.getOrNull()
-        sofachromeItalic = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_italic.otf") }.getOrNull()
+        sofachromeItalic = sofachromeRegular?.let { Typeface.create(it, Typeface.ITALIC) }
         UiPalette.setLightTheme(preferences.getBoolean("light_theme", false))
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.statusBarColor = UiPalette.background
@@ -8277,7 +8277,7 @@ class MainActivity : Activity() {
                     item.put("titleText", resolvedTitle.orEmpty())
                     item.put("descriptionText", resolvedDescription.orEmpty())
                     item.put("displayTitle", resolvedTitle ?: Rr3Localization.fallbackName(item.optString("titleKey")))
-                    item.put("displayDescription", resolvedDescription ?: Rr3Localization.fallbackName(item.optString("descriptionKey")))
+                    item.put("displayDescription", resolvedDescription ?: item.optString("descriptionKey").takeIf { it.isNotBlank() }?.let { Rr3Localization.fallbackName(it) }.orEmpty())
                     item.put("titleResolved", resolvedTitle != null)
                     item.put("descriptionResolved", resolvedDescription != null)
                 }
