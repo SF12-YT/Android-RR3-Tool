@@ -2630,6 +2630,8 @@ class MainActivity : Activity() {
     }
     private fun renderGameFiles() {
         if (!::gameFilesContainer.isInitialized) return
+        if (::careerIndexedFilesContainer.isInitialized) renderCareerIndexedChoices()
+        if (::trackIndexedFilesContainer.isInitialized) renderTrackIndexedChoices()
         gameFilesContainer.removeAllViews()
         if (indexedGameFiles.isEmpty()) {
             gameFilesContainer.addView(text("No indexed files yet.", 12, UiPalette.textSubtle), matchWrap())
@@ -6017,6 +6019,78 @@ class MainActivity : Activity() {
         }
         startActivityForResult(intent, requestTrackInspectorInput)
     }
+    private fun renderCareerIndexedChoices() {
+        if (!::careerIndexedFilesContainer.isInitialized) return
+        careerIndexedFilesContainer.removeAllViews()
+        val entries = indexedGameFiles.filter {
+            it.name.equals("events.dat", ignoreCase = true) ||
+                it.name.equals("events.dat.nct", ignoreCase = true)
+        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
+        if (entries.isEmpty()) {
+            careerIndexedFilesContainer.addView(
+                text("No indexed events.dat file was found. Load a custom career file or re-index the depot.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+        for (entry in entries) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                background = rounded(UiPalette.surface, dp(10).toFloat())
+            }
+            careerIndexedFilesContainer.addView(item, matchWrap(bottom = 6))
+            item.addView(text(entry.name, 12, UiPalette.text, bold = true), matchWrap())
+            item.addView(text(entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(
+                actionButton("Inspect") { inspectCareerGameFile(entry) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+            )
+            actions.addView(
+                actionButton("Edit") { editGameDataFile(entry) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            item.addView(actions, matchWrap(top = 7))
+        }
+    }
+
+    private fun renderTrackIndexedChoices() {
+        if (!::trackIndexedFilesContainer.isInitialized) return
+        trackIndexedFilesContainer.removeAllViews()
+        val entries = indexedGameFiles.filter { entry ->
+            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            (path.startsWith("tracks/data/") || path.startsWith("track/data/")) &&
+                path.endsWith(".bin.nct")
+        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
+        if (entries.isEmpty()) {
+            trackIndexedFilesContainer.addView(
+                text("No indexed track data files were found. Load a custom track file or re-index the depot.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+        for (entry in entries) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                background = rounded(UiPalette.surface, dp(10).toFloat())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { inspectTrackGameFile(entry) }
+            }
+            trackIndexedFilesContainer.addView(item, matchWrap(bottom = 6))
+            item.addView(text(entry.name, 12, UiPalette.text, bold = true), matchWrap())
+            item.addView(text(entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            item.addView(
+                compactActionButton("Inspect track") { inspectTrackGameFile(entry) },
+                matchWrap(top = 6)
+            )
+        }
+    }
+
     private fun inspectTrackGameFile(entry: GameDataFile) {
         trackInspectorStatus.text = "Reading ${entry.relativePath}…"
         Thread {
