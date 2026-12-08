@@ -2402,13 +2402,13 @@ class MainActivity : Activity() {
         }.start()
     }
     /**
-     * Lists depot files with one batched stat process instead of spawning one
-     * stat process per file. The old per-file loop made Quick Re-Index scale
-     * poorly on large depots even when almost nothing had changed.
+     * Uses Toybox find's native -printf fields for size and path. This avoids
+     * spawning a shell/stat process per file (or even a batched stat process)
+     * while preserving the complete metadata listing used for change detection.
      */
     private fun rootDepotFileListing(rootPath: String): String {
         return runRootCommand(
-            "find ${shellQuote(rootPath)} -type f -exec stat -c '%s\\\\t%n' {} +"
+            "find ${shellQuote(rootPath)} -type f -printf '%s\\\\t%p\\\\n'"
         )
     }
 
