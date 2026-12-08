@@ -3145,7 +3145,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                 std::string lower = path;
                 std::transform(lower.begin(), lower.end(), lower.begin(),
                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (lower.size() >= 15 && lower.compare(lower.size() - 15, 15, "data/events.dat.nct") == 0) {
+                const std::string eventsSuffix = "data/events.dat.nct";
+                if (lower.size() >= eventsSuffix.size() &&
+                    lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0) {
                     eventsPath = path;
                     break;
                 }
@@ -3216,9 +3218,13 @@ Java_com_sf12_rr3tool_NativeBridge_nativeHideRr3SeriesPackage(
             std::string lower = path;
             std::transform(lower.begin(), lower.end(), lower.begin(),
                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (lower.size() >= 15 && lower.compare(lower.size() - 15, 15, "data/events.dat.nct") == 0)
+            const std::string eventsSuffix = "data/events.dat.nct";
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= eventsSuffix.size() &&
+                lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0)
                 eventsPath = path;
-            if (lower.size() >= 25 && lower.compare(lower.size() - 25, 25, "asset_list_base.txtcache.txt") == 0)
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0)
                 assetListPath = path;
         }
         nfsnl::Bytes raw, plain;
@@ -3399,7 +3405,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenameRr3TrackPackage(
             std::string lower = path;
             std::transform(lower.begin(), lower.end(), lower.begin(),
                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (lower.size() >= 25 && lower.compare(lower.size() - 25, 25, "asset_list_base.txtcache.txt") == 0) {
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0) {
                 assetListPath = path;
                 break;
             }

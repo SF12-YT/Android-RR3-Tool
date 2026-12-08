@@ -97,6 +97,24 @@ internal object NativeBridge {
 
     external fun nativeInspectRr3Track(input: ByteArray): String
 
+    external fun nativeBuildRr3SeriesPackage(
+        assetRoot: String, assetPaths: Array<String>, seriesId: Int, templateId: Int,
+        title: String, description: String, outputRoot: String
+    ): String
+
+    external fun nativeHideRr3SeriesPackage(
+        assetRoot: String, assetPaths: Array<String>, seriesId: Int, outputRoot: String
+    ): String
+
+    external fun nativeBuildRr3TrackPackage(
+        assetRoot: String, assetPaths: Array<String>, donor: String, name: String,
+        location: String, country: String, timeLabel: String, outputRoot: String
+    ): String
+
+    external fun nativeRenameRr3TrackPackage(
+        assetRoot: String, assetPaths: Array<String>, trackPath: String, name: String, outputRoot: String
+    ): String
+
     external fun nativeUnwrapRr3Asset(fileName: String, input: ByteArray): ByteArray?
 
     external fun nativeConvertRr3Audio(fileName: String, input: ByteArray): ByteArray?
