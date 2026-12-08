@@ -2403,12 +2403,12 @@ class MainActivity : Activity() {
     }
     /**
      * Uses Toybox find's native -printf fields for size and path. This avoids
-     * spawning a shell/stat process per file (or even a batched stat process)
-     * while preserving the complete metadata listing used for change detection.
+     * spawning a shell/stat process per file while preserving the complete
+     * metadata listing used for change detection.
      */
     private fun rootDepotFileListing(rootPath: String): String {
         return runRootCommand(
-            "find ${shellQuote(rootPath)} -type f -printf '%s\\\\t%p\\\\n'"
+            "find ${shellQuote(rootPath)} -type f -printf '%s\\t%p\\n'"
         )
     }
 
