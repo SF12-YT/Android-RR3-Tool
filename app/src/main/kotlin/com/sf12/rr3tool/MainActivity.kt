@@ -421,6 +421,8 @@ class MainActivity : Activity() {
     private lateinit var carEditorIndexedCarsContainer: LinearLayout
     private lateinit var careerDetailsContainer: LinearLayout
     private lateinit var trackDetailsContainer: LinearLayout
+    private lateinit var careerIndexedFilesContainer: LinearLayout
+    private lateinit var trackIndexedFilesContainer: LinearLayout
     private lateinit var saveFieldsContainer: LinearLayout
     private lateinit var advancedFieldsContainer: LinearLayout
     private lateinit var advancedSearch: EditText
@@ -899,10 +901,14 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         editorCard.addView(
-            actionButton("Open editable RR3 data file") { chooseEditableDataFile() },
+            actionButton("Load custom RR3 data file") { chooseEditableDataFile() },
             matchWrap(top = 12)
         )
         dataEditorStatus = text("No data file opened.", 12, UiPalette.textMuted)
+        editorCard.addView(
+            actionButton("Browse indexed depot files") { selectTabFromView("Index") },
+            matchWrap(top = 8)
+        )
         editorCard.addView(dataEditorStatus, matchWrap(top = 10))
         addSection(carPage, "RR3 CAR EDITOR")
         val carCard = card(carPage)
@@ -912,14 +918,14 @@ class MainActivity : Activity() {
         )
         carCard.addView(
             text(
-                "Open a vehicles/data/<id>_<car>.bin.nct file. The app reads the actual car fields and lets you change supported values without editing encrypted bytes by hand. Keep edited text fields the same UTF-8 byte length; RR3's encrypted record layout cannot safely shift later fields. Output is saved as a separate file.",
+                "Choose an indexed car or load a custom .bin.nct file. Change multiple fields in one session; indexed files are saved directly to their depot path after validation, while custom files remain exportable.",
                 13,
                 UiPalette.textMuted
             ),
             matchWrap(top = 6)
         )
         carCard.addView(
-            actionButton("Open my own car file (.bin.nct)") { chooseCarEditorFile() },
+            actionButton("Load custom car file (.bin.nct)") { chooseCarEditorFile() },
             matchWrap(top = 12)
         )
         carCard.addView(actionButton("Create a new car package") { showNewCarCreatorDialog() }, matchWrap(top = 8))
@@ -1030,7 +1036,7 @@ class MainActivity : Activity() {
         )
         liveryManualPanel.addView(liveryManualStatus, matchWrap(top = 10))
         liveryManualPanel.addView(
-            actionButton("Select .bin.nct file") { chooseManualLiveryFile() },
+            actionButton("Load custom livery file (.bin.nct)") { chooseManualLiveryFile() },
             matchWrap(top = 10)
         )
         liveryManualSlotsContainer = LinearLayout(this).apply {
@@ -1081,8 +1087,16 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         careerCard.addView(
-            actionButton("Choose events.dat.nct") { chooseCareerInspectorFile() },
-            matchWrap(top = 12)
+            text("INDEXED CAREER FILES", 11, UiPalette.accent, bold = true),
+            matchWrap(top = 12, bottom = 6)
+        )
+        careerIndexedFilesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        careerCard.addView(careerIndexedFilesContainer, matchWrap(bottom = 8))
+        careerCard.addView(
+            actionButton("Load custom career file") { chooseCareerInspectorFile() },
+            matchWrap(top = 8)
         )
         careerInspectorStatus = text("No career file opened.", 12, UiPalette.textMuted)
         careerCard.addView(careerInspectorStatus, matchWrap(top = 10))
@@ -1105,8 +1119,16 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         trackCard.addView(
-            actionButton("Choose track data (.bin.nct)") { chooseTrackInspectorFile() },
-            matchWrap(top = 12)
+            text("INDEXED TRACK FILES", 11, UiPalette.accent, bold = true),
+            matchWrap(top = 12, bottom = 6)
+        )
+        trackIndexedFilesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        trackCard.addView(trackIndexedFilesContainer, matchWrap(bottom = 8))
+        trackCard.addView(
+            actionButton("Load custom track file (.bin.nct)") { chooseTrackInspectorFile() },
+            matchWrap(top = 8)
         )
         trackInspectorStatus = text("No track data file opened.", 12, UiPalette.textMuted)
         trackCard.addView(trackInspectorStatus, matchWrap(top = 10))
