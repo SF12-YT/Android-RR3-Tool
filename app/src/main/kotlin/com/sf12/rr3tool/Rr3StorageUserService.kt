@@ -146,7 +146,7 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         if (createOnly && target.exists()) {
             throw IllegalStateException("An unindexed file already exists at the requested path.")
         }
-        val temporary = File(parent, target.name + ".rr3tool.tmp")
+        val temporary = File(parent, ".${target.name}.rr3tool-${System.nanoTime()}.tmp")
         try {
             ParcelFileDescriptor.AutoCloseInputStream(input).use { source ->
                 FileOutputStream(temporary, false).use { destination ->
@@ -154,13 +154,25 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
                     destination.fd.sync()
                 }
             }
-            if (!temporary.renameTo(target)) {
-                FileInputStream(temporary).use { source ->
-                    FileOutputStream(target, false).use { destination ->
-                        source.copyTo(destination, 256 * 1024)
-                        destination.fd.sync()
-                    }
+            try {
+                if (createOnly) {
+                    java.nio.file.Files.move(
+                        temporary.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                    )
+                } else {
+                    java.nio.file.Files.move(
+                        temporary.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                    )
                 }
+            } catch (error: java.nio.file.AtomicMoveNotSupportedException) {
+                throw IllegalStateException(
+                    "This depot filesystem does not support atomic file replacement. " +
+                        "The existing RR3 file was left untouched.",
+                    error
+                )
             }
         } finally {
             temporary.delete()

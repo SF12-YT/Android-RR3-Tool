@@ -87,6 +87,9 @@ jobs:
         with:
           gradle-version: "9.6.0"
 
+      - name: Run JVM regression tests
+        run: gradle testDebugUnitTest
+
       - name: Build debug APK
         run: gradle assembleDebug
 

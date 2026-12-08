@@ -138,35 +138,13 @@ internal object GameDataBrowser {
 
 
     fun writeFile(resolver: ContentResolver, treeUri: Uri, relativePath: String, bytes: ByteArray) {
-        require(relativePath.isNotBlank() && !relativePath.startsWith("/") &&
-            relativePath.split('/').all { it.isNotBlank() && it != "." && it != ".." }) {
-            "Invalid RR3 depot-relative file path."
+        val staged = java.io.File.createTempFile("rr3-saf-stage-", ".bin")
+        try {
+            staged.writeBytes(bytes)
+            writeFileFromFile(resolver, treeUri, relativePath, staged, createOnly = false)
+        } finally {
+            staged.delete()
         }
-        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
-        val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
-        val depot = (if (rootName.equals(".depot", ignoreCase = true)) Folder(rootId, "", 0)
-            else findDepotFolder(resolver, treeUri, rootId))
-            ?: throw IllegalStateException("The selected folder no longer contains a populated RR3 .depot.")
-        var parentId = depot.documentId
-        var found: Child? = null
-        val segments = relativePath.split('/')
-        for ((index, segment) in segments.withIndex()) {
-            val last = index == segments.lastIndex
-            val child = children(resolver, treeUri, parentId).firstOrNull {
-                it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
-            } ?: throw IllegalStateException("Could not find $relativePath in the selected depot.")
-            found = child
-            parentId = child.documentId
-        }
-        val target = found ?: throw IllegalStateException("Invalid empty depot path.")
-        if (target.isDirectory) throw IllegalStateException("Expected a file, not a directory: $relativePath")
-        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
-        val output = resolver.openOutputStream(uri, "wt")
-            ?: throw IllegalStateException("Could not open $relativePath for writing.")
-        output.use { it.write(bytes); it.flush() }
-        val verify = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Could not verify $relativePath after writing.")
-        if (!verify.contentEquals(bytes)) throw IllegalStateException("Read-back verification failed for $relativePath.")
     }
 
     /**
@@ -191,69 +169,132 @@ internal object GameDataBrowser {
         val depot = (if (rootName.equals(".depot", ignoreCase = true)) Folder(rootId, "", 0)
             else findDepotFolder(resolver, treeUri, rootId))
             ?: throw IllegalStateException("The selected folder no longer contains a populated RR3 .depot.")
+
         var parentId = depot.documentId
-        var target: Child? = null
+        var existingTarget: Child? = null
         for ((index, segment) in segments.withIndex()) {
             val last = index == segments.lastIndex
             val existing = children(resolver, treeUri, parentId).firstOrNull {
                 it.name.equals(segment, ignoreCase = true)
             }
-            if (last && createOnly && existing != null) {
-                throw IllegalStateException("An unindexed file already exists at $relativePath. Re-index the depot before installing.")
+            if (last) {
+                existingTarget = existing
+                if (existing?.isDirectory == true) {
+                    throw IllegalStateException("Expected a file, not a directory: $relativePath")
+                }
+                if (createOnly && existing != null) {
+                    throw IllegalStateException("An unindexed file already exists at $relativePath. Re-index the depot before installing.")
+                }
+            } else {
+                val child = existing ?: run {
+                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+                    val created = DocumentsContract.createDocument(
+                        resolver, parentUri, Document.MIME_TYPE_DIR, segment
+                    ) ?: throw IllegalStateException("Could not create depot directory $segment.")
+                    Child(DocumentsContract.getDocumentId(created), segment, true, 0L)
+                }
+                if (!child.isDirectory) {
+                    throw IllegalStateException("A file already exists where a depot directory is required: $segment")
+                }
+                parentId = child.documentId
             }
-            val child = existing ?: run {
-                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
-                val mimeType = if (last) "application/octet-stream" else Document.MIME_TYPE_DIR
-                val created = DocumentsContract.createDocument(resolver, parentUri, mimeType, segment)
-                    ?: throw IllegalStateException("Could not create depot path segment $segment.")
-                Child(
-                    DocumentsContract.getDocumentId(created),
-                    segment,
-                    !last,
-                    if (last) sourceFile.length() else 0L
-                )
-            }
-            if (!last && !child.isDirectory) {
-                throw IllegalStateException("A file already exists where a depot directory is required: $segment")
-            }
-            if (last && child.isDirectory) {
-                throw IllegalStateException("Expected a file, not a directory: $relativePath")
-            }
-            target = child
-            parentId = child.documentId
         }
-        val finalTarget = target ?: throw IllegalStateException("Invalid empty depot path.")
-        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, finalTarget.documentId)
-        val output = resolver.openOutputStream(uri, "wt")
-            ?: throw IllegalStateException("Could not open $relativePath for writing.")
-        output.use { destination ->
-            java.io.FileInputStream(sourceFile).use { source ->
-                source.copyTo(destination, 512 * 1024)
+
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+        val targetName = segments.last()
+        val stamp = System.nanoTime()
+        val temporaryName = ".$targetName.rr3tool-$stamp.tmp"
+        val backupName = ".$targetName.rr3tool-$stamp.bak"
+        val temporaryUri = DocumentsContract.createDocument(
+            resolver, parentUri, "application/octet-stream", temporaryName
+        ) ?: throw IllegalStateException("Could not create a staged document beside $relativePath.")
+
+        fun writeStaged(uri: Uri) {
+            val output = resolver.openOutputStream(uri, "wt")
+                ?: throw IllegalStateException("Could not open the staged document for $relativePath.")
+            output.use { destination ->
+                java.io.FileInputStream(sourceFile).use { source ->
+                    source.copyTo(destination, 512 * 1024)
+                }
+                destination.flush()
             }
-            destination.flush()
         }
-        val input = resolver.openInputStream(uri)
-            ?: throw IllegalStateException("Could not verify $relativePath after writing.")
-        input.use { actual ->
-            java.io.FileInputStream(sourceFile).use { expected ->
-                val expectedBuffer = ByteArray(512 * 1024)
-                val actualBuffer = ByteArray(512 * 1024)
-                while (true) {
-                    val expectedCount = expected.read(expectedBuffer)
-                    val actualCount = actual.read(actualBuffer)
-                    if (expectedCount != actualCount) {
-                        throw IllegalStateException("Read-back verification failed for $relativePath.")
-                    }
-                    if (expectedCount < 0) break
-                    for (i in 0 until expectedCount) {
-                        if (expectedBuffer[i] != actualBuffer[i]) {
+        fun verify(uri: Uri) {
+            val input = resolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not read back $relativePath.")
+            input.use { actual ->
+                java.io.FileInputStream(sourceFile).use { expected ->
+                    val expectedBuffer = ByteArray(512 * 1024)
+                    val actualBuffer = ByteArray(512 * 1024)
+                    while (true) {
+                        val expectedCount = expected.read(expectedBuffer)
+                        val actualCount = actual.read(actualBuffer)
+                        if (expectedCount != actualCount) {
                             throw IllegalStateException("Read-back verification failed for $relativePath.")
+                        }
+                        if (expectedCount < 0) break
+                        for (offset in 0 until expectedCount) {
+                            if (expectedBuffer[offset] != actualBuffer[offset]) {
+                                throw IllegalStateException("Read-back verification failed for $relativePath.")
+                            }
                         }
                     }
                 }
             }
         }
-        return uri
+
+        var backupUri: Uri? = null
+        var publishedUri: Uri? = null
+        try {
+            writeStaged(temporaryUri)
+            verify(temporaryUri)
+
+            val oldTarget = existingTarget?.let {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, it.documentId)
+            }
+            if (oldTarget != null) {
+                backupUri = DocumentsContract.renameDocument(resolver, oldTarget, backupName)
+                    ?: throw IllegalStateException(
+                        "The Android Files provider cannot stage a safe replacement for $relativePath. " +
+                            "The original file was not changed."
+                    )
+            }
+
+            publishedUri = DocumentsContract.renameDocument(resolver, temporaryUri, targetName)
+                ?: throw IllegalStateException("Could not publish the verified replacement for $relativePath.")
+
+            try {
+                verify(publishedUri!!)
+            } catch (verificationError: Exception) {
+                runCatching { DocumentsContract.deleteDocument(resolver, publishedUri!!) }
+                publishedUri = null
+                if (backupUri != null) {
+                    val restored = DocumentsContract.renameDocument(resolver, backupUri!!, targetName)
+                    if (restored == null) {
+                        throw IllegalStateException(
+                            "The replacement failed verification and Android Files could not restore the original. " +
+                                "The backup remains as $backupName.",
+                            verificationError
+                        )
+                    }
+                    backupUri = null
+                }
+                throw verificationError
+            }
+
+            backupUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+            backupUri = null
+            return publishedUri!!
+        } catch (error: Exception) {
+            if (publishedUri == null && backupUri != null) {
+                val restored = runCatching {
+                    DocumentsContract.renameDocument(resolver, backupUri!!, targetName)
+                }.getOrNull()
+                if (restored != null) backupUri = null
+            }
+            runCatching { DocumentsContract.deleteDocument(resolver, temporaryUri) }
+            throw error
+        }
     }
 
     fun deleteFile(resolver: ContentResolver, treeUri: Uri, relativePath: String): Boolean {
