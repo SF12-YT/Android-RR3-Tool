@@ -4800,6 +4800,7 @@ class MainActivity : Activity() {
                     rollbackErrors.add(item.relativePath + ": " + (rollbackError.message ?: "rollback failed"))
                 }
             }
+            items.forEach { it.backup?.delete() }
             if (rollbackErrors.isNotEmpty()) {
                 throw IllegalStateException(
                     (writeError.message ?: "The package installation failed.") +
@@ -4810,8 +4811,6 @@ class MainActivity : Activity() {
                 (writeError.message ?: "The package installation failed.") +
                     " All earlier package changes were restored."
             )
-        } finally {
-            items.forEach { it.backup?.delete() }
         }
 
         val updated = indexedGameFiles.map { entry ->
@@ -4836,6 +4835,7 @@ class MainActivity : Activity() {
             }
         }
         runCatching { saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus) }
+        items.forEach { it.backup?.delete() }
         return items.map { it.relativePath }
     }
 
