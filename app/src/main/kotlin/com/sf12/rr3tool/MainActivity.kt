@@ -4615,6 +4615,230 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun writeDepotPackageFromDirectory(
+        outputDirectory: File,
+        editorName: String
+    ): List<String> {
+        require(outputDirectory.isDirectory) { "The staged package directory is missing." }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?: throw IllegalStateException("The RR3 depot location is no longer configured. Re-index the depot.")
+        val files = outputDirectory.walkTopDown().filter { it.isFile }.toList()
+            .sortedBy { it.relativeTo(outputDirectory).invariantSeparatorsPath.lowercase(Locale.ROOT) }
+        require(files.isNotEmpty()) { "The staged package contains no files." }
+        require(files.size <= 10_000) { "The staged package contains too many files." }
+
+        data class PackageItem(
+            val source: File,
+            val relativePath: String,
+            val existing: GameDataFile?,
+            val backup: File?
+        )
+
+        val normalizedPaths = HashSet<String>()
+        val items = ArrayList<PackageItem>(files.size)
+        for (source in files) {
+            val relativePath = source.relativeTo(outputDirectory).invariantSeparatorsPath
+            val segments = relativePath.split('/')
+            require(relativePath.isNotBlank() && !relativePath.startsWith("/") &&
+                '\\' !in relativePath &&
+                segments.all { it.isNotBlank() && it != "." && it != ".." }) {
+                "The package contains an unsafe depot path: $relativePath"
+            }
+            val normalized = relativePath.lowercase(Locale.ROOT)
+            require(normalizedPaths.add(normalized)) { "The package contains duplicate path: $relativePath" }
+            val existing = indexedGameFiles.firstOrNull {
+                it.relativePath.equals(relativePath, ignoreCase = true)
+            }
+            val backup = if (existing != null) newCacheFile("rr3-package-backup") else null
+            if (existing != null) {
+                try {
+                    copyGameFileToFile(existing, backup!!)
+                } catch (error: Exception) {
+                    backup?.delete()
+                    items.forEach { it.backup?.delete() }
+                    throw IllegalStateException(
+                        "Could not create a rollback copy of \${existing.relativePath}: " +
+                            (error.message ?: "read failed")
+                    )
+                }
+            }
+            items.add(PackageItem(source, relativePath, existing, backup))
+        }
+
+        val written = ArrayList<PackageItem>()
+        val resolvedEntries = LinkedHashMap<String, GameDataFile>()
+
+        fun entryFor(item: PackageItem, safUri: Uri? = null): GameDataFile {
+            val existing = item.existing
+            if (existing != null) {
+                return existing.copy(
+                    uri = safUri ?: existing.uri,
+                    sizeBytes = item.source.length()
+                )
+            }
+            val absolutePath = if (backend == "saf") null else {
+                val root = File(depotPath).canonicalFile
+                val target = File(root, item.relativePath).canonicalFile
+                val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                if (!target.path.startsWith(prefix)) {
+                    throw SecurityException("The package path escaped the selected depot: \${item.relativePath}")
+                }
+                target.path
+            }
+            return GameDataFile(
+                name = item.relativePath.substringAfterLast('/'),
+                relativePath = item.relativePath,
+                uri = safUri,
+                sizeBytes = item.source.length(),
+                rootPath = absolutePath,
+                depotRootPath = if (backend == "saf") null else depotPath,
+                isShizuku = backend == "shizuku"
+            )
+        }
+
+        fun writeAndVerify(item: PackageItem): GameDataFile {
+            var safUri: Uri? = null
+            when (backend) {
+                "saf" -> {
+                    safUri = GameDataBrowser.writeFileFromFile(
+                        contentResolver, Uri.parse(depotPath), item.relativePath, item.source,
+                        createOnly = item.existing == null
+                    )
+                }
+                "shizuku" -> {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val failure = AtomicReference<Exception?>(null)
+                    val writer = Thread {
+                        try {
+                            service.writeFile(depotPath, item.relativePath, pipe[0], item.existing == null)
+                        } catch (error: Exception) {
+                            failure.set(error)
+                            runCatching { pipe[0].close() }
+                        }
+                    }
+                    writer.start()
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { destination ->
+                            FileInputStream(item.source).use { input -> input.copyTo(destination, 512 * 1024) }
+                            destination.flush()
+                        }
+                    } catch (error: Exception) {
+                        runCatching { pipe[1].close() }
+                        throw error
+                    }
+                    writer.join()
+                    failure.get()?.let {
+                        throw IllegalStateException(it.message ?: "Shizuku could not write \${item.relativePath}.", it)
+                    }
+                }
+                else -> {
+                    val root = File(depotPath).canonicalFile
+                    val target = File(root, item.relativePath).canonicalFile
+                    val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                    if (!target.path.startsWith(prefix)) {
+                        throw SecurityException("The package path escaped the selected depot: \${item.relativePath}")
+                    }
+                    if (item.existing == null && target.exists()) {
+                        throw IllegalStateException("An unindexed file already exists at \${item.relativePath}. Re-index the depot before installing.")
+                    }
+                    val parent = target.parentFile
+                        ?: throw IllegalStateException("The package path has no parent directory.")
+                    runRootCommand("mkdir -p -- \${shellQuote(parent.path)}")
+                    copyToRootPath(item.source, target.path)
+                }
+            }
+            val targetEntry = entryFor(item, safUri)
+            val verification = newCacheFile("rr3-package-verify")
+            try {
+                copyGameFileToFile(targetEntry, verification)
+                if (!filesAreEqual(item.source, verification)) {
+                    throw IllegalStateException("Read-back verification failed for \${item.relativePath}.")
+                }
+            } finally {
+                verification.delete()
+            }
+            return targetEntry
+        }
+
+        try {
+            for (item in items) {
+                written.add(item)
+                resolvedEntries[item.relativePath.lowercase(Locale.ROOT)] = writeAndVerify(item)
+            }
+        } catch (writeError: Exception) {
+            val rollbackErrors = ArrayList<String>()
+            for (item in written.asReversed()) {
+                try {
+                    if (item.existing != null && item.backup != null) {
+                        writeAndVerify(item.copy(source = item.backup))
+                    } else {
+                        when (backend) {
+                            "saf" -> {
+                                if (!GameDataBrowser.deleteFile(
+                                        contentResolver, Uri.parse(depotPath), item.relativePath
+                                    )
+                                ) throw IllegalStateException("Could not remove the newly created SAF document.")
+                            }
+                            "shizuku" -> {
+                                val service = shizukuStorageService
+                                    ?: throw IllegalStateException("Shizuku disconnected during rollback.")
+                                service.deleteFile(depotPath, item.relativePath)
+                            }
+                            else -> {
+                                val root = File(depotPath).canonicalFile
+                                val target = File(root, item.relativePath).canonicalFile
+                                val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                                if (!target.path.startsWith(prefix)) throw SecurityException("Rollback path escaped depot.")
+                                runRootCommand("rm -f -- \${shellQuote(target.path)}")
+                            }
+                        }
+                    }
+                } catch (rollbackError: Exception) {
+                    rollbackErrors.add(item.relativePath + ": " + (rollbackError.message ?: "rollback failed"))
+                }
+            }
+            if (rollbackErrors.isNotEmpty()) {
+                throw IllegalStateException(
+                    (writeError.message ?: "The package installation failed.") +
+                        " WARNING: rollback was incomplete: " + rollbackErrors.joinToString("; ")
+                )
+            }
+            throw IllegalStateException(
+                (writeError.message ?: "The package installation failed.") +
+                    " All earlier package changes were restored."
+            )
+        } finally {
+            items.forEach { it.backup?.delete() }
+        }
+
+        val updated = indexedGameFiles.map { entry ->
+            resolvedEntries[entry.relativePath.lowercase(Locale.ROOT)] ?: entry
+        }
+        val additions = resolvedEntries.filterKeys { key ->
+            indexedGameFiles.none { it.relativePath.equals(key, ignoreCase = true) }
+        }.values
+        indexedGameFiles = updated + additions
+        for (item in items) {
+            val existing = item.existing ?: continue
+            val backup = item.backup ?: continue
+            if (backup.length() <= 12L * 1024L * 1024L &&
+                item.source.length() <= 12L * 1024L * 1024L
+            ) {
+                runCatching {
+                    Rr3WorkshopStore.recordRevision(
+                        this, editorName, item.relativePath,
+                        backup.readBytes(), item.source.readBytes(), listOf("package update")
+                    )
+                }
+            }
+        }
+        runCatching { saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus) }
+        return items.map { it.relativePath }
+    }
+
     private fun unwrappedGameFile(
         entry: GameDataFile,
         source: ByteArray,
