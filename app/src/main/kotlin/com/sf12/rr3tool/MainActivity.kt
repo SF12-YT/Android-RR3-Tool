@@ -426,6 +426,8 @@ class MainActivity : Activity() {
     private lateinit var trackDetailsContainer: LinearLayout
     private lateinit var careerIndexedFilesContainer: LinearLayout
     private lateinit var trackIndexedFilesContainer: LinearLayout
+    private val indexedTrackNameCache = mutableMapOf<String, String>()
+    private val trackNameLoadsInProgress = mutableSetOf<String>()
     private lateinit var carEditorVehicleSearch: EditText
     private lateinit var trackIndexedSearch: EditText
     private lateinit var saveFieldsContainer: LinearLayout
