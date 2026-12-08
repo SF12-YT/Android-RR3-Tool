@@ -10,16 +10,18 @@ val extractSofachromeFonts by tasks.registering {
     doLast {
         val outputDir = sofachromeGeneratedRes.get().dir("font").asFile
         outputDir.mkdirs()
-        fontArchiveDir.asFile.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".otf.gz.b64") }
-            ?.forEach { archive ->
-                val compressed = java.util.Base64.getMimeDecoder().decode(archive.readText())
-                val targetName = archive.name.removeSuffix(".gz.b64")
-                val target = File(outputDir, targetName)
-                java.util.zip.GZIPInputStream(compressed.inputStream()).use { input ->
-                    target.outputStream().buffered().use { output -> input.copyTo(output) }
-                }
+        val fontParts = fontArchiveDir.asFile.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".b64") }
+            .orEmpty()
+            .groupBy { it.name.substringBefore(".part") }
+        fontParts.forEach { (fontName, parts) ->
+            val encoded = parts.sortedBy { it.name }.joinToString("") { it.readText().trim() }
+            val compressed = java.util.Base64.getDecoder().decode(encoded)
+            val target = File(outputDir, "$fontName.otf")
+            java.util.zip.GZIPInputStream(compressed.inputStream()).use { input ->
+                target.outputStream().buffered().use { output -> input.copyTo(output) }
             }
+        }
         check(File(outputDir, "sofachrome_regular.otf").isFile &&
             File(outputDir, "sofachrome_italic.otf").isFile) {
             "Both Sofachrome regular and italic font archives must be present."
