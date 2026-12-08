@@ -3200,7 +3200,7 @@ class MainActivity : Activity() {
             "Arms asset path"
         )
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Edit livery \${liveryIndex + 1}")
+            .setTitle("Edit livery ${liveryIndex + 1}")
             .setView(ScrollView(this).apply {
                 isFillViewport = true
                 addView(content)
@@ -3274,7 +3274,7 @@ class MainActivity : Activity() {
                 }
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
-                liveryStatus.text = "Updating livery entry \${liveryIndex + 1}…"
+                liveryStatus.text = "Updating livery entry ${liveryIndex + 1}…"
                 Thread {
                     try {
                         val updated = NativeBridge.nativeUpdateRr3Livery(
@@ -3366,10 +3366,10 @@ class MainActivity : Activity() {
             renderLiverySlots(carFolder, array, target, allowAdd = array.length() > 0)
             if (indexedEntry != null) {
                 liveryStatus.text =
-                    "Saved and verified \${entry.relativePath} and asset_list_base.txtCache.txt directly in the RR3 depot."
+                    "Saved and verified ${entry.relativePath} and asset_list_base.txtCache.txt directly in the RR3 depot."
             } else {
                 liveryStatus.text =
-                    "Updated \${entry.name}. The edited file is ready to export; the original remains unchanged."
+                    "Updated ${entry.name}. The edited file is ready to export; the original remains unchanged."
                 pendingTransformedData = null
                 pendingTransformedFile?.delete()
                 pendingTransformedFile = outputFile
@@ -3493,7 +3493,7 @@ class MainActivity : Activity() {
                 )
                 runOnUiThread {
                     liveryStatus.text =
-                        "Saved and verified the preview image for slot \${pending.liveryIndex + 1} (\${textureEntry.relativePath}) and refreshed the asset cache in the RR3 depot."
+                        "Saved and verified the preview image for slot ${pending.liveryIndex + 1} (${textureEntry.relativePath}) and refreshed the asset cache in the RR3 depot."
                 }
             } catch (e: Exception) {
                 zip?.delete()
@@ -4334,7 +4334,7 @@ class MainActivity : Activity() {
                 }
                 else -> {
                     val rootPath = entry.rootPath
-                        ?: throw IllegalStateException("The indexed root path for \${entry.relativePath} is missing. Re-index the depot.")
+                        ?: throw IllegalStateException("The indexed root path for ${entry.relativePath} is missing. Re-index the depot.")
                     val staged = newCacheFile("rr3-edit-write", ".bin")
                     try {
                         FileOutputStream(staged).use { output ->
@@ -4349,7 +4349,7 @@ class MainActivity : Activity() {
                 }
             }
             if (!readGameFile(entry).contentEquals(bytes)) {
-                throw IllegalStateException("Read-back verification failed for \${entry.relativePath}.")
+                throw IllegalStateException("Read-back verification failed for ${entry.relativePath}.")
             }
         }
 
@@ -4396,7 +4396,7 @@ class MainActivity : Activity() {
             val nextSize = replacements[entry.relativePath.lowercase(Locale.ROOT)] ?: return@map entry
             entry.copy(sizeBytes = nextSize)
         }
-        saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus)
+        runCatching { saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus) }
         return updates.map { it.first.relativePath }
     }
 
@@ -4449,13 +4449,13 @@ class MainActivity : Activity() {
                     }
                     else -> {
                         val rootPath = entry.rootPath
-                            ?: throw IllegalStateException("The indexed root path for \${entry.relativePath} is missing. Re-index the depot.")
+                            ?: throw IllegalStateException("The indexed root path for ${entry.relativePath} is missing. Re-index the depot.")
                         copyToRootPath(source, rootPath)
                     }
                 }
                 copyGameFileToFile(entry, verificationFile)
                 if (!filesAreEqual(source, verificationFile)) {
-                    throw IllegalStateException("Read-back verification failed for \${entry.relativePath}.")
+                    throw IllegalStateException("Read-back verification failed for ${entry.relativePath}.")
                 }
             }
             try {
@@ -7071,7 +7071,7 @@ class MainActivity : Activity() {
                         updateCarHistoryButtons()
                         updateCarEditorDirtyStatus()
                         carEditorStatus.text =
-                            "Saved and verified \${indexedSource.relativePath} · \${output.size} bytes written to the RR3 depot."
+                            "Saved and verified ${indexedSource.relativePath} · ${output.size} bytes written to the RR3 depot."
                     }
                 } else {
                     runCatching {
@@ -7088,7 +7088,7 @@ class MainActivity : Activity() {
                     pendingOutputForBrowser = false
                     pendingOutputForCarEditor = true
                     runOnUiThread {
-                        carEditorStatus.text = "Car data rebuilt successfully (\${output.size} bytes). Choose an output destination."
+                        carEditorStatus.text = "Car data rebuilt successfully (${output.size} bytes). Choose an output destination."
                         launchRr3OutputPicker()
                     }
                 }
@@ -8438,7 +8438,7 @@ class MainActivity : Activity() {
                             building = false
                             disposeEditor()
                             dataEditorStatus.text =
-                                "Saved and verified \${sourceEntry.relativePath} · " +
+                                "Saved and verified ${sourceEntry.relativePath} · " +
                                     (if (encodeGameText) "RR3 game-text encoding retained." else "text output verified.")
                             loadStatus.text = "Saved directly to the indexed RR3 depot."
                         }
@@ -9097,7 +9097,7 @@ class MainActivity : Activity() {
                         runOnUiThread {
                             closeDataEditorAction?.invoke()
                             dataEditorStatus.text =
-                                "Saved and verified \${sourceEntry.relativePath} · \${output.size} bytes written to the RR3 depot."
+                                "Saved and verified ${sourceEntry.relativePath} · ${output.size} bytes written to the RR3 depot."
                         }
                     } else {
                         pendingTransformedFile?.delete()
