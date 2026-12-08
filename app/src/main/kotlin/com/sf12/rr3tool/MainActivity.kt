@@ -411,6 +411,7 @@ class MainActivity : Activity() {
     private var loadedCareerAutoLoadKey: String? = null
     private var careerTrackNames: List<String> = emptyList()
     private var careerAvailableEventTypes: List<Int> = emptyList()
+    private var careerPackageWriteInProgress = false
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
@@ -8107,14 +8108,7 @@ class MainActivity : Activity() {
         return Rr3Localization.buildEnglishLookup(keys, values)
     }
 
-    private fun careerEventTypeLabel(type: Int): String = when (type) {
-        0 -> "Elimination"
-        1 -> "Head-to-head"
-        2 -> "Cup"
-        4 -> "Endurance"
-        7 -> "Speed record"
-        else -> "Event type $type"
-    }
+    private fun careerEventTypeLabel(type: Int): String = "Event type $type"
 
     private fun showAddCareerEventDialog(seriesId: Int, tierId: Int) {
         val entry = currentCareerEntry ?: run {
@@ -8225,11 +8219,16 @@ class MainActivity : Activity() {
         fame: Int,
         reward: Int
     ) {
+        if (careerPackageWriteInProgress) {
+            careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
+            return
+        }
         val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
         if (!path.endsWith("data/events.dat.nct")) {
             careerInspectorStatus.text = "Career event editing requires the indexed data/events.dat.nct file."
             return
         }
+        careerPackageWriteInProgress = true
         careerInspectorStatus.text = if (eventId >= 0) "Preparing to remove event $eventId…" else
             "Preparing the new event for tier $tierId…"
         Thread {
@@ -8283,6 +8282,7 @@ class MainActivity : Activity() {
             } finally {
                 workspace?.deleteRecursively()
                 output.deleteRecursively()
+                runOnUiThread { careerPackageWriteInProgress = false }
             }
         }.start()
     }
@@ -8295,11 +8295,16 @@ class MainActivity : Activity() {
         description: String,
         hideFromMenu: Boolean = false
     ) {
+        if (careerPackageWriteInProgress) {
+            careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
+            return
+        }
         val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
         if (!path.endsWith("data/events.dat.nct")) {
             careerInspectorStatus.text = "Career name editing requires the indexed data/events.dat.nct file."
             return
         }
+        careerPackageWriteInProgress = true
         careerInspectorStatus.text = if (hideFromMenu) "Removing the series from standard Career pages…" else
             "Preparing events.dat and the localized name files…"
         Thread {
@@ -8345,6 +8350,7 @@ class MainActivity : Activity() {
             } finally {
                 workspace?.deleteRecursively()
                 output.deleteRecursively()
+                runOnUiThread { careerPackageWriteInProgress = false }
             }
         }.start()
     }
