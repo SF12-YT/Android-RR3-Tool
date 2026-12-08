@@ -474,6 +474,9 @@ class MainActivity : Activity() {
     private var selectedLiveryCarFolder: String = ""
     private var selectedLiveryBytes: ByteArray? = null
     private var selectedLiveryOriginalBytes: ByteArray? = null
+    private val stagedLiveryDepotUpdates = linkedMapOf<String, Pair<GameDataFile, ByteArray>>()
+    private lateinit var liverySaveButton: TextView
+    private lateinit var liveryDiscardButton: TextView
     private var selectedLiveryArray: org.json.JSONArray? = null
     private var selectedLiveryPayload: JSONObject? = null
     private var selectedLiverySourceName: String = ""
@@ -978,6 +981,12 @@ class MainActivity : Activity() {
             UiPalette.textMuted
         )
         liveryCard.addView(liveryStatus, matchWrap(top = 10))
+        val liverySaveActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        liverySaveButton = actionButton("Save all livery changes") { saveStagedLiveryChanges() }.apply { isEnabled = false }
+        liveryDiscardButton = compactActionButton("Discard staged edits") { discardStagedLiveryChanges() }.apply { isEnabled = false }
+        liverySaveActions.addView(liverySaveButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(7) })
+        liverySaveActions.addView(liveryDiscardButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.62f))
+        liveryCard.addView(liverySaveActions, matchWrap(top = 8))
         val liveryCarsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -3337,6 +3346,99 @@ class MainActivity : Activity() {
         }
         dialog.show()
     }
+    private fun stageLiveryDepotUpdate(entry: GameDataFile, bytes: ByteArray) {
+        val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        stagedLiveryDepotUpdates[key] = entry to bytes.copyOf()
+        if (::liverySaveButton.isInitialized) {
+            liverySaveButton.isEnabled = true
+            liveryDiscardButton.isEnabled = true
+        }
+    }
+
+    private fun stageLiveryAssetListUpdate(
+        assetListEntry: GameDataFile,
+        assetPath: String,
+        updatedAsset: ByteArray
+    ) {
+        val key = assetListEntry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        val currentAssetList = stagedLiveryDepotUpdates[key]?.second ?: readGameFile(assetListEntry)
+        val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
+            currentAssetList, assetPath, updatedAsset
+        ) ?: throw IllegalStateException("Could not update the staged depot asset-list cache.")
+        stageLiveryDepotUpdate(assetListEntry, updatedAssetList)
+    }
+
+    private fun saveStagedLiveryChanges() {
+        if (stagedLiveryDepotUpdates.isEmpty()) {
+            liveryStatus.text = "There are no staged livery changes to save."
+            return
+        }
+        val updates = stagedLiveryDepotUpdates.values.map { it.first to it.second.copyOf() }
+        liverySaveButton.isEnabled = false
+        liveryDiscardButton.isEnabled = false
+        liveryStatus.text = "Saving " + updates.size + " staged depot file(s) and verifying each write…"
+        Thread {
+            try {
+                writeIndexedDepotFilesAtomically(
+                    updates, "Livery Editor",
+                    listOf("livery entries", "preview textures", "asset cache")
+                )
+                runOnUiThread {
+                    stagedLiveryDepotUpdates.clear()
+                    selectedLiveryOriginalBytes = selectedLiveryBytes?.copyOf()
+                    liverySaveButton.isEnabled = false
+                    liveryDiscardButton.isEnabled = false
+                    liveryStatus.text =
+                        "Saved and verified " + updates.size + " depot file(s). All staged livery changes are now installed."
+                    selectedLiveryArray?.let { array ->
+                        renderLiverySlots(
+                            selectedLiveryCarFolder, array,
+                            if (selectedLiveryEntry != null) liverySlotsContainer else liveryManualSlotsContainer,
+                            allowAdd = array.length() > 0
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    liverySaveButton.isEnabled = true
+                    liveryDiscardButton.isEnabled = true
+                    liveryStatus.text = error.message ?: "Could not save the staged livery changes."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    liverySaveButton.isEnabled = true
+                    liveryDiscardButton.isEnabled = true
+                    liveryStatus.text = "Android ran out of memory while saving. The staged changes are retained."
+                }
+            }
+        }.start()
+    }
+
+    private fun discardStagedLiveryChanges() {
+        if (stagedLiveryDepotUpdates.isEmpty()) return
+        stagedLiveryDepotUpdates.clear()
+        val original = selectedLiveryOriginalBytes
+        if (original != null) {
+            selectedLiveryBytes = original.copyOf()
+            runCatching {
+                val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(original))
+                val array = payload.optJSONArray("liveries")
+                if (payload.optBoolean("ok") && array != null) {
+                    selectedLiveryPayload = payload
+                    selectedLiveryArray = array
+                    renderLiverySlots(
+                        selectedLiveryCarFolder, array,
+                        if (selectedLiveryEntry != null) liverySlotsContainer else liveryManualSlotsContainer,
+                        allowAdd = array.length() > 0
+                    )
+                }
+            }
+        }
+        liverySaveButton.isEnabled = false
+        liveryDiscardButton.isEnabled = false
+        liveryStatus.text = "Discarded all staged livery changes. The depot files were not modified."
+    }
+
     private fun publishUpdatedLiveryList(
         entry: GameDataFile,
         carFolder: String,
@@ -3354,24 +3456,12 @@ class MainActivity : Activity() {
             ?: throw IllegalStateException("The updated livery list has no entries.")
         var outputFile: File? = null
         if (indexedEntry != null) {
-            val assetListEntry = indexedGameFiles.firstOrNull {
-                it.relativePath.substringAfterLast('/').equals(
-                    "asset_list_base.txtCache.txt",
-                    ignoreCase = true
+            val assetListEntry = indexedFileByLeaf("asset_list_base.txtCache.txt")
+                ?: throw IllegalStateException(
+                    "asset_list_base.txtCache.txt was not indexed. Re-index the depot before editing a livery."
                 )
-            } ?: throw IllegalStateException(
-                "asset_list_base.txtCache.txt was not indexed. Re-index the depot before editing a livery."
-            )
-            val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
-                readGameFile(assetListEntry),
-                entry.relativePath,
-                updatedBytes
-            ) ?: throw IllegalStateException("Could not update the depot asset-list cache.")
-            writeIndexedDepotFilesAtomically(
-                listOf(entry to updatedBytes, assetListEntry to updatedAssetList),
-                "Livery Editor",
-                listOf("livery list entry", "asset cache")
-            )
+            stageLiveryDepotUpdate(indexedEntry, updatedBytes)
+            stageLiveryAssetListUpdate(assetListEntry, entry.relativePath, updatedBytes)
         } else {
             val file = newCacheFile("rr3-manual-livery-update", ".bin.nct")
             FileOutputStream(file).use { it.write(updatedBytes); it.fd.sync() }
@@ -3383,18 +3473,13 @@ class MainActivity : Activity() {
             selectedLiveryPayload = payload
             selectedLiverySourceSize = updatedBytes.size.toLong()
             if (indexedEntry != null) {
-                selectedLiveryOriginalBytes = updatedBytes.copyOf()
-                selectedLiveryEntry = indexedGameFiles.firstOrNull {
-                    it.relativePath.equals(entry.relativePath, ignoreCase = true)
-                } ?: entry
-            }
-            renderLiverySlots(carFolder, array, target, allowAdd = array.length() > 0)
-            if (indexedEntry != null) {
+                selectedLiveryEntry = indexedEntry
                 liveryStatus.text =
-                    "Saved and verified ${entry.relativePath} and asset_list_base.txtCache.txt directly in the RR3 depot."
+                    "Livery entry changes staged. You can edit more slots or replace preview images before saving."
+                liverySaveButton.isEnabled = true
+                liveryDiscardButton.isEnabled = true
             } else {
-                liveryStatus.text =
-                    "Updated ${entry.name}. The edited file is ready to export; the original remains unchanged."
+                liveryStatus.text = "Updated " + entry.name + ". The edited file is ready to export; the original remains unchanged."
                 pendingTransformedData = null
                 pendingTransformedFile?.delete()
                 pendingTransformedFile = outputFile
@@ -3405,6 +3490,7 @@ class MainActivity : Activity() {
                 pendingOutputForCarEditor = false
                 launchRr3OutputPicker()
             }
+            renderLiverySlots(carFolder, array, target, allowAdd = array.length() > 0)
         }
     }
     private fun chooseLiverySwatchImage(liveryIndex: Int, target: LinearLayout) {
@@ -3506,19 +3592,16 @@ class MainActivity : Activity() {
                 } ?: throw IllegalStateException(
                     "asset_list_base.txtCache.txt was not indexed. Re-index the depot before replacing a swatch."
                 )
-                val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
-                    readGameFile(assetListEntry),
-                    textureEntry.relativePath,
-                    updatedTexture
-                ) ?: throw IllegalStateException("Could not update the depot asset-list cache.")
-                writeIndexedDepotFilesAtomically(
-                    listOf(textureEntry to updatedTexture, assetListEntry to updatedAssetList),
-                    "Livery Editor",
-                    listOf("preview image", "asset cache")
+                stageLiveryDepotUpdate(textureEntry, updatedTexture)
+                stageLiveryAssetListUpdate(
+                    assetListEntry, textureEntry.relativePath, updatedTexture
                 )
                 runOnUiThread {
+                    liverySaveButton.isEnabled = true
+                    liveryDiscardButton.isEnabled = true
                     liveryStatus.text =
-                        "Saved and verified the preview image for slot ${pending.liveryIndex + 1} (${textureEntry.relativePath}) and refreshed the asset cache in the RR3 depot."
+                        "Preview image staged for slot " + (pending.liveryIndex + 1) +
+                            " (" + textureEntry.relativePath + "). You can make further changes before saving."
                 }
             } catch (e: Exception) {
                 zip?.delete()
