@@ -2,7 +2,32 @@ plugins {
     id("com.android.application")
 }
 
+val sofachromeGeneratedRes = layout.buildDirectory.dir("generated/res/sofachrome")
+val extractSofachromeFonts by tasks.registering {
+    val fontArchiveDir = layout.projectDirectory.dir("src/main/fonts-compressed")
+    inputs.dir(fontArchiveDir)
+    outputs.dir(sofachromeGeneratedRes)
+    doLast {
+        val outputDir = sofachromeGeneratedRes.get().dir("font").asFile
+        outputDir.mkdirs()
+        fontArchiveDir.asFile.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".otf.gz") }
+            ?.forEach { archive ->
+                val targetName = archive.name.removeSuffix(".gz")
+                val target = File(outputDir, targetName)
+                java.util.zip.GZIPInputStream(archive.inputStream()).use { input ->
+                    target.outputStream().buffered().use { output -> input.copyTo(output) }
+                }
+            }
+        check(File(outputDir, "sofachrome_regular.otf").isFile &&
+            File(outputDir, "sofachrome_italic.otf").isFile) {
+            "Both Sofachrome regular and italic font archives must be present."
+        }
+    }
+}
+
 android {
+    sourceSets.getByName("main").res.srcDir(sofachromeGeneratedRes)
     namespace = "com.sf12.rr3tool"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
@@ -81,6 +106,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(extractSofachromeFonts)
 }
 
 dependencies {
