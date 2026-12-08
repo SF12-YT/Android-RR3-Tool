@@ -443,6 +443,7 @@ class MainActivity : Activity() {
     private lateinit var homeRecentContainer: LinearLayout
     private lateinit var homeFavoritesContainer: LinearLayout
     private var currentCarOriginal: ByteArray? = null
+    private var currentCarEntry: GameDataFile? = null
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
     private var currentCarTextByteLimits: Map<String, Int> = emptyMap()
@@ -4300,6 +4301,126 @@ class MainActivity : Activity() {
             ?: throw IllegalStateException("Could not open ${entry.relativePath}.")
         return input.use { it.readBytes() }
     }
+    /**
+     * Writes indexed depot files as one guarded edit. Earlier files are restored
+     * in reverse order if a later write or verification fails.
+     */
+    private fun writeIndexedDepotFilesAtomically(
+        updates: List<Pair<GameDataFile, ByteArray>>,
+        editorName: String,
+        changedFields: List<String> = emptyList()
+    ): List<String> {
+        require(updates.isNotEmpty()) { "There are no depot files to save." }
+        val normalized = updates.map {
+            it.first.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+        }
+        require(normalized.toSet().size == normalized.size) { "The save contains duplicate depot paths." }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?: throw IllegalStateException("The RR3 depot location is no longer configured. Re-index the depot.")
+        val originals = updates.map { (entry, _) -> entry to readGameFile(entry) }
+
+        fun writeAndVerify(entry: GameDataFile, bytes: ByteArray) {
+            when (backend) {
+                "saf" -> GameDataBrowser.writeFile(
+                    contentResolver, Uri.parse(depotPath), entry.relativePath, bytes
+                )
+                "shizuku" -> {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val failure = AtomicReference<Exception?>(null)
+                    val writer = Thread {
+                        try {
+                            service.writeFile(depotPath, entry.relativePath, pipe[0])
+                        } catch (error: Exception) {
+                            failure.set(error)
+                            runCatching { pipe[0].close() }
+                        }
+                    }
+                    writer.start()
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                            output.write(bytes)
+                            output.flush()
+                        }
+                    } catch (error: Exception) {
+                        runCatching { pipe[1].close() }
+                        throw error
+                    }
+                    writer.join()
+                    failure.get()?.let {
+                        throw IllegalStateException(it.message ?: "Shizuku could not write the depot file.", it)
+                    }
+                }
+                else -> {
+                    val rootPath = entry.rootPath
+                        ?: throw IllegalStateException("The indexed root path for \${entry.relativePath} is missing. Re-index the depot.")
+                    val staged = newCacheFile("rr3-edit-write", ".bin")
+                    try {
+                        FileOutputStream(staged).use { output ->
+                            output.write(bytes)
+                            output.flush()
+                            output.fd.sync()
+                        }
+                        copyToRootPath(staged, rootPath)
+                    } finally {
+                        staged.delete()
+                    }
+                }
+            }
+            if (!readGameFile(entry).contentEquals(bytes)) {
+                throw IllegalStateException("Read-back verification failed for \${entry.relativePath}.")
+            }
+        }
+
+        val written = ArrayList<Pair<GameDataFile, ByteArray>>()
+        try {
+            for ((entry, bytes) in updates) {
+                val original = originals.first { it.first === entry }.second
+                writeAndVerify(entry, bytes)
+                written.add(entry to original)
+            }
+        } catch (writeError: Exception) {
+            val rollbackErrors = ArrayList<String>()
+            for ((entry, original) in written.asReversed()) {
+                try {
+                    writeAndVerify(entry, original)
+                } catch (rollbackError: Exception) {
+                    rollbackErrors.add(entry.relativePath + ": " + (rollbackError.message ?: "rollback failed"))
+                }
+            }
+            if (rollbackErrors.isNotEmpty()) {
+                throw IllegalStateException(
+                    (writeError.message ?: "The depot write failed.") +
+                        " WARNING: rollback was incomplete: " + rollbackErrors.joinToString("; ")
+                )
+            }
+            throw IllegalStateException(
+                (writeError.message ?: "The depot write failed.") + " All earlier writes were restored."
+            )
+        }
+
+        for ((index, pair) in updates.withIndex()) {
+            runCatching {
+                Rr3WorkshopStore.recordRevision(
+                    this, editorName, pair.first.relativePath,
+                    originals[index].second, pair.second,
+                    changedFields.ifEmpty { listOf("edited depot file") }
+                )
+            }
+        }
+        val replacements = updates.associate {
+            it.first.relativePath.lowercase(Locale.ROOT) to it.second.size.toLong()
+        }
+        indexedGameFiles = indexedGameFiles.map { entry ->
+            val nextSize = replacements[entry.relativePath.lowercase(Locale.ROOT)] ?: return@map entry
+            entry.copy(sizeBytes = nextSize)
+        }
+        saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus)
+        return updates.map { it.first.relativePath }
+    }
+
     private fun unwrappedGameFile(
         entry: GameDataFile,
         source: ByteArray,
@@ -6545,6 +6666,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     currentCarOriginal = bytes
+                    currentCarEntry = entry
                     currentCarName = entry.name
                     renderCarFields(payload)
                     carEditorStatus.text = "Loaded ${entry.relativePath} (${bytes.size} bytes) · No unsaved changes."
@@ -6616,6 +6738,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     currentCarOriginal = bytes
+                    currentCarEntry = null
                     currentCarName = name
                     renderCarFields(payload)
                     carEditorStatus.text = "Loaded $name (${bytes.size} bytes) · No unsaved changes."
@@ -6853,22 +6976,42 @@ class MainActivity : Activity() {
                 if (output.contentEquals(original)) {
                     throw IllegalStateException("The rebuilt data is identical to the original. Check that the edited values are different.")
                 }
-                runCatching {
-                    Rr3WorkshopStore.recordRevision(
-                        this@MainActivity, "Car Editor", revisionName,
-                        original, output, changedValues.keys.toList()
+                val indexedSource = currentCarEntry
+                if (indexedSource != null) {
+                    writeIndexedDepotFilesAtomically(
+                        listOf(indexedSource to output),
+                        "Car Editor",
+                        changedValues.keys.toList()
                     )
-                }
-                pendingTransformedFile?.delete()
-                pendingTransformedFile = null
-                pendingTransformedData = output
-                pendingTransformedName = currentCarName
-                pendingOutputForDataEditor = false
-                pendingOutputForBrowser = false
-                pendingOutputForCarEditor = true
-                runOnUiThread {
-                    carEditorStatus.text = "Car data rebuilt successfully (" + output.size + " bytes). Choose a separate output file."
-                    launchRr3OutputPicker()
+                    runOnUiThread {
+                        currentCarOriginal = output.copyOf()
+                        currentCarOriginalFields = editedValues
+                        carUndoHistory.clear()
+                        carUndoHistory.add(editedValues)
+                        carRedoHistory.clear()
+                        updateCarHistoryButtons()
+                        updateCarEditorDirtyStatus()
+                        carEditorStatus.text =
+                            "Saved and verified \${indexedSource.relativePath} · \${output.size} bytes written to the RR3 depot."
+                    }
+                } else {
+                    runCatching {
+                        Rr3WorkshopStore.recordRevision(
+                            this@MainActivity, "Car Editor", revisionName,
+                            original, output, changedValues.keys.toList()
+                        )
+                    }
+                    pendingTransformedFile?.delete()
+                    pendingTransformedFile = null
+                    pendingTransformedData = output
+                    pendingTransformedName = currentCarName
+                    pendingOutputForDataEditor = false
+                    pendingOutputForBrowser = false
+                    pendingOutputForCarEditor = true
+                    runOnUiThread {
+                        carEditorStatus.text = "Car data rebuilt successfully (\${output.size} bytes). Choose an output destination."
+                        launchRr3OutputPicker()
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
