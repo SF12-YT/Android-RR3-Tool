@@ -2444,6 +2444,7 @@ class MainActivity : Activity() {
         quickReindexInProgress = true
         scanNewFilesButton.isEnabled = false
         if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = false
+        if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = false
         showIndexingOverlay("Quick Re-index · scanning depot changes…")
         settingsIndexStatus.text = "Checking depot paths for additions and removals…"
         Thread {
@@ -2524,6 +2525,7 @@ class MainActivity : Activity() {
                     dismissIndexingOverlay()
                     scanNewFilesButton.isEnabled = true
                     if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
                     quickReindexInProgress = false
                 }
             } catch (error: Exception) {
