@@ -4703,6 +4703,7 @@ class MainActivity : Activity() {
      * Writes indexed depot files as one guarded edit. Earlier files are restored
      * in reverse order if a later write or verification fails.
      */
+    @Synchronized
     private fun writeIndexedDepotFilesAtomically(
         updates: List<Pair<GameDataFile, ByteArray>>,
         editorName: String,
@@ -4830,6 +4831,7 @@ class MainActivity : Activity() {
         return updates.map { it.first.relativePath }
     }
 
+    @Synchronized
     private fun writeIndexedDepotFileFromCache(
         entry: GameDataFile,
         stagedFile: File,
@@ -4940,6 +4942,7 @@ class MainActivity : Activity() {
         }.toMap()
     }
 
+    @Synchronized
     private fun writeDepotPackageFromDirectory(
         outputDirectory: File,
         editorName: String,
