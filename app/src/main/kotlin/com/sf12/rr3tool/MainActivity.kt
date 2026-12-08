@@ -6543,6 +6543,7 @@ class MainActivity : Activity() {
             matchWrap(bottom = 7)
         )
         if (!listExpanded) return
+        val pendingNameLabels = mutableListOf<Pair<GameDataFile, TextView>>()
         if (entries.isEmpty()) {
             trackIndexedFilesContainer.addView(
                 text("No indexed track data files were found. Load a custom track file or re-index the depot.", 11, UiPalette.textSubtle),
@@ -6564,12 +6565,40 @@ class MainActivity : Activity() {
                 }
             }
             trackIndexedFilesContainer.addView(item, matchWrap(bottom = 6))
-            item.addView(text(entry.name, 12, UiPalette.text, bold = true), matchWrap())
+            val cachedName = indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)]
+            val trackLabel = text(cachedName ?: entry.name, 12, UiPalette.text, bold = true)
+            item.addView(trackLabel, matchWrap())
             item.addView(text(entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            if (cachedName == null) pendingNameLabels.add(entry to trackLabel)
             item.addView(
-                compactActionButton("Inspect track") { inspectTrackGameFile(entry) },
+                compactActionButton("Inspect track") {
+                    preferences.edit().putBoolean("track_indexed_files_expanded", false).apply()
+                    renderTrackIndexedChoices()
+                    inspectTrackGameFile(entry)
+                },
                 matchWrap(top = 6)
             )
+        }
+        val toLoad = pendingNameLabels.filter {
+            trackNameLoadsInProgress.add(it.first.relativePath.lowercase(Locale.ROOT))
+        }
+        if (toLoad.isNotEmpty()) {
+            Thread {
+                val resolved = toLoad.mapNotNull { (entry, label) ->
+                    runCatching {
+                        val info = JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
+                        val value = if (info.optBoolean("ok")) info.optString("name") else ""
+                        if (value.isNotBlank()) Triple(entry.relativePath.lowercase(Locale.ROOT), label, value) else null
+                    }.getOrNull()
+                }
+                runOnUiThread {
+                    toLoad.forEach { trackNameLoadsInProgress.remove(it.first.relativePath.lowercase(Locale.ROOT)) }
+                    resolved.forEach { (key, label, value) ->
+                        indexedTrackNameCache[key] = value
+                        if (label.parent != null) label.text = value
+                    }
+                }
+            }.start()
         }
     }
 
@@ -6642,7 +6671,7 @@ class MainActivity : Activity() {
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not rename the track."))
                 val written = writeDepotPackageFromDirectory(output, "Track Name Editor")
                 runOnUiThread {
-                    trackInspectorStatus.text = result.optString("report") + "\nVerified @@{written.size} depot file(s)."
+                    trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
                     indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }?.let { inspectTrackGameFile(it) }
                 }
             } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not rename the track." } }
@@ -6678,8 +6707,8 @@ class MainActivity : Activity() {
                     addView(text("Choose a donor. RR3 reuses its track model/layout while creating a new track ID and localized name.", 12, UiPalette.textMuted), matchWrap(bottom = 8))
                     addView(actionButton("Choose donor track") {
                         AlertDialog.Builder(this@MainActivity).setTitle("Choose donor track")
-                            .setItems(donors.map { "@@{it.data.optString("name")} · ID @@{it.data.optString("id")}" }.toTypedArray()) { _, i ->
-                                chosen = donors[i]; donorLabel.text = "@@{chosen!!.data.optString("name")} · ID @@{chosen!!.data.optString("id")}"
+                            .setItems(donors.map { "${it.data.optString("name")} · ID ${it.data.optString("id")}" }.toTypedArray()) { _, i ->
+                                chosen = donors[i]; donorLabel.text = "${chosen!!.data.optString("name")} · ID ${chosen!!.data.optString("id")}"
                                 if (location.text.isNullOrBlank()) location.setText(chosen!!.data.optString("folder"))
                                 if (country.text.isNullOrBlank()) country.setText(chosen!!.data.optString("country"))
                                 if (time.text.isNullOrBlank()) time.setText(chosen!!.data.optString("time"))
@@ -6725,7 +6754,7 @@ class MainActivity : Activity() {
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not create the RR3 track."))
                 val written = writeDepotPackageFromDirectory(output, "Track Creator")
                 runOnUiThread {
-                    trackInspectorStatus.text = result.optString("report") + "\nVerified @@{written.size} depot file(s)."
+                    trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
                     renderTrackIndexedChoices()
                     val created = written.firstOrNull {
                         it.startsWith("Tracks/data/", true) && it.endsWith(".bin.nct", true) && !it.endsWith("ttk.dat.nct", true)
@@ -6738,6 +6767,8 @@ class MainActivity : Activity() {
     }
 
     private fun inspectTrackGameFile(entry: GameDataFile) {
+        preferences.edit().putBoolean("track_indexed_files_expanded", false).apply()
+        renderTrackIndexedChoices()
         trackInspectorStatus.text = "Reading ${entry.relativePath}…"
         Thread {
             try {
@@ -6747,6 +6778,8 @@ class MainActivity : Activity() {
                     throw IllegalStateException(payload.optString("error", "Could not parse this track file."))
                 }
                 runOnUiThread {
+                    val displayName = payload.optString("name")
+                    if (displayName.isNotBlank()) indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)] = displayName
                     renderTrackDetails(entry.name, bytes.size, payload, entry)
                     trackInspectorStatus.text = "Inspected ${entry.relativePath} (${bytes.size} bytes)."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "track")
@@ -7597,7 +7630,7 @@ class MainActivity : Activity() {
             val source = readGameFile(entry)
             val decoded = if (NativeBridge.nativeRr3TextIsPlain(source)) source else
                 NativeBridge.nativeTransformRr3Text(source)
-                    ?: throw IllegalStateException("Could not decode @@{entry.name} to resolve in-game names.")
+                    ?: throw IllegalStateException("Could not decode ${entry.name} to resolve in-game names.")
             return String(decoded, Charsets.UTF_8).split(Regex("\\r\\n|\\n|\\r"))
         }
         val keys = lines(keyEntry)
@@ -7654,7 +7687,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     careerInspectorStatus.text =
                         result.optString("report").ifBlank { "Career names updated." } +
-                            "\nVerified @@{written.size} depot file(s)."
+                            "\nVerified ${written.size} depot file(s)."
                     indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }
                         ?.let { inspectCareerGameFile(it) }
                 }
@@ -7687,7 +7720,7 @@ class MainActivity : Activity() {
             addView(actionButton("Choose event template") {
                 AlertDialog.Builder(this@MainActivity).setTitle("Choose template series")
                     .setItems(options.map {
-                        "@@{it.optString("titleText").ifBlank { it.optString("titleKey") }} · ID @@{it.optInt("id")}"
+                        "${it.optString("titleText").ifBlank { it.optString("titleKey") }} · ID ${it.optInt("id")}"
                     }.toTypedArray()) { _, index ->
                         selectedTemplate = options[index].optInt("id")
                         templateLabel.text = options[index].optString("titleText")
