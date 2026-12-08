@@ -479,6 +479,7 @@ class MainActivity : Activity() {
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
     private lateinit var quickReindexButton: TextView
+    private lateinit var fullReindexButton: TextView
     private var quickReindexInProgress = false
     private var sofachromeRegular: Typeface? = null
     private var sofachromeItalic: Typeface? = null
@@ -830,7 +831,7 @@ class MainActivity : Activity() {
         )
         gameFilesStatus = text("The RR3 depot has not been indexed yet.", 12, UiPalette.textMuted)
         gameCard.addView(gameFilesStatus, matchWrap(top = 10))
-        quickReindexButton = compactActionButton("↻  Quick Re-Index") { scanNewGameDataFiles() }
+        quickReindexButton = compactActionButton("↻  Quick Re-index") { scanNewGameDataFiles() }
         gameCard.addView(quickReindexButton, matchWrap(top = 8))
         gameFilesSearch = editBox("Search indexed RR3 file names and paths", "", numeric = false)
         gameCard.addView(gameFilesSearch, matchWrap(top = 10))
@@ -1284,18 +1285,25 @@ class MainActivity : Activity() {
         appPreferencesCard.addView(hapticsPreferenceButton, matchWrap(top = 8))
         addSection(settingsPage, "DEPOT INDEX SETTINGS")
         val settingsCard = card(settingsPage)
-        settingsCard.addView(text("Quick Re-Index", 17, UiPalette.text, bold = true), matchWrap())
+        settingsCard.addView(text("Quick Re-index", 17, UiPalette.text, bold = true), matchWrap())
         settingsCard.addView(
             text(
-                "Quickly scan the depot for added, changed and removed files. Existing index data and the car catalogue are retained unless vehicle files need refreshing.",
+                "Scan the depot for added, changed and removed files. Existing index data is retained, and the car catalogue is refreshed only when vehicle files change.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 6)
         )
         settingsIndexStatus = text("No scan has been run in this session.", 12, UiPalette.textMuted)
         settingsCard.addView(settingsIndexStatus, matchWrap(top = 10))
-        scanNewFilesButton = actionButton("Quick Re-Index") { scanNewGameDataFiles() }
+        scanNewFilesButton = actionButton("Quick Re-index") { scanNewGameDataFiles() }
         settingsCard.addView(scanNewFilesButton, matchWrap(top = 10))
+        settingsCard.addView(text("Full Re-index", 17, UiPalette.text, bold = true), matchWrap(top = 18))
+        settingsCard.addView(
+            text("Rebuild the complete depot file index and regenerate the entire Car Editor vehicle catalogue from scratch. This takes longer than Quick Re-index.", 13, UiPalette.textMuted),
+            matchWrap(top = 6)
+        )
+        fullReindexButton = actionButton("Full Re-index") { indexGameDataFiles() }
+        settingsCard.addView(fullReindexButton, matchWrap(top = 10))
         settingsCard.addView(
             actionButton("Choose depot folder with Android Files (rootless)") { chooseFolder(requestGameDataTree) },
             matchWrap(top = 8)
@@ -2170,6 +2178,9 @@ class MainActivity : Activity() {
     private fun setIndexButtonsEnabled(enabled: Boolean) {
         if (::indexGameFilesButton.isInitialized) indexGameFilesButton.isEnabled = enabled
         if (::setupIndexButton.isInitialized) setupIndexButton.isEnabled = enabled
+        if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = enabled
+        if (::scanNewFilesButton.isInitialized) scanNewFilesButton.isEnabled = enabled
+        if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = enabled
     }
 
     /** Parses RR3 registries and per-car records during the depot index operation. */
@@ -2433,7 +2444,7 @@ class MainActivity : Activity() {
         quickReindexInProgress = true
         scanNewFilesButton.isEnabled = false
         if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = false
-        showIndexingOverlay("Quick Re-Index · scanning depot changes…")
+        showIndexingOverlay("Quick Re-index · scanning depot changes…")
         settingsIndexStatus.text = "Checking depot paths for additions and removals…"
         Thread {
             try {
@@ -2505,7 +2516,7 @@ class MainActivity : Activity() {
                         }.toSet()
                     )
                     settingsIndexStatus.text =
-                        "Index refreshed: " + newFiles.size + " added · " + removedFiles.size +
+                        "Quick re-index complete: " + newFiles.size + " added · " + removedFiles.size +
                             " removed · " + refreshedMetadataCount + " size record(s) refreshed. " + catalogue.second
                     gameFilesStatus.text =
                         "Indexed " + indexedGameFiles.size + " files across the full RR3 .depot. " +
