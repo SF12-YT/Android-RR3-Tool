@@ -9089,7 +9089,7 @@ class MainActivity : Activity() {
                     )
                 }
                 if (item.optInt("events") > 0) {
-                    lateinit var loadButton: TextView
+                    var loadButton: TextView? = null
                     loadButton = compactActionButton("Show ${item.optInt("events")} event(s)") {
                         loadCareerTierEvents(seriesId, tierId, tierCard, loadButton)
                     }
