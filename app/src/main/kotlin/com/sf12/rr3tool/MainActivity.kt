@@ -2534,6 +2534,7 @@ class MainActivity : Activity() {
                     settingsIndexStatus.text = error.message ?: "Could not scan for new files."
                     scanNewFilesButton.isEnabled = true
                     if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
                     quickReindexInProgress = false
                 }
             } catch (error: OutOfMemoryError) {
@@ -2542,6 +2543,7 @@ class MainActivity : Activity() {
                     settingsIndexStatus.text = "Android ran out of memory while scanning the depot."
                     scanNewFilesButton.isEnabled = true
                     if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
                     quickReindexInProgress = false
                 }
             }
