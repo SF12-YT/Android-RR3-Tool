@@ -3024,6 +3024,12 @@ class MainActivity : Activity() {
         entry: GameDataFile,
         target: LinearLayout = liverySlotsContainer
     ) {
+        if (stagedLiveryDepotUpdates.isNotEmpty() &&
+            !selectedLiveryEntry?.relativePath.equals(entry.relativePath, ignoreCase = true)
+        ) {
+            liveryStatus.text = "Save or discard the staged livery changes before switching to another car."
+            return
+        }
         val marker = "vehicles/data/liveries/"
         val path = entry.relativePath.replace('\\', '/')
         if (!path.startsWith(marker, ignoreCase = true) ||
@@ -3097,7 +3103,13 @@ class MainActivity : Activity() {
         if (hasUnexportedChanges) {
             target.addView(
                 text(
-                    "Modified in this session · an updated export is ready. The original depot file has not been changed.",
+                    if (selectedLiveryEntry != null && indexedGameFiles.any {
+                            it.relativePath.equals(selectedLiveryEntry?.relativePath, ignoreCase = true)
+                        }) {
+                        "Changes staged in this session · press Save all livery changes to apply them to the depot."
+                    } else {
+                        "Modified in this session · an updated export is ready. The original file has not been changed."
+                    },
                     11,
                     UiPalette.primary
                 ),
@@ -3573,7 +3585,8 @@ class MainActivity : Activity() {
                             "More than one texture matches '${pending.swatchPath}'. Set a unique preview image reference in Edit entry."
                         }
                     )
-                val original = readGameFile(textureEntry)
+                val textureKey = textureEntry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                val original = stagedLiveryDepotUpdates[textureKey]?.second ?: readGameFile(textureEntry)
                 val input = contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open the selected image.")
                 val picture = input.use { it.readBytes() }
