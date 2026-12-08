@@ -3430,7 +3430,10 @@ class MainActivity : Activity() {
     }
 
     private fun restoreStagedLiveryChangesIfNeeded() {
-        if (restoredLiveryStage || indexedGameFiles.isEmpty()) return
+        if (restoredLiveryStage || indexedGameFiles.isEmpty() ||
+            !::liverySaveButton.isInitialized || !::liveryDiscardButton.isInitialized ||
+            !::liveryStatus.isInitialized
+        ) return
         restoredLiveryStage = true
         val directory = liveryStageDirectory()
         val manifestFile = File(directory, "manifest.json")
