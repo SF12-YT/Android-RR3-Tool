@@ -3365,10 +3365,6 @@ class MainActivity : Activity() {
     private fun stageLiveryDepotUpdate(entry: GameDataFile, bytes: ByteArray) {
         val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
         stagedLiveryDepotUpdates[key] = entry to bytes.copyOf()
-        if (::liverySaveButton.isInitialized) {
-            liverySaveButton.isEnabled = true
-            liveryDiscardButton.isEnabled = true
-        }
     }
 
     private fun stageLiveryAssetListUpdate(
