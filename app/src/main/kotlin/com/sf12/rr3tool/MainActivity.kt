@@ -8108,7 +8108,14 @@ class MainActivity : Activity() {
         return Rr3Localization.buildEnglishLookup(keys, values)
     }
 
-    private fun careerEventTypeLabel(type: Int): String = "Event type $type"
+    private fun careerEventTypeLabel(type: Int): String = when (type) {
+        0 -> "Elimination"
+        1 -> "Head-to-head"
+        2 -> "Cup"
+        4 -> "Endurance"
+        7 -> "Speed record"
+        else -> "Event type $type"
+    }
 
     private fun showAddCareerEventDialog(seriesId: Int, tierId: Int) {
         val entry = currentCareerEntry ?: run {
