@@ -4400,6 +4400,103 @@ class MainActivity : Activity() {
         return updates.map { it.first.relativePath }
     }
 
+    private fun writeIndexedDepotFileFromCache(
+        entry: GameDataFile,
+        stagedFile: File,
+        editorName: String,
+        changedFields: List<String> = emptyList()
+    ) {
+        require(stagedFile.isFile) { "The staged output file is missing." }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?: throw IllegalStateException("The RR3 depot location is no longer configured. Re-index the depot.")
+        val originalFile = newCacheFile("rr3-edit-original")
+        val verificationFile = newCacheFile("rr3-edit-verify")
+        try {
+            copyGameFileToFile(entry, originalFile)
+            fun writeAndVerify(source: File) {
+                when (backend) {
+                    "saf" -> GameDataBrowser.writeFileFromFile(
+                        contentResolver, Uri.parse(depotPath), entry.relativePath, source
+                    )
+                    "shizuku" -> {
+                        val service = shizukuStorageService
+                            ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                        val pipe = ParcelFileDescriptor.createPipe()
+                        val failure = AtomicReference<Exception?>(null)
+                        val writer = Thread {
+                            try {
+                                service.writeFile(depotPath, entry.relativePath, pipe[0])
+                            } catch (error: Exception) {
+                                failure.set(error)
+                                runCatching { pipe[0].close() }
+                            }
+                        }
+                        writer.start()
+                        try {
+                            ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { destination ->
+                                FileInputStream(source).use { input -> input.copyTo(destination, 512 * 1024) }
+                                destination.flush()
+                            }
+                        } catch (error: Exception) {
+                            runCatching { pipe[1].close() }
+                            throw error
+                        }
+                        writer.join()
+                        failure.get()?.let {
+                            throw IllegalStateException(it.message ?: "Shizuku could not write the depot file.", it)
+                        }
+                    }
+                    else -> {
+                        val rootPath = entry.rootPath
+                            ?: throw IllegalStateException("The indexed root path for \${entry.relativePath} is missing. Re-index the depot.")
+                        copyToRootPath(source, rootPath)
+                    }
+                }
+                copyGameFileToFile(entry, verificationFile)
+                if (!filesAreEqual(source, verificationFile)) {
+                    throw IllegalStateException("Read-back verification failed for \${entry.relativePath}.")
+                }
+            }
+            try {
+                writeAndVerify(stagedFile)
+            } catch (writeError: Exception) {
+                try {
+                    writeAndVerify(originalFile)
+                } catch (rollbackError: Exception) {
+                    throw IllegalStateException(
+                        (writeError.message ?: "The depot write failed.") +
+                            " WARNING: the original file could not be restored: " +
+                            (rollbackError.message ?: "rollback failed")
+                    )
+                }
+                throw IllegalStateException(
+                    (writeError.message ?: "The depot write failed.") + " The original file was restored."
+                )
+            }
+            if (originalFile.length() <= 12L * 1024L * 1024L &&
+                stagedFile.length() <= 12L * 1024L * 1024L
+            ) {
+                runCatching {
+                    Rr3WorkshopStore.recordRevision(
+                        this, editorName, entry.relativePath,
+                        originalFile.readBytes(), stagedFile.readBytes(),
+                        changedFields.ifEmpty { listOf("edited depot file") }
+                    )
+                }
+            }
+            indexedGameFiles = indexedGameFiles.map {
+                if (it.relativePath.equals(entry.relativePath, ignoreCase = true)) {
+                    it.copy(sizeBytes = stagedFile.length())
+                } else it
+            }
+            saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus)
+        } finally {
+            originalFile.delete()
+            verificationFile.delete()
+        }
+    }
+
     private fun unwrappedGameFile(
         entry: GameDataFile,
         source: ByteArray,
@@ -5229,7 +5326,8 @@ class MainActivity : Activity() {
                         selectTabFromView("Data Editor")
                         showSectionedTextFileEditor(
                             name, textFile!!, pager, firstPage,
-                            encodeGameText = needsGameTextEncoding
+                            encodeGameText = needsGameTextEncoding,
+                            sourceEntry = entry
                         )
                     }
                     return@Thread
@@ -5260,7 +5358,8 @@ class MainActivity : Activity() {
                         selectTabFromView("Data Editor")
                         showSectionedTextFileEditor(
                             name, textFile!!, pager, firstPage,
-                            encodeGameText = needsGameTextEncoding
+                            encodeGameText = needsGameTextEncoding,
+                            sourceEntry = entry
                         )
                     }
                     return@Thread
@@ -5276,7 +5375,8 @@ class MainActivity : Activity() {
                         prepared.original,
                         prepared.editableText,
                         dataFormatName = prepared.formatName,
-                        reencodeNct = prepared.reencodeNct
+                        reencodeNct = prepared.reencodeNct,
+                        sourceEntry = entry
                     )
                 }
             } catch (e: Exception) {
@@ -8121,7 +8221,8 @@ class MainActivity : Activity() {
         sourceFile: File,
         pager: DiskBackedTextDocument,
         firstPage: String,
-        encodeGameText: Boolean
+        encodeGameText: Boolean,
+        sourceEntry: GameDataFile? = null
     ) {
         val pageEditors = mutableListOf<EditText>()
         var refreshFindResults: (() -> Unit)? = null
@@ -8328,22 +8429,37 @@ class MainActivity : Activity() {
                         plainOutput.delete()
                         readyFile = encodedOutput!!
                     }
-                    pendingTransformedData = null
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = readyFile
-                    pendingTransformedSize = readyFile.length()
-                    pendingTransformedName = sourceName
-                    pendingOutputForDataEditor = true
-                    pendingOutputForBrowser = false
-                    pendingOutputForCarEditor = false
-                    runOnUiThread {
-                        building = false
-                        disposeEditor()
-                        dataEditorStatus.text =
-                            "Built ${readyFile.length()} bytes" +
-                                (if (encodeGameText) " with RR3 game-text encoding." else ".") +
-                                " Choose where to save the edited text."
-                        launchRr3OutputPicker()
+                    if (sourceEntry != null) {
+                        writeIndexedDepotFileFromCache(
+                            sourceEntry, readyFile, "Data Editor", listOf("edited text sections")
+                        )
+                        readyFile.delete()
+                        runOnUiThread {
+                            building = false
+                            disposeEditor()
+                            dataEditorStatus.text =
+                                "Saved and verified \${sourceEntry.relativePath} · " +
+                                    (if (encodeGameText) "RR3 game-text encoding retained." else "text output verified.")
+                            loadStatus.text = "Saved directly to the indexed RR3 depot."
+                        }
+                    } else {
+                        pendingTransformedData = null
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = readyFile
+                        pendingTransformedSize = readyFile.length()
+                        pendingTransformedName = sourceName
+                        pendingOutputForDataEditor = true
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        runOnUiThread {
+                            building = false
+                            disposeEditor()
+                            dataEditorStatus.text =
+                                "Built " + readyFile.length() + " bytes" +
+                                    (if (encodeGameText) " with RR3 game-text encoding." else ".") +
+                                    " Choose where to save the edited text."
+                            launchRr3OutputPicker()
+                        }
                     }
                 } catch (error: Exception) {
                     plainOutput.delete()
@@ -8791,7 +8907,8 @@ class MainActivity : Activity() {
         original: ByteArray,
         editableText: String,
         dataFormatName: String = name,
-        reencodeNct: Boolean = false
+        reencodeNct: Boolean = false,
+        sourceEntry: GameDataFile? = null
     ) {
         val originalText = editableText
         val editor = EditText(this).apply {
@@ -8971,20 +9088,33 @@ class MainActivity : Activity() {
                             original, output, listOf("editable text data")
                         )
                     }
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = null
-                    pendingTransformedData = output
-                    pendingTransformedName = name
-                    pendingOutputForDataEditor = true
-                    pendingOutputForBrowser = false
-                    pendingOutputForCarEditor = false
-                    runOnUiThread {
-                        closeDataEditorAction?.invoke()
-                        dataEditorStatus.text =
-                            "Built " + output.size + " bytes" +
-                                (if (reencodeNct) " with RR3 NCT encoding." else ".") +
-                                " Choose a new output file."
-                        launchRr3OutputPicker()
+                    if (sourceEntry != null) {
+                        writeIndexedDepotFilesAtomically(
+                            listOf(sourceEntry to output),
+                            "Data Editor",
+                            listOf("edited structured data")
+                        )
+                        runOnUiThread {
+                            closeDataEditorAction?.invoke()
+                            dataEditorStatus.text =
+                                "Saved and verified \${sourceEntry.relativePath} · \${output.size} bytes written to the RR3 depot."
+                        }
+                    } else {
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = null
+                        pendingTransformedData = output
+                        pendingTransformedName = name
+                        pendingOutputForDataEditor = true
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        runOnUiThread {
+                            closeDataEditorAction?.invoke()
+                            dataEditorStatus.text =
+                                "Built " + output.size + " bytes" +
+                                    (if (reencodeNct) " with RR3 NCT encoding." else ".") +
+                                    " Choose a new output file."
+                            launchRr3OutputPicker()
+                        }
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
