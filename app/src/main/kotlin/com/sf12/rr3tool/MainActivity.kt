@@ -703,7 +703,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(2), dp(4), dp(2), dp(4))
-                minHeight = dp(54)
+                minimumHeight = dp(54)
                 isClickable = true
                 isFocusable = true
                 contentDescription = category
