@@ -10086,7 +10086,7 @@ class MainActivity : Activity() {
     }
     private fun addSection(parent: LinearLayout, title: String) {
         parent.addView(
-            text(title, 10, UiPalette.accent, bold = true, italic = true).apply {
+            text(title, 10, UiPalette.accent, bold = true).apply {
                 letterSpacing = 0.13f
             },
             matchWrap(top = 20, bottom = 9)
@@ -10136,32 +10136,22 @@ class MainActivity : Activity() {
             }
         }
     }
-    private val sofachromeRegular: Typeface by lazy(LazyThreadSafetyMode.NONE) {
-        resources.getFont(R.font.sofachrome_regular)
-    }
-    private val sofachromeItalic: Typeface by lazy(LazyThreadSafetyMode.NONE) {
-        resources.getFont(R.font.sofachrome_italic)
-    }
-
     private fun text(
         value: String,
         size: Int,
         color: Int,
-        bold: Boolean = false,
-        italic: Boolean = false
+        bold: Boolean = false
     ): TextView {
         return TextView(this).apply {
             text = value
             textSize = size.toFloat()
             setTextColor(color)
-            setTypeface(if (italic) sofachromeItalic else sofachromeRegular,
-                if (bold) Typeface.BOLD else Typeface.NORMAL)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
         }
     }
     private fun editBox(hintText: String, value: String, numeric: Boolean = true): EditText {
         return EditText(this).apply {
             setSingleLine(true)
-            typeface = sofachromeRegular
             textSize = 15f
             setTextColor(UiPalette.text)
             setHintTextColor(UiPalette.textHint)
