@@ -23,7 +23,7 @@ class Rr3LocalizationTest {
             listOf("First name", "", "Third name")
         )
         assertEquals("First name", Rr3Localization.resolve("KEY_ONE", lookup))
-        assertNull(Rr3Localization.resolve("KEY_THREE", lookup))
+        assertEquals("Third name", Rr3Localization.resolve("KEY_THREE", lookup))
     }
 
     @Test

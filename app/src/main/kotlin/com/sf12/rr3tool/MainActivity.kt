@@ -8083,11 +8083,6 @@ class MainActivity : Activity() {
         }
         val keys = lines(keyEntry)
         val values = lines(englishEntry)
-        val result = LinkedHashMap<String, String>()
-        for (index in 0 until minOf(keys.size, values.size)) {
-            val key = keys[index].removePrefix("\uFEFF").trim()
-            if (key.isNotEmpty()) result[key] = values[index].removePrefix("\uFEFF").trimEnd('\u0000')
-        }
         return Rr3Localization.buildEnglishLookup(keys, values)
     }
 

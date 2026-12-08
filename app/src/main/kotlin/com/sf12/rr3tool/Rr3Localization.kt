@@ -17,7 +17,7 @@ internal object Rr3Localization {
         value.matches(Regex("[A-Za-z0-9_]+"))
 
     private fun cleanDisplay(value: String): String =
-        clean(value).replace("\\u0000", "").trim()
+        clean(value).replace("\u0000", "").trim()
 
     fun buildEnglishLookup(keys: List<String>, values: List<String>): Map<String, String> {
         val result = LinkedHashMap<String, String>()
