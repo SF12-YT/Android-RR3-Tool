@@ -169,6 +169,70 @@ internal object GameDataBrowser {
         if (!verify.contentEquals(bytes)) throw IllegalStateException("Read-back verification failed for $relativePath.")
     }
 
+    /**
+     * Streams a staged file into an existing depot document and verifies it
+     * without materialising the complete asset in memory.
+     */
+    fun writeFileFromFile(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        relativePath: String,
+        sourceFile: java.io.File
+    ) {
+        require(sourceFile.isFile) { "The staged output file does not exist." }
+        require(relativePath.isNotBlank() && !relativePath.startsWith("/") &&
+            relativePath.split('/').all { it.isNotBlank() && it != "." && it != ".." }) {
+            "Invalid RR3 depot-relative file path."
+        }
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
+        val depot = (if (rootName.equals(".depot", ignoreCase = true)) Folder(rootId, "", 0)
+            else findDepotFolder(resolver, treeUri, rootId))
+            ?: throw IllegalStateException("The selected folder no longer contains a populated RR3 .depot.")
+        var parentId = depot.documentId
+        var found: Child? = null
+        for ((index, segment) in relativePath.split('/').withIndex()) {
+            val last = index == relativePath.split('/').lastIndex
+            val child = children(resolver, treeUri, parentId).firstOrNull {
+                it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
+            } ?: throw IllegalStateException("Could not find $relativePath in the selected depot.")
+            found = child
+            parentId = child.documentId
+        }
+        val target = found ?: throw IllegalStateException("Invalid empty depot path.")
+        if (target.isDirectory) throw IllegalStateException("Expected a file, not a directory: $relativePath")
+        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+        val output = resolver.openOutputStream(uri, "wt")
+            ?: throw IllegalStateException("Could not open $relativePath for writing.")
+        output.use { destination ->
+            java.io.FileInputStream(sourceFile).use { source ->
+                source.copyTo(destination, 512 * 1024)
+            }
+            destination.flush()
+        }
+        val input = resolver.openInputStream(uri)
+            ?: throw IllegalStateException("Could not verify $relativePath after writing.")
+        input.use { actual ->
+            java.io.FileInputStream(sourceFile).use { expected ->
+                val expectedBuffer = ByteArray(512 * 1024)
+                val actualBuffer = ByteArray(512 * 1024)
+                while (true) {
+                    val expectedCount = expected.read(expectedBuffer)
+                    val actualCount = actual.read(actualBuffer)
+                    if (expectedCount != actualCount) {
+                        throw IllegalStateException("Read-back verification failed for $relativePath.")
+                    }
+                    if (expectedCount < 0) break
+                    for (i in 0 until expectedCount) {
+                        if (expectedBuffer[i] != actualBuffer[i]) {
+                            throw IllegalStateException("Read-back verification failed for $relativePath.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** Deletes the model folder, per-car data record and separate livery-definition file. */
     fun deleteCarFolders(
         resolver: ContentResolver,
