@@ -885,8 +885,12 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         dataCard.addView(
-            actionButton("Choose RR3 data (.nct / .bin / .gui / .xml / game text .txt)") { chooseRr3DataFile() },
+            actionButton("Load custom RR3 data file") { chooseRr3DataFile() },
             matchWrap(top = 12)
+        )
+        dataCard.addView(
+            compactActionButton("Browse indexed depot files") { selectTabFromView("Index") },
+            matchWrap(top = 8)
         )
         dataStatus = text("No RR3 data file selected.", 12, UiPalette.textMuted)
         dataCard.addView(dataStatus, matchWrap(top = 10))
@@ -3975,6 +3979,10 @@ class MainActivity : Activity() {
         }.start()
     }
     private fun chooseManualLiveryFile() {
+        if (stagedLiveryDepotUpdates.isNotEmpty()) {
+            liveryStatus.text = "Save or discard the staged indexed livery changes before loading a custom file."
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
