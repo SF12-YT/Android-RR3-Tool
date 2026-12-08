@@ -2328,6 +2328,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     indexedGameFiles = files
+                    indexedTrackNameCache.clear()
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     carEditorStatus.text = if (rr3IndexedCars.isEmpty()) {
@@ -2441,6 +2442,7 @@ class MainActivity : Activity() {
                 saveRr3IndexCache(rootPath, backend, merged, catalogue.first, catalogue.second)
                 runOnUiThread {
                     indexedGameFiles = merged
+                    indexedTrackNameCache.clear()
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     renderGameFiles()
@@ -6936,6 +6938,7 @@ class MainActivity : Activity() {
                 val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
                 val written = writeDepotPackageFromDirectory(output, "Track Name Editor", expected)
                 runOnUiThread {
+                    indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)] = newName
                     trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
                     indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }?.let { inspectTrackGameFile(it) }
                 }
