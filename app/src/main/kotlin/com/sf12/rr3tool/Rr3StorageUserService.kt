@@ -121,7 +121,7 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         return deleted
     }
 
-    override fun writeFile(depotPath: String, relativePath: String, input: ParcelFileDescriptor) {
+    override fun writeFile(depotPath: String, relativePath: String, input: ParcelFileDescriptor, createOnly: Boolean) {
         if (relativePath.isBlank() || relativePath.startsWith("/") ||
             relativePath.split('/').any { it.isBlank() || it == "." || it == ".." }) {
             throw SecurityException("Invalid RR3 depot-relative file path.")
@@ -142,6 +142,9 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         }
         if (target.exists() && !target.isFile) {
             throw IllegalStateException("A directory already exists at the requested file path.")
+        }
+        if (createOnly && target.exists()) {
+            throw IllegalStateException("An unindexed file already exists at the requested path.")
         }
         val temporary = File(parent, target.name + ".rr3tool.tmp")
         try {
