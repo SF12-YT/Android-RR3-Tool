@@ -1149,7 +1149,7 @@ class MainActivity : Activity() {
             matchWrap(top = 12)
         )
         liveryCard.addView(liveryDecodedPanel, matchWrap())
-        addSection(careerPage, "RR3 CAREER INSPECTOR")
+        addSection(careerPage, "RR3 CAREER EVENTS")
         val careerCard = card(careerPage)
         careerCard.addView(
             text("Career events and series", 17, UiPalette.text, bold = true),
@@ -4712,7 +4712,6 @@ class MainActivity : Activity() {
         val isWrapped = lower.endsWith(".z") || lower.endsWith(".bin")
         if (isWrapped) actions.add("Unwrap RR3 container and export")
         if (lower == "camtweaks.dat") actions.add("Edit camera tweaks")
-        if (lower == "events.dat.nct" || lower == "events.dat") actions.add("Inspect RR3 career data")
         if (entry.relativePath.replace('\\', '/').lowercase().startsWith("tracks/data/") && lower.endsWith(".bin.nct")) actions.add("Inspect RR3 track data")
         if (lower.matches(Regex("""\d+_.+\.bin\.nct"""))) actions.add("Open in RR3 car editor")
         if (lower == "events.dat" || lower.endsWith(".bin") || effectiveName.endsWith(".nct") ||
@@ -4741,7 +4740,6 @@ class MainActivity : Activity() {
                     "Unwrap RR3 container and export" -> exportGameFile(entry, unwrapOnly = true)
                     "Decode / encode RR3 data" -> decodeGameDataFile(entry)
                     "Edit camera tweaks" -> openCamTweaksGameFile(entry)
-                    "Inspect RR3 career data" -> inspectCareerGameFile(entry)
                     "Inspect RR3 track data" -> inspectTrackGameFile(entry)
                     "Open in RR3 car editor" -> inspectCarGameFile(entry)
                     "Open in RR3 text data editor" -> editGameDataFile(entry)
@@ -8338,7 +8336,7 @@ class MainActivity : Activity() {
                         result.optString("report").ifBlank { "Career names updated." } +
                             "\nVerified ${written.size} depot file(s)."
                     indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }
-                        ?.let { inspectCareerGameFile(it) }
+                        ?.let { inspectCareerGameFile(it, forceReload = true) }
                 }
             } catch (error: Exception) {
                 runOnUiThread { careerInspectorStatus.text = error.message ?: "Could not update the Career names." }
@@ -8452,7 +8450,15 @@ class MainActivity : Activity() {
         (preferences.getString("game_data_root_dir", "") ?: "") + "|" + entry.relativePath
 
     private fun ensureCareerDetailsLoaded() {
-        if (!::careerDetailsContainer.isInitialized || indexedGameFiles.isEmpty()) return
+        if (!::careerDetailsContainer.isInitialized) return
+        if (indexedGameFiles.isEmpty()) {
+            currentCareerEntry = null
+            loadedCareerAutoLoadKey = null
+            loadingCareerIndexPath = null
+            careerDetailsContainer.removeAllViews()
+            careerInspectorStatus.text = "Career data will load automatically when the depot index is ready."
+            return
+        }
         val entry = indexedGameFiles.firstOrNull { candidate ->
             candidate.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
         }
