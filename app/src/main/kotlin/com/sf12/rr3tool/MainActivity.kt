@@ -2337,7 +2337,7 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=\$(stat -c %s \"\$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"\$size\" \"\$file\"; done' sh {} +")
+                        rootDepotFileListing(rootPath)
                     }
                     GameDataBrowser.fromRootListing(
                         rootPath, listing, useShizuku = backend == "shizuku"
@@ -2401,6 +2401,17 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+    /**
+     * Lists depot files with one batched stat process instead of spawning one
+     * stat process per file. The old per-file loop made Quick Re-Index scale
+     * poorly on large depots even when almost nothing had changed.
+     */
+    private fun rootDepotFileListing(rootPath: String): String {
+        return runRootCommand(
+            "find ${shellQuote(rootPath)} -type f -exec stat -c '%s\\\\t%n' {} +"
+        )
+    }
+
     private fun scanNewGameDataFiles() {
         val rootPath = preferences.getString("game_data_root_dir", null)
             ?.takeIf { it.isNotBlank() }
@@ -2436,7 +2447,7 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=\$(stat -c %s \"\$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"\$size\" \"\$file\"; done' sh {} +")
+                        rootDepotFileListing(rootPath)
                     }
                     GameDataBrowser.fromRootListing(
                         rootPath, listing, useShizuku = backend == "shizuku"
