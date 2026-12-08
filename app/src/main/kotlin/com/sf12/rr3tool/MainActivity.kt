@@ -2347,18 +2347,19 @@ class MainActivity : Activity() {
                 val files = if (backend == "saf") {
                     GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
                 } else {
-                    val listing = if (backend == "shizuku") {
+                    if (backend == "shizuku") {
                         val service = shizukuStorageService
                             ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
                         val pipe = service.listFiles(rootPath)
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
-                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use {
+                            GameDataBrowser.fromRootListingLines(
+                                rootPath, it.lineSequence(), useShizuku = true
+                            )
+                        }
                     } else {
-                        rootDepotFileListing(rootPath)
+                        rootDepotFiles(rootPath)
                     }
-                    GameDataBrowser.fromRootListing(
-                        rootPath, listing, useShizuku = backend == "shizuku"
-                    )
                 }
                 updateIndexingOverlay("Indexing Car Editor vehicle files and registries…")
                 val catalogue = try {
@@ -2423,10 +2424,30 @@ class MainActivity : Activity() {
      * spawning a shell/stat process per file while preserving the complete
      * metadata listing used for change detection.
      */
-    private fun rootDepotFileListing(rootPath: String): String {
-        return runRootCommand(
-            "find ${shellQuote(rootPath)} -type f -printf '%s\\t%p\\n'"
-        )
+    /**
+     * Stream Toybox find output straight into the index parser. The previous
+     * implementation first materialised the entire depot listing as one giant
+     * String, then split it into another set of strings. On large depots this
+     * doubled transient memory use and delayed parsing until find had finished.
+     */
+    private fun rootDepotFiles(rootPath: String): List<GameDataFile> {
+        val command = "find ${shellQuote(rootPath)} -type f -printf '%s\\t%p\\n'"
+        val process = ProcessBuilder("su", "-c", command)
+            .redirectErrorStream(true)
+            .start()
+        return try {
+            val files = process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                GameDataBrowser.fromRootListingLines(rootPath, reader.lineSequence())
+            }
+            val exitCode = process.waitFor()
+            if (exitCode != 0) {
+                throw IllegalStateException("Root depot scan failed (exit $exitCode).")
+            }
+            files
+        } catch (error: Exception) {
+            process.destroy()
+            throw error
+        }
     }
 
     private fun scanNewGameDataFiles() {
@@ -2458,18 +2479,19 @@ class MainActivity : Activity() {
                 val discovered = if (backend == "saf") {
                     GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
                 } else {
-                    val listing = if (backend == "shizuku") {
+                    if (backend == "shizuku") {
                         val service = shizukuStorageService
                             ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
                         val pipe = service.listFiles(rootPath)
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
-                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use {
+                            GameDataBrowser.fromRootListingLines(
+                                rootPath, it.lineSequence(), useShizuku = true
+                            )
+                        }
                     } else {
-                        rootDepotFileListing(rootPath)
+                        rootDepotFiles(rootPath)
                     }
-                    GameDataBrowser.fromRootListing(
-                        rootPath, listing, useShizuku = backend == "shizuku"
-                    )
                 }
                 if (discovered.isEmpty()) {
                     throw IllegalStateException(
