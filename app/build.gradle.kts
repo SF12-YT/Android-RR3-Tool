@@ -11,11 +11,12 @@ val extractSofachromeFonts by tasks.registering {
         val outputDir = sofachromeGeneratedRes.get().dir("font").asFile
         outputDir.mkdirs()
         fontArchiveDir.asFile.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".otf.gz") }
+            ?.filter { it.isFile && it.name.endsWith(".otf.gz.b64") }
             ?.forEach { archive ->
-                val targetName = archive.name.removeSuffix(".gz")
+                val compressed = java.util.Base64.getMimeDecoder().decode(archive.readText())
+                val targetName = archive.name.removeSuffix(".gz.b64")
                 val target = File(outputDir, targetName)
-                java.util.zip.GZIPInputStream(archive.inputStream()).use { input ->
+                java.util.zip.GZIPInputStream(compressed.inputStream()).use { input ->
                     target.outputStream().buffered().use { output -> input.copyTo(output) }
                 }
             }
