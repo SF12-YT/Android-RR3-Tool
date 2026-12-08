@@ -4378,8 +4378,8 @@ class MainActivity : Activity() {
         try {
             for ((entry, bytes) in updates) {
                 val original = originals.first { it.first === entry }.second
-                writeAndVerify(entry, bytes)
                 written.add(entry to original)
+                writeAndVerify(entry, bytes)
             }
         } catch (writeError: Exception) {
             val rollbackErrors = ArrayList<String>()
