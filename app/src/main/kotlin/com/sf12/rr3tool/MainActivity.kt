@@ -407,6 +407,7 @@ class MainActivity : Activity() {
     private lateinit var careerInspectorStatus: TextView
     private lateinit var trackInspectorStatus: TextView
     private var currentCareerEntry: GameDataFile? = null
+    @Volatile private var currentCareerPlainFile: File? = null
     private var loadingCareerIndexPath: String? = null
     private var loadedCareerAutoLoadKey: String? = null
     private var careerTrackNames: List<String> = emptyList()
@@ -8491,6 +8492,8 @@ class MainActivity : Activity() {
     private fun inspectCareerGameFile(entry: GameDataFile, forceReload: Boolean = false) {
         val key = careerAutoLoadKey(entry)
         if (!forceReload && (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath)) return
+        currentCareerPlainFile?.delete()
+        currentCareerPlainFile = null
         loadingCareerIndexPath = entry.relativePath
         careerInspectorStatus.text = "Loading ${entry.relativePath}…"
         Thread {
@@ -8514,6 +8517,7 @@ class MainActivity : Activity() {
                 if (!payload.optBoolean("ok")) {
                     throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
                 }
+                currentCareerPlainFile = plainFile
                 val names = runCatching { readRr3EnglishTextLookup() }.getOrDefault(emptyMap())
                 val seriesItems = payload.optJSONArray("series")
                 for (index in 0 until (seriesItems?.length() ?: 0)) {
@@ -8571,7 +8575,7 @@ class MainActivity : Activity() {
                     careerInspectorStatus.text = "Android ran out of memory while loading this career file."
                 }
             } finally {
-                plainFile.delete()
+                if (currentCareerPlainFile !== plainFile) plainFile.delete()
             }
         }.start()
     }
@@ -8896,6 +8900,8 @@ class MainActivity : Activity() {
                     throw IllegalArgumentException("Choose the RR3 data/events.dat.nct file.")
                 }
                 val size = transformUriToCache(uri, plainFile)
+                currentCareerPlainFile?.delete()
+                currentCareerPlainFile = plainFile
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerFile(plainFile.absolutePath))
                 if (!payload.optBoolean("ok")) {
                     throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
@@ -8911,7 +8917,7 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while inspecting this career file." }
             } finally {
-                plainFile.delete()
+                if (currentCareerPlainFile !== plainFile) plainFile.delete()
             }
         }.start()
     }
@@ -8932,16 +8938,10 @@ class MainActivity : Activity() {
             .mapNotNull { trackNames?.optString(it)?.takeIf(String::isNotBlank) }
             .distinct()
         val tierPayload = payload.optJSONArray("tiers")
-        careerAvailableEventTypes = buildSet {
-            for (index in 0 until (tierPayload?.length() ?: 0)) {
-                val tier = tierPayload?.optJSONObject(index) ?: continue
-                val events = tier.optJSONArray("eventItems") ?: continue
-                for (eventIndex in 0 until events.length()) {
-                    val event = events.optJSONObject(eventIndex) ?: continue
-                    add(event.optInt("type"))
-                }
-            }
-        }.toList().sorted()
+        val eventTypePayload = payload.optJSONArray("eventTypes")
+        careerAvailableEventTypes = (0 until (eventTypePayload?.length() ?: 0))
+            .mapNotNull { eventTypePayload?.optInt(it) }
+            .distinct().sorted()
         if (currentCareerEntry != null) {
             careerDetailsContainer.addView(
                 actionButton("Add a series from an existing event template") { showNewCareerSeriesDialog(series) },
@@ -8953,14 +8953,14 @@ class MainActivity : Activity() {
                 if (currentCareerEntry != null) {
                     "Series and tier names are resolved from RR3's English game-text files. Each tier lists its event records, with controls to add or remove individual events."
                 } else {
-                    "Search every decoded series and tier. The display is capped per group so large career files remain responsive."
+                    "All decoded series and tiers are searchable. Event details load only when a tier is opened, keeping the large career database responsive."
                 },
                 11,
                 UiPalette.textSubtle
             ),
             matchWrap(bottom = 7)
         )
-        val search = editBox("Search series, event/tier names, text keys or IDs", "", numeric = false)
+        val search = editBox("Search series, tier names, text keys or IDs", "", numeric = false)
         careerDetailsContainer.addView(search, matchWrap(bottom = 10))
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         careerDetailsContainer.addView(results, matchWrap())
@@ -8984,193 +8984,192 @@ class MainActivity : Activity() {
         target.removeAllViews()
         val query = rawQuery.trim().lowercase(Locale.ROOT)
         val maxRowsPerGroup = 120
-        val matchingSeries = (0 until (series?.length() ?: 0)).mapNotNull { index ->
-            series?.optJSONObject(index)
-        }.filter { item ->
+        val seriesItems = (0 until (series?.length() ?: 0)).mapNotNull { series?.optJSONObject(it) }
+        val seriesById = seriesItems.associateBy { it.optInt("id") }
+        val matchingSeries = seriesItems.filter { item ->
             Rr3EditorLogic.matchesTextQuery(
                 listOf(
                     item.optInt("id").toString(), item.optString("titleKey"),
                     item.optString("descriptionKey"), item.optString("titleText"),
                     item.optString("descriptionText"), item.optString("displayTitle"),
                     item.optString("displayDescription"), item.optInt("type").toString()
-                ),
-                query
+                ), query
             )
         }
         val seriesExpanded = preferences.getBoolean("career_series_results_expanded", true)
         target.addView(
-            actionButton(
-                (if (seriesExpanded) "▾  " else "▸  ") + "SERIES · ${matchingSeries.size} match(es)"
-            ) {
+            actionButton((if (seriesExpanded) "▾  " else "▸  ") + "SERIES · ${matchingSeries.size} match(es)") {
                 preferences.edit().putBoolean("career_series_results_expanded", !seriesExpanded).apply()
                 renderCareerSearchResults(rawQuery, series, tiers, target)
             },
             matchWrap(bottom = 7)
         )
         if (seriesExpanded) {
-        matchingSeries.take(maxRowsPerGroup).forEach { item ->
-            val title = item.optString("displayTitle").ifBlank { item.optString("titleText") }
-            val description = item.optString("displayDescription").ifBlank { item.optString("descriptionText") }
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(9), dp(10), dp(9))
-                background = rounded(UiPalette.surface, dp(9).toFloat())
-            }
-            target.addView(card, matchWrap(bottom = 6))
-            card.addView(text("${item.optInt("id")}  ·  $title", 13, UiPalette.text, bold = true), matchWrap())
-            card.addView(text(description.ifBlank { "No description string resolved" }, 11, UiPalette.textSecondary), matchWrap(top = 3))
-            val unresolved = !item.optBoolean("titleResolved", false) ||
-                (item.optString("descriptionKey").isNotBlank() && !item.optBoolean("descriptionResolved", false))
-            card.addView(
-                text(
-                    if (unresolved) "Readable fallback · type ${item.optInt("type")}" else "RR3 series · type ${item.optInt("type")}",
-                    9,
-                    UiPalette.textSubtle
-                ),
-                matchWrap(top = 3)
-            )
-            if (currentCareerEntry != null) {
-                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                actions.addView(
-                    compactActionButton("Rename") { showRenameCareerSeriesDialog(item) },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            matchingSeries.take(maxRowsPerGroup).forEach { item ->
+                val title = item.optString("displayTitle").ifBlank { item.optString("titleText") }
+                val description = item.optString("displayDescription").ifBlank { item.optString("descriptionText") }
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(UiPalette.surface, dp(9).toFloat())
+                }
+                target.addView(card, matchWrap(bottom = 6))
+                card.addView(text("${item.optInt("id")}  ·  $title", 13, UiPalette.text, bold = true), matchWrap())
+                card.addView(text(description.ifBlank { "No description string resolved" }, 11, UiPalette.textSecondary), matchWrap(top = 3))
+                val unresolved = !item.optBoolean("titleResolved", false) ||
+                    (item.optString("descriptionKey").isNotBlank() && !item.optBoolean("descriptionResolved", false))
+                card.addView(
+                    text(if (unresolved) "Readable fallback · type ${item.optInt("type")}" else "RR3 series · type ${item.optInt("type")}", 9, UiPalette.textSubtle),
+                    matchWrap(top = 3)
                 )
-                actions.addView(
-                    compactActionButton("Hide from game menu") { confirmHideCareerSeries(item) },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                )
-                card.addView(actions, matchWrap(top = 7))
-            }
-        }
-        if (matchingSeries.size > maxRowsPerGroup) {
-            target.addView(
-                text("Showing the first $maxRowsPerGroup of ${matchingSeries.size} matches. Refine the search to find a specific series.", 11, UiPalette.textSubtle),
-                matchWrap(top = 4)
-            )
-        }
-        }
-        val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { index ->
-            tiers?.optJSONObject(index)
-        }.filter { item ->
-            val eventTerms = buildList {
-                val eventItems = item.optJSONArray("eventItems")
-                for (eventIndex in 0 until (eventItems?.length() ?: 0)) {
-                    val event = eventItems?.optJSONObject(eventIndex) ?: continue
-                    add(event.optInt("id").toString())
-                    add(event.optInt("type").toString())
-                    add(careerEventTypeLabel(event.optInt("type")))
-                    add(event.optString("track"))
-                    add(event.optInt("laps").toString())
-                    add(event.optInt("fame").toString())
-                    add(event.optInt("reward").toString())
+                if (currentCareerEntry != null) {
+                    val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    actions.addView(
+                        compactActionButton("Rename") { showRenameCareerSeriesDialog(item) },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+                    )
+                    actions.addView(
+                        compactActionButton("Hide from game menu") { confirmHideCareerSeries(item) },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    card.addView(actions, matchWrap(top = 7))
                 }
             }
+            if (matchingSeries.size > maxRowsPerGroup) {
+                target.addView(text("Showing the first $maxRowsPerGroup of ${matchingSeries.size} matches. Refine the search to find a specific series.", 11, UiPalette.textSubtle), matchWrap(top = 4))
+            }
+        }
+        val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { tiers?.optJSONObject(it) }.filter { item ->
+            val parentSeries = seriesById[item.optInt("seriesId")]
+            val parentTitle = parentSeries?.optString("displayTitle").orEmpty()
+                .ifBlank { parentSeries?.optString("titleText").orEmpty() }
             Rr3EditorLogic.matchesTextQuery(
                 listOf(
                     item.optInt("id").toString(), item.optInt("seriesId").toString(),
                     item.optInt("cars").toString(), item.optInt("events").toString(),
                     item.optString("nameKey"), item.optString("displayKey"),
                     item.optString("nameText"), item.optString("displayText"),
-                    item.optString("displayName"), item.optString("displayTitle")
-                ) + eventTerms,
-                query
+                    item.optString("displayName"), item.optString("displayTitle"),
+                    parentTitle, parentSeries?.optString("titleKey").orEmpty()
+                ), query
             )
         }
         val tiersExpanded = preferences.getBoolean("career_tiers_results_expanded", true)
         target.addView(
-            actionButton(
-                (if (tiersExpanded) "▾  " else "▸  ") + "TIER STRUCTURE · ${matchingTiers.size} match(es)"
-            ) {
+            actionButton((if (tiersExpanded) "▾  " else "▸  ") + "TIER STRUCTURE · ${matchingTiers.size} match(es)") {
                 preferences.edit().putBoolean("career_tiers_results_expanded", !tiersExpanded).apply()
                 renderCareerSearchResults(rawQuery, series, tiers, target)
             },
             matchWrap(top = 12, bottom = 7)
         )
         if (tiersExpanded) {
-        matchingTiers.take(maxRowsPerGroup).forEach { item ->
-            val visibleNames = listOf(
-                item.optString("displayName"),
-                item.optString("displayTitle")
-            ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-            val tierLabel = visibleNames.ifBlank { "Unnamed tier" }
-            val seriesId = item.optInt("seriesId")
-            val tierId = item.optInt("id")
-            val tierCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(9), dp(10), dp(9))
-                background = rounded(UiPalette.surface, dp(9).toFloat())
-            }
-            target.addView(tierCard, matchWrap(bottom = 7))
-            tierCard.addView(
-                text(
-                    "$tierLabel\nTier $tierId · series $seriesId · " +
-                        "${item.optInt("cars")} allowed cars · ${item.optInt("events")} events",
-                    11,
-                    UiPalette.text,
-                    bold = true
-                ),
-                matchWrap()
-            )
-            if (currentCareerEntry != null) {
+            matchingTiers.take(maxRowsPerGroup).forEach { item ->
+                val visibleNames = listOf(item.optString("displayName"), item.optString("displayTitle"))
+                    .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                val tierLabel = visibleNames.ifBlank { "Unnamed tier" }
+                val seriesId = item.optInt("seriesId")
+                val tierId = item.optInt("id")
+                val parentSeries = seriesById[seriesId]
+                val parentTitle = parentSeries?.optString("displayTitle").orEmpty()
+                    .ifBlank { parentSeries?.optString("titleText").orEmpty() }
+                val tierCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(UiPalette.surface, dp(9).toFloat())
+                }
+                target.addView(tierCard, matchWrap(bottom = 7))
                 tierCard.addView(
-                    compactActionButton("＋  Add event") {
-                        showAddCareerEventDialog(seriesId, tierId)
-                    },
-                    matchWrap(top = 7, bottom = 5)
+                    text("$tierLabel\n$parentTitle · Tier $tierId · Series $seriesId · ${item.optInt("cars")} allowed cars · ${item.optInt("events")} events", 11, UiPalette.text, bold = true),
+                    matchWrap()
                 )
-            }
-            val eventItems = item.optJSONArray("eventItems")
-            if (eventItems == null || eventItems.length() == 0) {
-                tierCard.addView(
-                    text("No event records in this tier.", 11, UiPalette.textSubtle),
-                    matchWrap(top = 5)
-                )
-            } else {
-                for (eventIndex in 0 until eventItems.length()) {
-                    val event = eventItems.optJSONObject(eventIndex) ?: continue
-                    val eventId = event.optInt("id", -1)
-                    val eventType = event.optInt("type")
-                    val eventTrack = event.optString("track")
-                    val eventRow = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(9), dp(8), dp(9), dp(8))
-                        background = rounded(UiPalette.background, dp(8).toFloat())
-                    }
-                    tierCard.addView(eventRow, matchWrap(top = 5))
-                    eventRow.addView(
-                        text("Event $eventId  ·  $eventTrack", 12, UiPalette.text, bold = true),
-                        matchWrap()
+                if (currentCareerEntry != null) {
+                    tierCard.addView(
+                        compactActionButton("＋  Add event") { showAddCareerEventDialog(seriesId, tierId) },
+                        matchWrap(top = 7, bottom = 5)
                     )
-                    eventRow.addView(
-                        text(
-                            "${careerEventTypeLabel(eventType)} · ${event.optInt("laps")} laps · " +
-                                "Fame ${event.optInt("fame")} · Reward ${event.optInt("reward")}",
-                            10,
-                            UiPalette.textSecondary
-                        ),
-                        matchWrap(top = 3)
-                    )
-                    if (currentCareerEntry != null && eventId >= 0) {
-                        eventRow.addView(
-                            compactActionButton("Remove event") {
-                                confirmRemoveCareerEvent(seriesId, tierId, eventId, eventTrack)
-                            },
-                            matchWrap(top = 6)
-                        )
+                }
+                if (item.optInt("events") > 0) {
+                    val loadButton = compactActionButton("Show ${item.optInt("events")} event(s)") {
+                        loadCareerTierEvents(seriesId, tierId, tierCard, loadButton)
                     }
+                    tierCard.addView(loadButton, matchWrap(top = 5))
+                } else {
+                    tierCard.addView(text("No event records in this tier.", 11, UiPalette.textSubtle), matchWrap(top = 5))
                 }
             }
-        }
-        if (matchingTiers.size > maxRowsPerGroup) {
-            target.addView(
-                text("Showing the first $maxRowsPerGroup of ${matchingTiers.size} matches. Refine the search to find a specific tier.", 11, UiPalette.textSubtle),
-                matchWrap(top = 4)
-            )
-        }
+            if (matchingTiers.size > maxRowsPerGroup) {
+                target.addView(text("Showing the first $maxRowsPerGroup of ${matchingTiers.size} matches. Search by series name, tier name or ID to narrow the list.", 11, UiPalette.textSubtle), matchWrap(top = 4))
+            }
         }
         if (matchingSeries.isEmpty() && matchingTiers.isEmpty()) {
             target.addView(text("No series or tiers match this search.", 12, UiPalette.textSubtle), matchWrap())
         }
+    }
+
+    private fun loadCareerTierEvents(
+        seriesId: Int,
+        tierId: Int,
+        tierCard: LinearLayout,
+        it: TextView?
+    ) {
+        val source = currentCareerPlainFile
+        if (source == null || !source.isFile) {
+            careerInspectorStatus.text = "The decoded events.dat cache is no longer available. Reload Career data and try again."
+            return
+        }
+        it?.isEnabled = false
+        it?.text = "Loading events…"
+        Thread {
+            try {
+                val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
+                if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not load this tier's events."))
+                val events = payload.optJSONArray("eventItems") ?: org.json.JSONArray()
+                runOnUiThread {
+                    it?.let { button -> tierCard.removeView(button) }
+                    if (events.length() == 0) {
+                        tierCard.addView(text("No event records in this tier.", 11, UiPalette.textSubtle), matchWrap(top = 5))
+                    } else {
+                        for (eventIndex in 0 until events.length()) {
+                            val event = events.optJSONObject(eventIndex) ?: continue
+                            val eventId = event.optInt("id", -1)
+                            val eventType = event.optInt("type")
+                            val eventTrack = event.optString("track")
+                            val eventRow = LinearLayout(this).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setPadding(dp(9), dp(8), dp(9), dp(8))
+                                background = rounded(UiPalette.background, dp(8).toFloat())
+                            }
+                            tierCard.addView(eventRow, matchWrap(top = 5))
+                            eventRow.addView(text("Event $eventId  ·  $eventTrack", 12, UiPalette.text, bold = true), matchWrap())
+                            eventRow.addView(
+                                text("${careerEventTypeLabel(eventType)} · ${event.optInt("laps")} laps · Fame ${event.optInt("fame")} · Reward ${event.optInt("reward")}", 10, UiPalette.textSecondary),
+                                matchWrap(top = 3)
+                            )
+                            if (currentCareerEntry != null && eventId >= 0) {
+                                eventRow.addView(
+                                    compactActionButton("Remove event") {
+                                        confirmRemoveCareerEvent(seriesId, tierId, eventId, eventTrack)
+                                    },
+                                    matchWrap(top = 6)
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    it?.isEnabled = true
+                    it?.text = "Retry loading events"
+                    careerInspectorStatus.text = error.message ?: "Could not load tier events."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    it?.isEnabled = true
+                    it?.text = "Retry loading events"
+                    careerInspectorStatus.text = "Android ran out of memory while loading this tier's events."
+                }
+            }
+        }.start()
     }
 
     private fun recentFiles(): List<JSONObject> {
