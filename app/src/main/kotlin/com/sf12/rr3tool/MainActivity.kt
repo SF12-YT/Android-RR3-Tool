@@ -476,6 +476,8 @@ class MainActivity : Activity() {
     private var selectedLiveryBytes: ByteArray? = null
     private var selectedLiveryOriginalBytes: ByteArray? = null
     private val stagedLiveryDepotUpdates = linkedMapOf<String, Pair<GameDataFile, ByteArray>>()
+    private var stagedLiveryDepotIdentity: String? = null
+    private var restoredLiveryStage = false
     private lateinit var liverySaveButton: TextView
     private lateinit var liveryDiscardButton: TextView
     private var selectedLiveryArray: org.json.JSONArray? = null
@@ -2646,6 +2648,7 @@ class MainActivity : Activity() {
     }
     private fun renderGameFiles() {
         if (!::gameFilesContainer.isInitialized) return
+        restoreStagedLiveryChangesIfNeeded()
         if (::careerIndexedFilesContainer.isInitialized) renderCareerIndexedChoices()
         if (::trackIndexedFilesContainer.isInitialized) renderTrackIndexedChoices()
         gameFilesContainer.removeAllViews()
@@ -3364,9 +3367,122 @@ class MainActivity : Activity() {
         }
         dialog.show()
     }
+    private fun currentLiveryDepotIdentity(): String {
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val root = preferences.getString("game_data_root_dir", "") ?: ""
+        return "$backend|$root"
+    }
+
+    private fun liveryStageDirectory(): File = File(filesDir, "rr3_livery_staging")
+
+    private fun liveryStageSha256(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    private fun persistStagedLiveryChanges() {
+        val identity = stagedLiveryDepotIdentity ?: currentLiveryDepotIdentity()
+        val directory = liveryStageDirectory()
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw IllegalStateException("Could not create persistent staged-livery storage.")
+        }
+        val items = org.json.JSONArray()
+        stagedLiveryDepotUpdates.values.forEachIndexed { index, pair ->
+            val (entry, bytes) = pair
+            val fileName = "staged_$index.bin"
+            val target = File(directory, fileName)
+            val temporary = File(directory, "$fileName.tmp")
+            FileOutputStream(temporary).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            if (target.exists() && !target.delete()) throw IllegalStateException("Could not replace a staged livery snapshot.")
+            if (!temporary.renameTo(target)) throw IllegalStateException("Could not publish a staged livery snapshot.")
+            items.put(
+                JSONObject()
+                    .put("path", entry.relativePath)
+                    .put("file", fileName)
+                    .put("bytes", bytes.size)
+                    .put("sha256", liveryStageSha256(bytes))
+            )
+        }
+        val manifest = JSONObject()
+            .put("schema", 1)
+            .put("depotIdentity", identity)
+            .put("updatedAt", System.currentTimeMillis())
+            .put("files", items)
+        val temporary = File(directory, "manifest.json.tmp")
+        val target = File(directory, "manifest.json")
+        FileOutputStream(temporary).use { output ->
+            output.write(manifest.toString().toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
+        if (target.exists() && !target.delete()) throw IllegalStateException("Could not replace the staged-livery manifest.")
+        if (!temporary.renameTo(target)) throw IllegalStateException("Could not publish the staged-livery manifest.")
+    }
+
+    private fun restoreStagedLiveryChangesIfNeeded() {
+        if (restoredLiveryStage || indexedGameFiles.isEmpty()) return
+        restoredLiveryStage = true
+        val directory = liveryStageDirectory()
+        val manifestFile = File(directory, "manifest.json")
+        if (!manifestFile.isFile) return
+        try {
+            val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
+            if (manifest.optInt("schema") != 1) throw IllegalStateException("Unsupported staged-livery session format.")
+            stagedLiveryDepotIdentity = manifest.optString("depotIdentity")
+            val files = manifest.optJSONArray("files") ?: org.json.JSONArray()
+            var restored = 0
+            val missing = mutableListOf<String>()
+            for (index in 0 until files.length()) {
+                val item = files.optJSONObject(index) ?: continue
+                val relativePath = item.optString("path")
+                val entry = indexedGameFiles.firstOrNull { it.relativePath.equals(relativePath, ignoreCase = true) }
+                val stageFile = File(directory, item.optString("file"))
+                if (entry == null || !stageFile.isFile) {
+                    missing += relativePath
+                    continue
+                }
+                val bytes = stageFile.readBytes()
+                if (bytes.size != item.optInt("bytes") || liveryStageSha256(bytes) != item.optString("sha256")) {
+                    throw IllegalStateException("A saved staged file failed its integrity check: $relativePath")
+                }
+                val key = relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                stagedLiveryDepotUpdates[key] = entry to bytes
+                restored++
+            }
+            if (restored > 0) {
+                liverySaveButton.isEnabled = true
+                liveryDiscardButton.isEnabled = true
+                val depotChanged = stagedLiveryDepotIdentity != currentLiveryDepotIdentity()
+                liveryStatus.text = buildString {
+                    append("Restored ").append(restored).append(" staged livery file(s) from the previous app session.")
+                    if (depotChanged) append(" The selected depot differs from the one these edits belong to; saving is blocked until you select the original depot.")
+                    if (missing.isNotEmpty()) append(" Missing indexed file(s): ").append(missing.joinToString())
+                }
+            }
+        } catch (error: Exception) {
+            liverySaveButton.isEnabled = false
+            liveryDiscardButton.isEnabled = true
+            liveryStatus.text = "Saved livery session needs attention: " + (error.message ?: "integrity check failed") +
+                " You can discard the saved session."
+        }
+    }
+
+    private fun clearPersistedLiveryChanges() {
+        liveryStageDirectory().deleteRecursively()
+        stagedLiveryDepotIdentity = null
+        restoredLiveryStage = true
+    }
+
     private fun stageLiveryDepotUpdate(entry: GameDataFile, bytes: ByteArray) {
+        val identity = currentLiveryDepotIdentity()
+        if (stagedLiveryDepotIdentity != null && stagedLiveryDepotIdentity != identity) {
+            throw IllegalStateException("Staged livery edits belong to a different RR3 depot. Select that depot or discard the previous session first.")
+        }
+        stagedLiveryDepotIdentity = identity
         val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
         stagedLiveryDepotUpdates[key] = entry to bytes.copyOf()
+        persistStagedLiveryChanges()
     }
 
     private fun stageLiveryAssetListUpdate(
@@ -3387,6 +3503,10 @@ class MainActivity : Activity() {
             liveryStatus.text = "There are no staged livery changes to save."
             return
         }
+        if (stagedLiveryDepotIdentity != null && stagedLiveryDepotIdentity != currentLiveryDepotIdentity()) {
+            liveryStatus.text = "These staged edits belong to a different RR3 depot. Re-select that depot or discard the saved session."
+            return
+        }
         val updates = stagedLiveryDepotUpdates.values.map { it.first to it.second.copyOf() }
         liverySaveButton.isEnabled = false
         liveryDiscardButton.isEnabled = false
@@ -3399,6 +3519,7 @@ class MainActivity : Activity() {
                 )
                 runOnUiThread {
                     stagedLiveryDepotUpdates.clear()
+                    clearPersistedLiveryChanges()
                     selectedLiveryOriginalBytes = selectedLiveryBytes?.copyOf()
                     liverySaveButton.isEnabled = false
                     liveryDiscardButton.isEnabled = false
@@ -3431,6 +3552,7 @@ class MainActivity : Activity() {
     private fun discardStagedLiveryChanges() {
         if (stagedLiveryDepotUpdates.isEmpty()) return
         stagedLiveryDepotUpdates.clear()
+        clearPersistedLiveryChanges()
         val original = selectedLiveryOriginalBytes
         if (original != null) {
             selectedLiveryBytes = original.copyOf()
