@@ -8109,6 +8109,186 @@ class MainActivity : Activity() {
         return Rr3Localization.buildEnglishLookup(keys, values)
     }
 
+    private fun careerEventTypeLabel(type: Int): String = when (type) {
+        0 -> "Elimination"
+        1 -> "Head-to-head"
+        2 -> "Cup"
+        4 -> "Endurance"
+        7 -> "Speed record"
+        else -> "Event type $type"
+    }
+
+    private fun showAddCareerEventDialog(seriesId: Int, tierId: Int) {
+        val entry = currentCareerEntry ?: run {
+            careerInspectorStatus.text = "The indexed events.dat file is not available for editing."
+            return
+        }
+        if (careerTrackNames.isEmpty() || careerAvailableEventTypes.isEmpty()) {
+            careerInspectorStatus.text = "No track or event templates are available in the loaded career database."
+            return
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val typeSpinner = Spinner(this)
+        val typeAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            careerAvailableEventTypes.map { "${careerEventTypeLabel(it)} · $it" }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        typeSpinner.adapter = typeAdapter
+        body.addView(text("EVENT TYPE", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        body.addView(typeSpinner, matchWrap(bottom = 10))
+
+        val trackSpinner = Spinner(this)
+        val trackAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            careerTrackNames
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        trackSpinner.adapter = trackAdapter
+        body.addView(text("TRACK", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        body.addView(trackSpinner, matchWrap(bottom = 10))
+
+        body.addView(
+            text("Optional event values. Enter 0 for laps or -1 for fame/reward to keep the selected type's template value.", 11, UiPalette.textSubtle),
+            matchWrap(bottom = 8)
+        )
+        body.addView(text("LAPS", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        val lapsInput = editBox("0 = keep template", "0", numeric = true)
+        body.addView(lapsInput, matchWrap(bottom = 8))
+        body.addView(text("FAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        val fameInput = editBox("-1 = keep template", "-1", numeric = true)
+        body.addView(fameInput, matchWrap(bottom = 8))
+        body.addView(text("REWARD", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        val rewardInput = editBox("-1 = keep template", "-1", numeric = true)
+        body.addView(rewardInput, matchWrap(bottom = 8))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Add event to tier $tierId")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Add event", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val type = careerAvailableEventTypes.getOrNull(typeSpinner.selectedItemPosition)
+                val track = careerTrackNames.getOrNull(trackSpinner.selectedItemPosition)
+                val laps = lapsInput.text.toString().trim().toIntOrNull()
+                val fame = fameInput.text.toString().trim().toIntOrNull()
+                val reward = rewardInput.text.toString().trim().toIntOrNull()
+                when {
+                    type == null -> careerInspectorStatus.text = "Choose an event type."
+                    track.isNullOrBlank() -> careerInspectorStatus.text = "Choose a track."
+                    laps == null || laps < 0 -> careerInspectorStatus.text = "Laps must be zero or a positive whole number."
+                    fame == null || fame < -1 -> careerInspectorStatus.text = "Fame must be -1 or a non-negative whole number."
+                    reward == null || reward < -1 -> careerInspectorStatus.text = "Reward must be -1 or a non-negative whole number."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerEventPackage(
+                            entry, seriesId, tierId, eventId = -1,
+                            eventType = type, track = track,
+                            laps = laps, fame = fame, reward = reward
+                        )
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmRemoveCareerEvent(seriesId: Int, tierId: Int, eventId: Int, track: String) {
+        val entry = currentCareerEntry ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Remove this event?")
+            .setMessage(
+                "Remove event $eventId (${track.ifBlank { "unknown track" }}) from tier $tierId? " +
+                    "Only this event record will be removed. The series and its other events will remain."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove event") { _, _ ->
+                runCareerEventPackage(
+                    entry, seriesId, tierId, eventId = eventId,
+                    eventType = 0, track = "", laps = 0, fame = -1, reward = -1
+                )
+            }
+            .show()
+    }
+
+    private fun runCareerEventPackage(
+        entry: GameDataFile,
+        seriesId: Int,
+        tierId: Int,
+        eventId: Int,
+        eventType: Int,
+        track: String,
+        laps: Int,
+        fame: Int,
+        reward: Int
+    ) {
+        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        if (!path.endsWith("data/events.dat.nct")) {
+            careerInspectorStatus.text = "Career event editing requires the indexed data/events.dat.nct file."
+            return
+        }
+        careerInspectorStatus.text = if (eventId >= 0) "Preparing to remove event $eventId…" else
+            "Preparing the new event for tier $tierId…"
+        Thread {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-career-event-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-career-event-assets", true, false)
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
+                val result = JSONObject(
+                    NativeBridge.nativeEditRr3CareerEventPackage(
+                        workspaceDir.absolutePath,
+                        staged.second,
+                        seriesId,
+                        tierId,
+                        eventId,
+                        eventType,
+                        track,
+                        laps,
+                        fame,
+                        reward,
+                        output.absolutePath
+                    )
+                )
+                if (!result.optBoolean("ok")) {
+                    throw IllegalStateException(result.optString("error", "The RR3 Career event editor failed."))
+                }
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(
+                    output,
+                    "Career Event Editor",
+                    expected
+                )
+                runOnUiThread {
+                    careerInspectorStatus.text =
+                        result.optString("report").ifBlank { "Career event updated." } +
+                            "\nVerified ${written.size} depot file(s)."
+                    indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }
+                        ?.let { inspectCareerGameFile(it, forceReload = true) }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    careerInspectorStatus.text = error.message ?: "Could not update the Career event."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    careerInspectorStatus.text =
+                        "Android ran out of memory while preparing the event edit. No depot files were deliberately modified."
+                }
+            } finally {
+                workspace?.deleteRecursively()
+                output.deleteRecursively()
+            }
+        }.start()
+    }
+
     private fun runCareerSeriesPackage(
         entry: GameDataFile,
         seriesId: Int,
