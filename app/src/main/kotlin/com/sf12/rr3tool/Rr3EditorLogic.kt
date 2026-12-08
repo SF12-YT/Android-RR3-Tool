@@ -26,18 +26,24 @@ internal object Rr3EditorLogic {
             )
         )
 
-    fun matchesVehicleQuery(item: VehicleDonorSortKey<*>, rawQuery: String): Boolean {
+    fun matchesTextQuery(fields: Iterable<String>, rawQuery: String): Boolean {
         val tokens = rawQuery.trim().lowercase(Locale.ROOT).split(Regex("\\s+"))
             .filter { it.isNotBlank() }
         if (tokens.isEmpty()) return true
-        val fields = listOf(
-            item.brand,
-            vehicleYear(item.displayName)?.toString().orEmpty(),
-            item.displayName,
-            item.relativePath
-        ).map { it.lowercase(Locale.ROOT) }
-        return tokens.all { token -> fields.any { it.contains(token) } }
+        val normalizedFields = fields.map { it.lowercase(Locale.ROOT) }.toList()
+        return tokens.all { token -> normalizedFields.any { it.contains(token) } }
     }
+
+    fun matchesVehicleQuery(item: VehicleDonorSortKey<*>, rawQuery: String): Boolean =
+        matchesTextQuery(
+            listOf(
+                item.brand,
+                vehicleYear(item.displayName)?.toString().orEmpty(),
+                item.displayName,
+                item.relativePath
+            ),
+            rawQuery
+        )
 
     fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
