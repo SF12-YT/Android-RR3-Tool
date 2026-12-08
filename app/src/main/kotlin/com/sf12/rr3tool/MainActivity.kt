@@ -1114,7 +1114,7 @@ class MainActivity : Activity() {
         )
         careerCard.addView(
             text(
-                "Open data/events.dat.nct here to inspect its RRCE career structure, including tracks, series, tiers and event counts. Use Data Editor to edit the supported career fields and rebuild the file.",
+                "Inspect the RRCE career structure and resolve the names RR3 displays. Rename or add a series using explicit in-game text, or hide a series from Career pages without deleting referenced records.",
                 13,
                 UiPalette.textMuted
             ),
@@ -1146,7 +1146,7 @@ class MainActivity : Activity() {
         )
         trackCard.addView(
             text(
-                "Open a Tracks/data/*.bin.nct file to read its track ID, display name, track folder, layout, time of day and country. This is a read-only inspection tool.",
+                "Inspect track records, change their in-game display name, or add a new track from a donor. Name changes also update RR3's localized game-text files.",
                 13,
                 UiPalette.textMuted
             ),
@@ -6751,8 +6751,7 @@ class MainActivity : Activity() {
         } else ""
         val entries = allEntries.filter { entry ->
             val cachedName = indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)].orEmpty()
-            query.isEmpty() || listOf(cachedName, entry.name, entry.relativePath)
-                .any { it.lowercase(Locale.ROOT).contains(query) }
+            Rr3EditorLogic.matchesTextQuery(listOf(cachedName, entry.name, entry.relativePath), query)
         }
         val listExpanded = preferences.getBoolean("track_indexed_files_expanded", true)
         trackIndexedFilesContainer.addView(
@@ -6766,17 +6765,15 @@ class MainActivity : Activity() {
             matchWrap(bottom = 7)
         )
         if (!listExpanded) return
-        val pendingNameLabels = mutableListOf<Pair<GameDataFile, TextView>>()
+        val pendingNameLabels = mutableListOf<Pair<GameDataFile, TextView?>>()
         if (entries.isEmpty()) {
             val message = if (allEntries.isEmpty()) {
                 "No indexed track data files were found. Load a custom track file or re-index the depot."
             } else {
-                "No tracks match this search. Clear the filter to see all ${allEntries.size} indexed track(s)."
+                "No tracks match this search yet. RR3 Tool is resolving in-game names; clear the filter to see all ${allEntries.size} indexed track(s)."
             }
             trackIndexedFilesContainer.addView(text(message, 11, UiPalette.textSubtle), matchWrap())
-            return
-        }
-        for (entry in entries) {
+        } else for (entry in entries) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(11), dp(9), dp(11), dp(9))
@@ -6804,6 +6801,13 @@ class MainActivity : Activity() {
                 matchWrap(top = 6)
             )
         }
+        if (query.isNotEmpty()) {
+            val queued = pendingNameLabels.map { it.first.relativePath.lowercase(Locale.ROOT) }.toSet()
+            allEntries.filter { entry ->
+                val key = entry.relativePath.lowercase(Locale.ROOT)
+                key !in indexedTrackNameCache && key !in queued
+            }.forEach { pendingNameLabels.add(it to null) }
+        }
         val toLoad = pendingNameLabels.filter {
             trackNameLoadsInProgress.add(it.first.relativePath.lowercase(Locale.ROOT))
         }
@@ -6820,8 +6824,11 @@ class MainActivity : Activity() {
                     toLoad.forEach { trackNameLoadsInProgress.remove(it.first.relativePath.lowercase(Locale.ROOT)) }
                     resolved.forEach { (key, label, value) ->
                         indexedTrackNameCache[key] = value
-                        if (label.parent != null) label.text = value
+                        if (label?.parent != null) label.text = value
                     }
+                    if (::trackIndexedSearch.isInitialized &&
+                        !trackIndexedSearch.text.isNullOrBlank() && resolved.isNotEmpty()
+                    ) renderTrackIndexedChoices()
                 }
             }.start()
         }
@@ -6865,7 +6872,7 @@ class MainActivity : Activity() {
     private fun showTrackRenameDialog(entry: GameDataFile, payload: JSONObject) {
         val oldName = payload.optString("name")
         val input = editBox("In-game track name", oldName, numeric = false)
-        val dialog = AlertDialog.Builder(this).setTitle("Rename track in game")
+        val dialog = AlertDialog.Builder(this).setTitle("Edit in-game track name")
             .setMessage("This updates the track record and its linked RR3 English game-text entry. The track ID and layout stay unchanged.")
             .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
         dialog.setOnShowListener {
@@ -6904,6 +6911,57 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun <T> showSearchableChoiceDialog(
+        title: String,
+        queryHint: String,
+        choices: List<T>,
+        displayLabel: (T) -> String,
+        searchFields: (T) -> List<String>,
+        onSelected: (T) -> Unit
+    ) {
+        if (choices.isEmpty()) return
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        val search = editBox(queryHint, "", numeric = false)
+        val list = ListView(this)
+        body.addView(search, matchWrap(bottom = 7))
+        body.addView(list, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(380)
+        ))
+        var filtered = choices
+        val adapter = ArrayAdapter(
+            this, android.R.layout.simple_list_item_1,
+            filtered.map(displayLabel).toMutableList()
+        )
+        list.adapter = adapter
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setView(body).setNegativeButton("Cancel", null).create()
+        list.setOnItemClickListener { _, _, position, _ ->
+            val selected = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            onSelected(selected)
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                filtered = choices.filter {
+                    Rr3EditorLogic.matchesTextQuery(searchFields(it), s?.toString().orEmpty())
+                }
+                adapter.clear()
+                adapter.addAll(filtered.map(displayLabel))
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
     private fun showAddTrackDialog() {
         val files = indexedGameFiles.filter {
             val p = it.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
@@ -6931,13 +6989,24 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(4))
                     addView(text("Choose a donor. RR3 reuses its track model/layout while creating a new track ID and localized name.", 12, UiPalette.textMuted), matchWrap(bottom = 8))
                     addView(actionButton("Choose donor track") {
-                        AlertDialog.Builder(this@MainActivity).setTitle("Choose donor track")
-                            .setItems(donors.map { "${it.data.optString("name")} · ID ${it.data.optString("id")}" }.toTypedArray()) { _, i ->
-                                chosen = donors[i]; donorLabel.text = "${chosen!!.data.optString("name")} · ID ${chosen!!.data.optString("id")}"
-                                if (location.text.isNullOrBlank()) location.setText(chosen!!.data.optString("folder"))
-                                if (country.text.isNullOrBlank()) country.setText(chosen!!.data.optString("country"))
-                                if (time.text.isNullOrBlank()) time.setText(chosen!!.data.optString("time"))
-                            }.setNegativeButton("Cancel", null).show()
+                        showSearchableChoiceDialog(
+                            "Choose donor track",
+                            "Search in-game name, ID, folder or file",
+                            donors,
+                            { "${it.data.optString("name")} · ID ${it.data.optString("id")}" },
+                            {
+                                listOf(
+                                    it.data.optString("name"), it.data.optString("id"),
+                                    it.data.optString("folder"), it.entry.relativePath
+                                )
+                            }
+                        ) { selected ->
+                            chosen = selected
+                            donorLabel.text = "${selected.data.optString("name")} · ID ${selected.data.optString("id")}"
+                            if (location.text.isNullOrBlank()) location.setText(selected.data.optString("folder"))
+                            if (country.text.isNullOrBlank()) country.setText(selected.data.optString("country"))
+                            if (time.text.isNullOrBlank()) time.setText(selected.data.optString("time"))
+                        }
                     }, matchWrap(bottom = 4))
                     addView(donorLabel, matchWrap(bottom = 8)); addView(name, matchWrap(bottom = 7))
                     addView(location, matchWrap(bottom = 7)); addView(country, matchWrap(bottom = 7)); addView(time, matchWrap())
@@ -8015,14 +8084,25 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), dp(4))
             addView(text("A new series copies the event structure of an existing series. Its display title and description are written to the game's localized text tables; event/track IDs are not guessed.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
             addView(actionButton("Choose event template") {
-                AlertDialog.Builder(this@MainActivity).setTitle("Choose template series")
-                    .setItems(options.map {
+                showSearchableChoiceDialog(
+                    "Choose template series",
+                    "Search series name, description or ID",
+                    options,
+                    {
                         "${it.optString("titleText").ifBlank { it.optString("titleKey") }} · ID ${it.optInt("id")}"
-                    }.toTypedArray()) { _, index ->
-                        selectedTemplate = options[index].optInt("id")
-                        templateLabel.text = options[index].optString("titleText")
-                            .ifBlank { options[index].optString("titleKey") } + " · ID " + selectedTemplate
-                    }.setNegativeButton("Cancel", null).show()
+                    },
+                    {
+                        listOf(
+                            it.optString("titleText"), it.optString("titleKey"),
+                            it.optString("descriptionText"), it.optString("descriptionKey"),
+                            it.optInt("id").toString()
+                        )
+                    }
+                ) { selected ->
+                    selectedTemplate = selected.optInt("id")
+                    templateLabel.text = selected.optString("titleText")
+                        .ifBlank { selected.optString("titleKey") } + " · ID " + selectedTemplate
+                }
             }, matchWrap(bottom = 4))
             addView(templateLabel, matchWrap(bottom = 9))
             addView(title, matchWrap(bottom = 8))
@@ -8531,19 +8611,26 @@ class MainActivity : Activity() {
         val matchingSeries = (0 until (series?.length() ?: 0)).mapNotNull { index ->
             series?.optJSONObject(index)
         }.filter { item ->
-            query.isEmpty() || listOf(
-                item.optInt("id").toString(),
-                item.optString("titleKey"),
-                item.optString("descriptionKey"),
-                item.optString("titleText"),
-                item.optString("descriptionText"),
-                item.optInt("type").toString()
-            ).any { it.lowercase(Locale.ROOT).contains(query) }
+            Rr3EditorLogic.matchesTextQuery(
+                listOf(
+                    item.optInt("id").toString(), item.optString("titleKey"),
+                    item.optString("descriptionKey"), item.optString("titleText"),
+                    item.optString("descriptionText"), item.optInt("type").toString()
+                ),
+                query
+            )
         }
+        val seriesExpanded = preferences.getBoolean("career_series_results_expanded", true)
         target.addView(
-            text("SERIES · ${matchingSeries.size} match(es)", 11, UiPalette.accent, bold = true),
+            actionButton(
+                (if (seriesExpanded) "▾  " else "▸  ") + "SERIES · ${matchingSeries.size} match(es)"
+            ) {
+                preferences.edit().putBoolean("career_series_results_expanded", !seriesExpanded).apply()
+                renderCareerSearchResults(rawQuery, series, tiers, target)
+            },
             matchWrap(bottom = 7)
         )
+        if (seriesExpanded) {
         matchingSeries.take(maxRowsPerGroup).forEach { item ->
             val title = item.optString("titleText").ifBlank { item.optString("titleKey") }
             val description = item.optString("descriptionText").ifBlank { item.optString("descriptionKey") }
@@ -8578,20 +8665,29 @@ class MainActivity : Activity() {
                 matchWrap(top = 4)
             )
         }
+        }
         val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { index ->
             tiers?.optJSONObject(index)
         }.filter { item ->
-            query.isEmpty() || listOf(
-                item.optInt("id").toString(),
-                item.optInt("seriesId").toString(),
-                item.optInt("cars").toString(),
-                item.optInt("events").toString()
-            ).any { it.lowercase(Locale.ROOT).contains(query) }
+            Rr3EditorLogic.matchesTextQuery(
+                listOf(
+                    item.optInt("id").toString(), item.optInt("seriesId").toString(),
+                    item.optInt("cars").toString(), item.optInt("events").toString()
+                ),
+                query
+            )
         }
+        val tiersExpanded = preferences.getBoolean("career_tiers_results_expanded", true)
         target.addView(
-            text("TIER STRUCTURE · ${matchingTiers.size} match(es)", 11, UiPalette.accent, bold = true),
+            actionButton(
+                (if (tiersExpanded) "▾  " else "▸  ") + "TIER STRUCTURE · ${matchingTiers.size} match(es)"
+            ) {
+                preferences.edit().putBoolean("career_tiers_results_expanded", !tiersExpanded).apply()
+                renderCareerSearchResults(rawQuery, series, tiers, target)
+            },
             matchWrap(top = 12, bottom = 7)
         )
+        if (tiersExpanded) {
         matchingTiers.take(maxRowsPerGroup).forEach { item ->
             target.addView(
                 text(
@@ -8608,6 +8704,7 @@ class MainActivity : Activity() {
                 text("Showing the first $maxRowsPerGroup of ${matchingTiers.size} matches. Refine the search to find a specific tier.", 11, UiPalette.textSubtle),
                 matchWrap(top = 4)
             )
+        }
         }
         if (matchingSeries.isEmpty() && matchingTiers.isEmpty()) {
             target.addView(text("No series or tiers match this search.", 12, UiPalette.textSubtle), matchWrap())
