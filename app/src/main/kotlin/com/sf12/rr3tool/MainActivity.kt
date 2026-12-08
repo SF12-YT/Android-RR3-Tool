@@ -7586,6 +7586,170 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+    private fun readRr3EnglishTextLookup(): Map<String, String> {
+        val keyEntry = indexedFileByLeaf("gametext.txt") ?: return emptyMap()
+        val englishEntry = indexedFileByLeaf("text_en.txt") ?: return emptyMap()
+        fun lines(entry: GameDataFile): List<String> {
+            val source = readGameFile(entry)
+            val decoded = if (NativeBridge.nativeRr3TextIsPlain(source)) source else
+                NativeBridge.nativeTransformRr3Text(source)
+                    ?: throw IllegalStateException("Could not decode @@{entry.name} to resolve in-game names.")
+            return String(decoded, Charsets.UTF_8).split(Regex("\\r\\n|\\n|\\r"))
+        }
+        val keys = lines(keyEntry)
+        val values = lines(englishEntry)
+        val result = LinkedHashMap<String, String>()
+        for (index in 0 until minOf(keys.size, values.size)) {
+            val key = keys[index].removePrefix("\uFEFF").trim()
+            if (key.isNotEmpty()) result[key] = values[index].removePrefix("\uFEFF").trimEnd('\u0000')
+        }
+        return result
+    }
+
+    private fun runCareerSeriesPackage(
+        entry: GameDataFile,
+        seriesId: Int,
+        templateId: Int,
+        title: String,
+        description: String,
+        hideFromMenu: Boolean = false
+    ) {
+        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        if (!path.endsWith("data/events.dat.nct")) {
+            careerInspectorStatus.text = "Career name editing requires the indexed data/events.dat.nct file."
+            return
+        }
+        careerInspectorStatus.text = if (hideFromMenu) "Removing the series from standard Career pages…" else
+            "Preparing events.dat and the localized name files…"
+        Thread {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-series-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-series-assets", true, false)
+                workspace = staged.first
+                output.mkdirs()
+                val result = JSONObject(
+                    if (hideFromMenu) {
+                        NativeBridge.nativeHideRr3SeriesPackage(
+                            workspace.absolutePath, staged.second, seriesId, output.absolutePath
+                        )
+                    } else {
+                        NativeBridge.nativeBuildRr3SeriesPackage(
+                            workspace.absolutePath, staged.second, seriesId, templateId,
+                            title, description, output.absolutePath
+                        )
+                    }
+                )
+                if (!result.optBoolean("ok")) {
+                    throw IllegalStateException(result.optString("error", "The RR3 career-name operation failed."))
+                }
+                val written = writeDepotPackageFromDirectory(
+                    output, if (hideFromMenu) "Career Menu Editor" else "Career Name Editor"
+                )
+                runOnUiThread {
+                    careerInspectorStatus.text =
+                        result.optString("report").ifBlank { "Career names updated." } +
+                            "\nVerified @@{written.size} depot file(s)."
+                    indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }
+                        ?.let { inspectCareerGameFile(it) }
+                }
+            } catch (error: Exception) {
+                runOnUiThread { careerInspectorStatus.text = error.message ?: "Could not update the Career names." }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while preparing the Career edit. The depot was not deliberately modified." }
+            } finally {
+                workspace?.deleteRecursively()
+                output.deleteRecursively()
+            }
+        }.start()
+    }
+
+    private fun showNewCareerSeriesDialog(series: org.json.JSONArray?) {
+        val entry = currentCareerEntry ?: return
+        val options = (0 until (series?.length() ?: 0)).mapNotNull { series?.optJSONObject(it) }
+        if (options.isEmpty()) {
+            careerInspectorStatus.text = "No existing series are available to use as an event template."
+            return
+        }
+        var selectedTemplate: Int? = null
+        val templateLabel = text("No template selected", 11, UiPalette.textMuted)
+        val title = editBox("Name shown in RR3", "", numeric = false)
+        val description = editBox("Description shown in RR3", "", numeric = false)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+            addView(text("A new series copies the event structure of an existing series. Its display title and description are written to the game's localized text tables; event/track IDs are not guessed.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
+            addView(actionButton("Choose event template") {
+                AlertDialog.Builder(this@MainActivity).setTitle("Choose template series")
+                    .setItems(options.map {
+                        "@@{it.optString("titleText").ifBlank { it.optString("titleKey") }} · ID @@{it.optInt("id")}"
+                    }.toTypedArray()) { _, index ->
+                        selectedTemplate = options[index].optInt("id")
+                        templateLabel.text = options[index].optString("titleText")
+                            .ifBlank { options[index].optString("titleKey") } + " · ID " + selectedTemplate
+                    }.setNegativeButton("Cancel", null).show()
+            }, matchWrap(bottom = 4))
+            addView(templateLabel, matchWrap(bottom = 9))
+            addView(title, matchWrap(bottom = 8))
+            addView(description, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Add a Career series")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Create series", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val template = selectedTemplate
+                val name = title.text.toString().trim()
+                val desc = description.text.toString().trim()
+                if (template == null) { careerInspectorStatus.text = "Choose an event template first."; return@setOnClickListener }
+                if (name.isBlank()) { careerInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
+                dialog.dismiss()
+                runCareerSeriesPackage(entry, -1, template, name, desc)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showRenameCareerSeriesDialog(item: JSONObject) {
+        val entry = currentCareerEntry ?: return
+        val title = editBox("Name shown in RR3", item.optString("titleText").ifBlank { item.optString("titleKey") }, numeric = false)
+        val description = editBox("Description shown in RR3", item.optString("descriptionText").ifBlank { item.optString("descriptionKey") }, numeric = false)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+            addView(text("These are the resolved English display strings referenced by this series. The series ID, tiers and event structure remain unchanged.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
+            addView(title, matchWrap(bottom = 8))
+            addView(description, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Rename Career series")
+            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Save names", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = title.text.toString().trim()
+                val desc = description.text.toString().trim()
+                if (name.isBlank() && desc.isBlank()) { careerInspectorStatus.text = "Enter a series title or description."; return@setOnClickListener }
+                dialog.dismiss()
+                val id = item.optInt("id")
+                runCareerSeriesPackage(entry, id, id, name, desc)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmHideCareerSeries(item: JSONObject) {
+        val entry = currentCareerEntry ?: return
+        val id = item.optInt("id")
+        val display = item.optString("titleText").ifBlank { item.optString("titleKey") }
+        AlertDialog.Builder(this)
+            .setTitle("Remove $display from Career?")
+            .setMessage("This removes the series from standard Career menu pages. The underlying series, tier and event records remain in events.dat so their IDs and other game references are retained. It does not delete the records outright.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove from menu") { _, _ ->
+                runCareerSeriesPackage(entry, id, id, "", "", hideFromMenu = true)
+            }
+            .show()
+    }
+
     private fun inspectCareerGameFile(entry: GameDataFile) {
         careerInspectorStatus.text = "Streaming and inspecting ${entry.relativePath}…"
         Thread {
@@ -7609,7 +7773,17 @@ class MainActivity : Activity() {
                 if (!payload.optBoolean("ok")) {
                     throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
                 }
+                val names = runCatching { readRr3EnglishTextLookup() }.getOrDefault(emptyMap())
+                val seriesItems = payload.optJSONArray("series")
+                for (index in 0 until (seriesItems?.length() ?: 0)) {
+                    val item = seriesItems?.optJSONObject(index) ?: continue
+                    item.put("titleText", names[item.optString("titleKey")].orEmpty())
+                    item.put("descriptionText", names[item.optString("descriptionKey")].orEmpty())
+                }
                 runOnUiThread {
+                    currentCareerEntry = entry.takeIf {
+                        it.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
+                    }
                     renderCareerDetails(entry.name, size.toInt(), payload)
                     careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes)."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
@@ -7945,6 +8119,7 @@ class MainActivity : Activity() {
                     throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
                 }
                 runOnUiThread {
+                    currentCareerEntry = null
                     renderCareerDetails(name, size.toInt(), payload)
                     careerInspectorStatus.text = "Inspected $name (${size} bytes)."
                     openToolFullScreen("Career Inspector · $name", careerInspectorStatus, careerDetailsContainer)
@@ -7969,9 +8144,20 @@ class MainActivity : Activity() {
             UiPalette.text
         )
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
+        val series = payload.optJSONArray("series")
+        if (currentCareerEntry != null) {
+            careerDetailsContainer.addView(
+                actionButton("Add a series from an existing event template") { showNewCareerSeriesDialog(series) },
+                matchWrap(bottom = 10)
+            )
+        }
         careerDetailsContainer.addView(
             text(
-                "Search every decoded series and tier. The display is capped per group so large career files remain responsive.",
+                if (currentCareerEntry != null) {
+                    "Series names below are resolved from RR3's English game-text files. Rename a series or remove it from standard Career pages without guessing text keys."
+                } else {
+                    "Search every decoded series and tier. The display is capped per group so large career files remain responsive."
+                },
                 11,
                 UiPalette.textSubtle
             ),
@@ -7981,7 +8167,6 @@ class MainActivity : Activity() {
         careerDetailsContainer.addView(search, matchWrap(bottom = 10))
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         careerDetailsContainer.addView(results, matchWrap())
-        val series = payload.optJSONArray("series")
         val tiers = payload.optJSONArray("tiers")
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -8009,6 +8194,8 @@ class MainActivity : Activity() {
                 item.optInt("id").toString(),
                 item.optString("titleKey"),
                 item.optString("descriptionKey"),
+                item.optString("titleText"),
+                item.optString("descriptionText"),
                 item.optInt("type").toString()
             ).any { it.lowercase(Locale.ROOT).contains(query) }
         }
@@ -8017,9 +8204,32 @@ class MainActivity : Activity() {
             matchWrap(bottom = 7)
         )
         matchingSeries.take(maxRowsPerGroup).forEach { item ->
-            val row = "${item.optInt("id")}  ·  ${item.optString("titleKey")}\n" +
-                "${item.optString("descriptionKey")}  ·  type ${item.optInt("type")}"
-            target.addView(text(row, 11, UiPalette.text), matchWrap(bottom = 5))
+            val title = item.optString("titleText").ifBlank { item.optString("titleKey") }
+            val description = item.optString("descriptionText").ifBlank { item.optString("descriptionKey") }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                background = rounded(UiPalette.surface, dp(9).toFloat())
+            }
+            target.addView(card, matchWrap(bottom = 6))
+            card.addView(text("${item.optInt("id")}  ·  $title", 13, UiPalette.text, bold = true), matchWrap())
+            card.addView(text(description.ifBlank { "No description string resolved" }, 11, UiPalette.textSecondary), matchWrap(top = 3))
+            card.addView(
+                text("${item.optString("titleKey")}  ·  ${item.optString("descriptionKey")}  ·  type ${item.optInt("type")}", 9, UiPalette.textSubtle),
+                matchWrap(top = 3)
+            )
+            if (currentCareerEntry != null) {
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(
+                    compactActionButton("Rename") { showRenameCareerSeriesDialog(item) },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+                )
+                actions.addView(
+                    compactActionButton("Remove from menu") { confirmHideCareerSeries(item) },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                card.addView(actions, matchWrap(top = 7))
+            }
         }
         if (matchingSeries.size > maxRowsPerGroup) {
             target.addView(
