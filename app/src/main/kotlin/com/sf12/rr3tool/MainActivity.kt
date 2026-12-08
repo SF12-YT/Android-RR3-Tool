@@ -6955,7 +6955,7 @@ class MainActivity : Activity() {
         updateCarHistoryButtons()
         updateCarEditorDirtyStatus()
         carFieldsContainer.addView(
-            actionButton("Build modified car file") { buildCarEditorOutput() },
+            actionButton(if (currentCarEntry != null) "Save changes to depot" else "Build and export") { buildCarEditorOutput() },
             matchWrap(top = 8)
         )
     }
@@ -7014,7 +7014,7 @@ class MainActivity : Activity() {
         carEditorStatus.text = if (changed == 0) {
             "Loaded $currentCarName · No unsaved changes."
         } else {
-            "$changed unsaved field change(s) · Build modified car file to export."
+            "$changed unsaved field change(s) · ${if (currentCarEntry != null) "Save changes to depot" else "Build and export"} when ready."
         }
     }
 
@@ -8375,7 +8375,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val buildButton = actionButton("Build and export") { buildAction() }
+            val buildButton = actionButton(if (sourceEntry != null) "Save changes to depot" else "Build and export") { buildAction() }
             val closeButton = actionButton("Close editor") { closeEditor() }
             actions.addView(buildButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
@@ -9019,7 +9019,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val buildButton = actionButton("Build and export") { }
+        val buildButton = actionButton(if (sourceEntry != null) "Save changes to depot" else "Build and export") { }
         val closeButton = actionButton("Close editor") {
             closeDataEditorAction?.invoke()
         }
