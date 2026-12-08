@@ -5998,19 +5998,29 @@ class MainActivity : Activity() {
         }
         val indexedSource = currentCamTweaksEntry
         if (indexedSource != null) {
-            try {
-                writeIndexedDepotFilesAtomically(
-                    listOf(indexedSource to edited),
-                    "Camera Tweaks",
-                    camTweaksInputs.keys.map { "offset:$it" }
-                )
-                currentCamTweaksOriginal = edited.copyOf()
-                currentCamTweaksWorking = edited.copyOf()
-                camTweaksStatus.text =
-                    "Saved and verified \${indexedSource.relativePath} directly in the RR3 depot. Car transforms and trailing bytes were retained."
-            } catch (error: Exception) {
-                camTweaksStatus.text = error.message ?: "Could not save camTweaks.dat to the depot."
-            }
+            camTweaksSaveButton.isEnabled = false
+            camTweaksStatus.text = "Saving camTweaks.dat to the indexed RR3 depot…"
+            Thread {
+                try {
+                    writeIndexedDepotFilesAtomically(
+                        listOf(indexedSource to edited),
+                        "Camera Tweaks",
+                        camTweaksInputs.keys.map { "offset:$it" }
+                    )
+                    runOnUiThread {
+                        currentCamTweaksOriginal = edited.copyOf()
+                        currentCamTweaksWorking = edited.copyOf()
+                        camTweaksSaveButton.isEnabled = true
+                        camTweaksStatus.text =
+                            "Saved and verified \${indexedSource.relativePath} directly in the RR3 depot. Car transforms and trailing bytes were retained."
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread {
+                        camTweaksSaveButton.isEnabled = true
+                        camTweaksStatus.text = error.message ?: "Could not save camTweaks.dat to the depot."
+                    }
+                }
+            }.start()
             return
         }
         runCatching {
