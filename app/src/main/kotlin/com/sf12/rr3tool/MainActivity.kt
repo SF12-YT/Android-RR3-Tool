@@ -3318,10 +3318,17 @@ class MainActivity : Activity() {
         updatedBytes: ByteArray,
         target: LinearLayout
     ) {
-        val indexed = indexedGameFiles.any {
+        val indexedEntry = indexedGameFiles.firstOrNull {
             it.relativePath.equals(entry.relativePath, ignoreCase = true)
         }
-        val outputFile = if (indexed) {
+        val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(updatedBytes))
+        if (!payload.optBoolean("ok")) {
+            throw IllegalStateException(payload.optString("error", "The updated livery list could not be read back."))
+        }
+        val array = payload.optJSONArray("liveries")
+            ?: throw IllegalStateException("The updated livery list has no entries.")
+        var outputFile: File? = null
+        if (indexedEntry != null) {
             val assetListEntry = indexedGameFiles.firstOrNull {
                 it.relativePath.substringAfterLast('/').equals(
                     "asset_list_base.txtCache.txt",
@@ -3330,63 +3337,49 @@ class MainActivity : Activity() {
             } ?: throw IllegalStateException(
                 "asset_list_base.txtCache.txt was not indexed. Re-index the depot before editing a livery."
             )
-            val assetList = readGameFile(assetListEntry)
             val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
-                assetList,
+                readGameFile(assetListEntry),
                 entry.relativePath,
                 updatedBytes
             ) ?: throw IllegalStateException("Could not update the depot asset-list cache.")
-            val zip = newCacheFile("rr3-livery-entry-update", ".zip")
-            try {
-                ZipOutputStream(FileOutputStream(zip).buffered()).use { output ->
-                    output.putNextEntry(ZipEntry(entry.relativePath))
-                    output.write(updatedBytes)
-                    output.closeEntry()
-                    output.putNextEntry(ZipEntry(assetListEntry.relativePath))
-                    output.write(updatedAssetList)
-                    output.closeEntry()
-                }
-                zip
-            } catch (e: Exception) {
-                zip.delete()
-                throw e
-            }
+            writeIndexedDepotFilesAtomically(
+                listOf(entry to updatedBytes, assetListEntry to updatedAssetList),
+                "Livery Editor",
+                listOf("livery list entry", "asset cache")
+            )
         } else {
             val file = newCacheFile("rr3-manual-livery-update", ".bin.nct")
-            FileOutputStream(file).use { it.write(updatedBytes) }
-            file
+            FileOutputStream(file).use { it.write(updatedBytes); it.fd.sync() }
+            outputFile = file
         }
-        val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(updatedBytes))
-        if (!payload.optBoolean("ok")) {
-            outputFile.delete()
-            throw IllegalStateException(payload.optString("error", "The updated livery list could not be read back."))
-        }
-        val array = payload.optJSONArray("liveries")
-            ?: throw IllegalStateException("The updated livery list has no entries.")
         runOnUiThread {
             selectedLiveryBytes = updatedBytes
             selectedLiveryArray = array
             selectedLiveryPayload = payload
             selectedLiverySourceSize = updatedBytes.size.toLong()
+            if (indexedEntry != null) {
+                selectedLiveryOriginalBytes = updatedBytes.copyOf()
+                selectedLiveryEntry = indexedGameFiles.firstOrNull {
+                    it.relativePath.equals(entry.relativePath, ignoreCase = true)
+                } ?: entry
+            }
             renderLiverySlots(carFolder, array, target, allowAdd = array.length() > 0)
-            liveryStatus.text = if (indexed) {
-                "Updated \${entry.name}. Export the ZIP and apply it to a backup of the depot."
+            if (indexedEntry != null) {
+                liveryStatus.text =
+                    "Saved and verified \${entry.relativePath} and asset_list_base.txtCache.txt directly in the RR3 depot."
             } else {
-                "Updated \${entry.name}. Export the edited .bin.nct file and replace the original manually."
+                liveryStatus.text =
+                    "Updated \${entry.name}. The edited file is ready to export; the original remains unchanged."
+                pendingTransformedData = null
+                pendingTransformedFile?.delete()
+                pendingTransformedFile = outputFile
+                pendingTransformedSize = outputFile?.length() ?: 0L
+                pendingTransformedName = entry.name
+                pendingOutputForDataEditor = false
+                pendingOutputForBrowser = true
+                pendingOutputForCarEditor = false
+                launchRr3OutputPicker()
             }
-            pendingTransformedData = null
-            pendingTransformedFile?.delete()
-            pendingTransformedFile = outputFile
-            pendingTransformedSize = outputFile.length()
-            pendingTransformedName = if (indexed) {
-                "RR3-\${carFolder}-livery-list-update.zip"
-            } else {
-                entry.name
-            }
-            pendingOutputForDataEditor = false
-            pendingOutputForBrowser = true
-            pendingOutputForCarEditor = false
-            launchRr3OutputPicker()
         }
     }
     private fun chooseLiverySwatchImage(liveryIndex: Int, target: LinearLayout) {
