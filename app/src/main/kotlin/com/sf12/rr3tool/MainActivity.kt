@@ -403,6 +403,7 @@ class MainActivity : Activity() {
     private lateinit var carEditorStatus: TextView
     private lateinit var careerInspectorStatus: TextView
     private lateinit var trackInspectorStatus: TextView
+    private var currentCareerEntry: GameDataFile? = null
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
@@ -1140,6 +1141,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         trackCard.addView(trackIndexedFilesContainer, matchWrap(bottom = 8))
+        trackCard.addView(actionButton("Add a track") { showAddTrackDialog() }, matchWrap(top = 8))
         trackCard.addView(
             actionButton("Load custom track file (.bin.nct)") { chooseTrackInspectorFile() },
             matchWrap(top = 8)
@@ -6571,6 +6573,166 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun stageNativeAssetWorkspace(
+        prefix: String, includeCareer: Boolean, includeTrackData: Boolean,
+        extraPaths: Set<String> = emptySet()
+    ): Pair<File, Array<String>> {
+        val entries = indexedGameFiles.toList()
+        fun path(entry: GameDataFile) = entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+        val paths = entries.map { it.relativePath.replace('\\', '/').trimStart('/') }.distinct().toTypedArray()
+        val selected = entries.filter { entry ->
+            val p = path(entry)
+            val root = !p.contains('/')
+            (p == "gametext.txt") ||
+                (root && p.startsWith("text_") && p.endsWith(".txt")) ||
+                p == "asset_list_base.txtcache.txt" ||
+                ((includeCareer || includeTrackData) && p.endsWith("data/events.dat.nct")) ||
+                (includeTrackData && p.startsWith("tracks/data/") && p.endsWith(".bin.nct")) ||
+                extraPaths.any { it.equals(entry.relativePath.replace('\\', '/'), true) }
+        }
+        val required = mutableListOf("gametext.txt", "text_en.txt", "asset_list_base.txtcache.txt")
+        if (includeCareer || includeTrackData) required += "data/events.dat.nct"
+        required.forEach { wanted ->
+            if (selected.none { path(it) == wanted }) throw IllegalStateException("The indexed depot is missing $wanted. Re-index first.")
+        }
+        if (includeTrackData && selected.none { path(it).endsWith("data/ttk.dat.nct") })
+            throw IllegalStateException("The indexed depot is missing tracks/data/ttk.dat.nct. Re-index before adding tracks.")
+        if (extraPaths.any { wanted -> selected.none { it.relativePath.equals(wanted, true) } })
+            throw IllegalStateException("The selected indexed track file is no longer available. Re-index.")
+        val root = newCacheFile(prefix)
+        root.deleteRecursively()
+        if (!root.mkdirs()) throw IllegalStateException("Could not create a temporary RR3 native workspace.")
+        try {
+            selected.forEach { copyGameFileToFile(it, File(root, it.relativePath.replace('/', File.separatorChar))) }
+        } catch (error: Exception) { root.deleteRecursively(); throw error }
+        return root to paths
+    }
+
+    private fun showTrackRenameDialog(entry: GameDataFile, payload: JSONObject) {
+        val oldName = payload.optString("name")
+        val input = editBox("In-game track name", oldName, numeric = false)
+        val dialog = AlertDialog.Builder(this).setTitle("Rename track in game")
+            .setMessage("This updates the track record and its linked RR3 English game-text entry. The track ID and layout stay unchanged.")
+            .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = input.text.toString().trim()
+                if (name.isBlank()) { trackInspectorStatus.text = "Enter the name that should appear in the game."; return@setOnClickListener }
+                if (name == oldName) { dialog.dismiss(); return@setOnClickListener }
+                dialog.dismiss(); renameIndexedTrack(entry, name)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun renameIndexedTrack(entry: GameDataFile, newName: String) {
+        trackInspectorStatus.text = "Preparing track name and localized game-text files…"
+        Thread {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-track-rename-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-track-rename-assets", false, false,
+                    setOf(entry.relativePath.replace('\\', '/')))
+                workspace = staged.first; output.mkdirs()
+                val result = JSONObject(NativeBridge.nativeRenameRr3TrackPackage(
+                    workspace.absolutePath, staged.second, entry.relativePath.replace('\\', '/'),
+                    newName, output.absolutePath))
+                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not rename the track."))
+                val written = writeDepotPackageFromDirectory(output, "Track Name Editor")
+                runOnUiThread {
+                    trackInspectorStatus.text = result.optString("report") + "\nVerified @@{written.size} depot file(s)."
+                    indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }?.let { inspectTrackGameFile(it) }
+                }
+            } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not rename the track." } }
+            finally { workspace?.deleteRecursively(); output.deleteRecursively() }
+        }.start()
+    }
+
+    private fun showAddTrackDialog() {
+        val files = indexedGameFiles.filter {
+            val p = it.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            p.startsWith("tracks/data/") && p.endsWith(".bin.nct") && !p.endsWith("ttk.dat.nct")
+        }
+        if (files.isEmpty()) { trackInspectorStatus.text = "No indexed track records were found. Index the RR3 depot first."; return }
+        trackInspectorStatus.text = "Reading donor track names…"
+        Thread {
+            data class Donor(val entry: GameDataFile, val data: JSONObject)
+            val donors = files.mapNotNull { entry ->
+                runCatching {
+                    val data = JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
+                    if (data.optBoolean("ok") && data.optString("id").isNotBlank()) Donor(entry, data) else null
+                }.getOrNull()
+            }.distinctBy { it.data.optString("id") }.sortedBy { it.data.optString("name").lowercase(Locale.ROOT) }
+            runOnUiThread {
+                if (donors.isEmpty()) { trackInspectorStatus.text = "No supported track donor records could be read."; return@runOnUiThread }
+                var chosen: Donor? = null
+                val donorLabel = text("No donor selected", 11, UiPalette.textMuted)
+                val name = editBox("New in-game track name", "", numeric = false)
+                val location = editBox("Location (optional)", "", numeric = false)
+                val country = editBox("Country (optional)", "", numeric = false)
+                val time = editBox("Time of day (optional)", "", numeric = false)
+                val body = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(4))
+                    addView(text("Choose a donor. RR3 reuses its track model/layout while creating a new track ID and localized name.", 12, UiPalette.textMuted), matchWrap(bottom = 8))
+                    addView(actionButton("Choose donor track") {
+                        AlertDialog.Builder(this@MainActivity).setTitle("Choose donor track")
+                            .setItems(donors.map { "@@{it.data.optString("name")} · ID @@{it.data.optString("id")}" }.toTypedArray()) { _, i ->
+                                chosen = donors[i]; donorLabel.text = "@@{chosen!!.data.optString("name")} · ID @@{chosen!!.data.optString("id")}"
+                                if (location.text.isNullOrBlank()) location.setText(chosen!!.data.optString("folder"))
+                                if (country.text.isNullOrBlank()) country.setText(chosen!!.data.optString("country"))
+                                if (time.text.isNullOrBlank()) time.setText(chosen!!.data.optString("time"))
+                            }.setNegativeButton("Cancel", null).show()
+                    }, matchWrap(bottom = 4))
+                    addView(donorLabel, matchWrap(bottom = 8)); addView(name, matchWrap(bottom = 7))
+                    addView(location, matchWrap(bottom = 7)); addView(country, matchWrap(bottom = 7)); addView(time, matchWrap())
+                }
+                val dialog = AlertDialog.Builder(this@MainActivity).setTitle("Add a track")
+                    .setView(ScrollView(this@MainActivity).apply { addView(body) })
+                    .setNegativeButton("Cancel", null).setPositiveButton("Create track", null).create()
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val donor = chosen
+                        val title = name.text.toString().trim()
+                        if (donor == null) { trackInspectorStatus.text = "Choose a donor track first."; return@setOnClickListener }
+                        if (title.isBlank()) { trackInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
+                        dialog.dismiss()
+                        buildAndInstallTrack(donor.entry, donor.data.optString("name"), title,
+                            location.text.toString().trim(), country.text.toString().trim(), time.text.toString().trim())
+                    }
+                }
+                dialog.show()
+            }
+        }.start()
+    }
+
+    private fun buildAndInstallTrack(
+        donor: GameDataFile, donorName: String, newName: String,
+        location: String, country: String, timeLabel: String
+    ) {
+        trackInspectorStatus.text = "Building the new track record, career references and localized name…"
+        Thread {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-track-add-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-track-add-assets", true, true)
+                workspace = staged.first; output.mkdirs()
+                val result = JSONObject(NativeBridge.nativeBuildRr3TrackPackage(
+                    workspace.absolutePath, staged.second, donorName, newName, location, country, timeLabel, output.absolutePath))
+                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not create the RR3 track."))
+                val written = writeDepotPackageFromDirectory(output, "Track Creator")
+                runOnUiThread {
+                    trackInspectorStatus.text = result.optString("report") + "\nVerified @@{written.size} depot file(s)."
+                    renderTrackIndexedChoices()
+                    val created = written.firstOrNull {
+                        it.startsWith("Tracks/data/", true) && it.endsWith(".bin.nct", true) && !it.endsWith("ttk.dat.nct", true)
+                    }?.let { path -> indexedGameFiles.firstOrNull { it.relativePath.equals(path, true) } }
+                    if (created != null) inspectTrackGameFile(created)
+                }
+            } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not create the RR3 track." } }
+            finally { workspace?.deleteRecursively(); output.deleteRecursively() }
+        }.start()
+    }
+
     private fun inspectTrackGameFile(entry: GameDataFile) {
         trackInspectorStatus.text = "Reading ${entry.relativePath}…"
         Thread {
@@ -6581,7 +6743,7 @@ class MainActivity : Activity() {
                     throw IllegalStateException(payload.optString("error", "Could not parse this track file."))
                 }
                 runOnUiThread {
-                    renderTrackDetails(entry.name, bytes.size, payload)
+                    renderTrackDetails(entry.name, bytes.size, payload, entry)
                     trackInspectorStatus.text = "Inspected ${entry.relativePath} (${bytes.size} bytes)."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "track")
                     selectTabFromView("Track Inspector")
@@ -6609,7 +6771,7 @@ class MainActivity : Activity() {
                     throw IllegalStateException(payload.optString("error", "Could not parse this track file."))
                 }
                 runOnUiThread {
-                    renderTrackDetails(name, bytes.size, payload)
+                    renderTrackDetails(name, bytes.size, payload, null)
                     trackInspectorStatus.text = "Inspected $name (${bytes.size} bytes)."
                     openToolFullScreen("Track Inspector · $name", trackInspectorStatus, trackDetailsContainer)
                 }
@@ -6618,8 +6780,14 @@ class MainActivity : Activity() {
             }
         }.start()
     }
-    private fun renderTrackDetails(name: String, size: Int, payload: JSONObject) {
+    private fun renderTrackDetails(name: String, size: Int, payload: JSONObject, sourceEntry: GameDataFile? = null) {
         trackDetailsContainer.removeAllViews()
+        if (sourceEntry != null) {
+            trackDetailsContainer.addView(
+                actionButton("Rename in-game track name") { showTrackRenameDialog(sourceEntry, payload) },
+                matchWrap(bottom = 9)
+            )
+        }
         val trackIdPresent = payload.has("id") && !payload.isNull("id")
         val trackId = payload.optString("id", "")
         if (trackIdPresent) {
