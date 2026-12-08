@@ -6633,9 +6633,11 @@ class MainActivity : Activity() {
             try {
                 val staged = stageNativeAssetWorkspace("rr3-track-rename-assets", false, false,
                     setOf(entry.relativePath.replace('\\', '/')))
-                workspace = staged.first; output.mkdirs()
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
                 val result = JSONObject(NativeBridge.nativeRenameRr3TrackPackage(
-                    workspace.absolutePath, staged.second, entry.relativePath.replace('\\', '/'),
+                    workspaceDir.absolutePath, staged.second, entry.relativePath.replace('\\', '/'),
                     newName, output.absolutePath))
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not rename the track."))
                 val written = writeDepotPackageFromDirectory(output, "Track Name Editor")
@@ -6715,9 +6717,11 @@ class MainActivity : Activity() {
             val output = newCacheFile("rr3-track-add-output")
             try {
                 val staged = stageNativeAssetWorkspace("rr3-track-add-assets", true, true)
-                workspace = staged.first; output.mkdirs()
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
                 val result = JSONObject(NativeBridge.nativeBuildRr3TrackPackage(
-                    workspace.absolutePath, staged.second, donorName, newName, location, country, timeLabel, output.absolutePath))
+                    workspaceDir.absolutePath, staged.second, donorName, newName, location, country, timeLabel, output.absolutePath))
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not create the RR3 track."))
                 val written = writeDepotPackageFromDirectory(output, "Track Creator")
                 runOnUiThread {
@@ -7626,16 +7630,17 @@ class MainActivity : Activity() {
             val output = newCacheFile("rr3-series-output")
             try {
                 val staged = stageNativeAssetWorkspace("rr3-series-assets", true, false)
-                workspace = staged.first
+                val workspaceDir = staged.first
+                workspace = workspaceDir
                 output.mkdirs()
                 val result = JSONObject(
                     if (hideFromMenu) {
                         NativeBridge.nativeHideRr3SeriesPackage(
-                            workspace.absolutePath, staged.second, seriesId, output.absolutePath
+                            workspaceDir.absolutePath, staged.second, seriesId, output.absolutePath
                         )
                     } else {
                         NativeBridge.nativeBuildRr3SeriesPackage(
-                            workspace.absolutePath, staged.second, seriesId, templateId,
+                            workspaceDir.absolutePath, staged.second, seriesId, templateId,
                             title, description, output.absolutePath
                         )
                     }
