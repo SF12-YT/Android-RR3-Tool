@@ -5295,6 +5295,54 @@ class MainActivity : Activity() {
             var textPager: DiskBackedTextDocument? = null
             var handedToEditor = false
             try {
+                val indexedName = entry.name.lowercase(Locale.ROOT)
+                if (indexedName == "events.dat" || indexedName == "events.dat.nct") {
+                    val sourceFile = newCacheFile("rr3-career-index-source")
+                    val plainCareerFile = newCacheFile("rr3-career-index-plain")
+                    val careerTextFile = newCacheFile("rr3-career-index-edit", ".txt")
+                    var pager: CareerTextPager? = null
+                    var handedToEditor = false
+                    try {
+                        copyGameFileToFile(entry, sourceFile)
+                        decodeCareerFile(sourceFile, entry.name, plainCareerFile)
+                        val summary = JSONObject(
+                            NativeBridge.nativeExportRr3CareerText(
+                                plainCareerFile.absolutePath, careerTextFile.absolutePath
+                            )
+                        )
+                        if (!summary.optBoolean("ok")) {
+                            throw IllegalStateException(
+                                summary.optString("error", "Could not create the editable career text.")
+                            )
+                        }
+                        val careerPager = CareerTextPager(careerTextFile)
+                        pager = careerPager
+                        val firstPage = careerPager.readNextPage()
+                            ?: throw IllegalStateException("The editable career text file contains no records.")
+                        handedToEditor = true
+                        runOnUiThread {
+                            gameFilesStatus.text = "Opened \${entry.relativePath} in the career editor."
+                            dataEditorStatus.text =
+                                "Loaded \${entry.name} as editable career data · " +
+                                    summary.optInt("series") + " series · " +
+                                    summary.optInt("tiers") + " tiers · " +
+                                    summary.optInt("events") + " events."
+                            selectTabFromView("Data Editor")
+                            showCareerEditableEditor(
+                                entry.name, plainCareerFile, careerTextFile,
+                                careerPager, firstPage, summary, sourceEntry = entry
+                            )
+                        }
+                    } finally {
+                        sourceFile.delete()
+                        if (!handedToEditor) {
+                            pager?.close()
+                            plainCareerFile.delete()
+                            careerTextFile.delete()
+                        }
+                    }
+                    return@Thread
+                }
                 // Plain UTF-8 .txt assets can be copied directly to disk. Avoid
                 // readGameFile() + another full ByteArray just to create the
                 // paging source. Wrapped .txt.z/.txt.bin assets still use the
@@ -7816,7 +7864,8 @@ class MainActivity : Activity() {
         workingTextFile: File,
         pager: CareerTextPager,
         firstPage: CareerTextPage,
-        summary: JSONObject
+        summary: JSONObject,
+        sourceEntry: GameDataFile? = null
     ) {
         val encryptedSource = sourceName.lowercase(Locale.ROOT).endsWith(".nct")
         val pageEditors = mutableListOf<EditText>()
@@ -8121,21 +8170,36 @@ class MainActivity : Activity() {
                     }
                     val readyFile = outputFile
                         ?: throw IllegalStateException("The rebuilt career file was not created.")
-                    pendingTransformedData = null
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = readyFile
-                    pendingTransformedSize = readyFile.length()
-                    pendingTransformedName = sourceName
-                    pendingOutputForDataEditor = true
-                    pendingOutputForBrowser = false
-                    pendingOutputForCarEditor = false
-                    runOnUiThread {
-                        building = false
-                        closeEditor()
-                        val outputKind = if (encryptedSource) "re-encoded .dat.nct" else "rebuilt .dat"
-                        dataEditorStatus.text =
-                            "Built " + outputKind + " (" + readyFile.length() + " bytes). Choose where to save it."
-                        launchRr3OutputPicker()
+                    if (sourceEntry != null) {
+                        writeIndexedDepotFileFromCache(
+                            sourceEntry, readyFile, "Career Editor", listOf("career text sections")
+                        )
+                        readyFile.delete()
+                        runOnUiThread {
+                            building = false
+                            closeEditor()
+                            dataEditorStatus.text =
+                                "Saved and verified \${sourceEntry.relativePath} · " +
+                                    (if (encryptedSource) "RR3 NCT encryption retained." else "career data rebuilt.")
+                            loadStatus.text = "Saved directly to the indexed RR3 depot."
+                        }
+                    } else {
+                        pendingTransformedData = null
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = readyFile
+                        pendingTransformedSize = readyFile.length()
+                        pendingTransformedName = sourceName
+                        pendingOutputForDataEditor = true
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        runOnUiThread {
+                            building = false
+                            closeEditor()
+                            val outputKind = if (encryptedSource) "re-encoded .dat.nct" else "rebuilt .dat"
+                            dataEditorStatus.text =
+                                "Built " + outputKind + " (" + readyFile.length() + " bytes). Choose where to save it."
+                            launchRr3OutputPicker()
+                        }
                     }
                 } catch (e: Exception) {
                     rebuiltPlain.delete()
@@ -8179,7 +8243,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            buildButton = actionButton("Build and export") { buildOutput() }
+            buildButton = actionButton(if (sourceEntry != null) "Save changes to depot" else "Build and export") { buildOutput() }
             closeButton = actionButton("Close editor") { closeEditor() }
             actions.addView(
                 buildButton,
