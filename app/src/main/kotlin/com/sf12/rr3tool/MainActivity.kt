@@ -2170,20 +2170,22 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            indexingProgressPercent = text(
+            val progressPercent = text(
                 if (indexingExpectedFiles > 0) "0%" else "—",
                 25, UiPalette.text, bold = true
             )
-            progressHeader.addView(indexingProgressPercent, LinearLayout.LayoutParams(0, dp(34), 1f))
-            indexingProgressDetails = text(
+            indexingProgressPercent = progressPercent
+            progressHeader.addView(progressPercent, LinearLayout.LayoutParams(0, dp(34), 1f))
+            val progressDetails = text(
                 if (indexingExpectedFiles > 0) "0 / ~${formatIndexCount(indexingExpectedFiles)} files"
                 else "Counting files…",
                 11, UiPalette.textMuted
             ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-            progressHeader.addView(indexingProgressDetails, LinearLayout.LayoutParams(0, dp(34), 2f))
+            indexingProgressDetails = progressDetails
+            progressHeader.addView(progressDetails, LinearLayout.LayoutParams(0, dp(34), 2f))
             panel.addView(progressHeader, matchWrap())
 
-            indexingProgressBar = ProgressBar(
+            val progressBar = ProgressBar(
                 this, null, android.R.attr.progressBarStyleHorizontal
             ).apply {
                 max = 100
@@ -2194,7 +2196,8 @@ class MainActivity : Activity() {
                     indeterminateTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
                 }
             }
-            panel.addView(indexingProgressBar, LinearLayout.LayoutParams(
+            indexingProgressBar = progressBar
+            panel.addView(progressBar, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
             ).apply { topMargin = dp(10) })
 
@@ -2204,10 +2207,11 @@ class MainActivity : Activity() {
             }
             indexingStatusText = statusLabel
             panel.addView(statusLabel, matchWrap(top = 12))
-            indexingElapsedText = text("Elapsed 00:00", 11, UiPalette.textMuted).apply {
+            val elapsedText = text("Elapsed 00:00", 11, UiPalette.textMuted).apply {
                 gravity = Gravity.CENTER
             }
-            panel.addView(indexingElapsedText, matchWrap(top = 8))
+            indexingElapsedText = elapsedText
+            panel.addView(elapsedText, matchWrap(top = 8))
 
             indexingDialog?.dismiss()
             indexingDialog = AlertDialog.Builder(this).setView(panel).setCancelable(false).create()
@@ -2284,7 +2288,7 @@ class MainActivity : Activity() {
 
     private fun dismissIndexingOverlay() {
         runOnUiThread {
-            indexingElapsedTicker?.let(indexingUiHandler::removeCallbacks)
+            indexingElapsedTicker?.let { indexingUiHandler.removeCallbacks(it) }
             indexingElapsedTicker = null
             indexingUiHandler.removeCallbacksAndMessages(null)
             indexingDialog?.dismiss()
