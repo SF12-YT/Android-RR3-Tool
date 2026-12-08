@@ -46,10 +46,16 @@ internal object GameDataBrowser {
         rootPath: String,
         listing: String,
         useShizuku: Boolean = false,
+    ): List<GameDataFile> = fromRootListingLines(rootPath, listing.lineSequence(), useShizuku)
+
+    fun fromRootListingLines(
+        rootPath: String,
+        lines: Sequence<String>,
+        useShizuku: Boolean = false,
     ): List<GameDataFile> {
         val root = rootPath.trimEnd('/')
         val result = ArrayList<GameDataFile>()
-        for (rawLine in listing.lineSequence()) {
+        for (rawLine in lines) {
             val line = rawLine.trimEnd('\r')
             if (line.isEmpty()) continue
             // Root and Shizuku emit a size<TAB>absolute-path record. Keep
@@ -79,7 +85,9 @@ internal object GameDataBrowser {
                 )
             }
         }
-        return result.sortedBy { it.relativePath.lowercase() }
+        // Keep filesystem traversal order; sorting hundreds of thousands of paths
+        // here adds a costly O(n log n) pass before the UI can use the index.
+        return result
     }
 
     fun scan(resolver: ContentResolver, treeUri: Uri): List<GameDataFile> {
