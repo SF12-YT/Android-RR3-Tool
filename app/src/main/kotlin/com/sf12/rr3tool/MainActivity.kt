@@ -32,6 +32,8 @@ import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.Spinner
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -476,6 +478,10 @@ class MainActivity : Activity() {
     private var rr3CarCatalogLoading = false
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
+    private lateinit var quickReindexButton: TextView
+    private var quickReindexInProgress = false
+    private var sofachromeRegular: Typeface? = null
+    private var sofachromeItalic: Typeface? = null
     private var selectedLiveryEntry: GameDataFile? = null
     private var selectedLiveryCarFolder: String = ""
     private var selectedLiveryBytes: ByteArray? = null
@@ -508,6 +514,8 @@ class MainActivity : Activity() {
         get() = File(stageDir, "TempSaveGame.dat")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sofachromeRegular = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_regular.otf") }.getOrNull()
+        sofachromeItalic = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_italic.otf") }.getOrNull()
         UiPalette.setLightTheme(preferences.getBoolean("light_theme", false))
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.statusBarColor = UiPalette.background
@@ -546,7 +554,7 @@ class MainActivity : Activity() {
         editorToolbar.addView(actionButton("‹ Back") {
             closeDataEditorAction?.invoke() ?: closeDataEditorScreen()
         })
-        editorScreenTitle = text("Editor", 18, UiPalette.text, bold = true)
+        editorScreenTitle = text("Editor", 18, UiPalette.text, bold = true).apply { sofachromeItalic?.let { typeface = it } }
         editorToolbar.addView(editorScreenTitle, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
         ).apply { marginStart = dp(14) })
@@ -569,7 +577,7 @@ class MainActivity : Activity() {
             matchWrap()
         )
         page.addView(
-            text("RR3 Tool", 32, UiPalette.text, bold = true),
+            text("RR3 Tool", 32, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
             matchWrap(top = 7)
         )
         page.addView(
@@ -642,7 +650,9 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
         }
-        val categoryNavButtons = linkedMapOf<String, TextView>()
+        val categoryNavButtons = linkedMapOf<String, LinearLayout>()
+        val categoryNavIcons = mutableMapOf<String, ImageView>()
+        val categoryNavLabels = mutableMapOf<String, TextView>()
         val subToolButtons = mutableMapOf<String, MutableMap<String, TextView>>()
         val activeToolByCategory = mutableMapOf<String, String>().apply {
             categoryTools.forEach { (category, tools) ->
@@ -658,9 +668,14 @@ class MainActivity : Activity() {
         page.addView(contentHost, matchWrap())
         categoryPages.values.forEach { contentHost.addView(it, matchWrap()) }
 
-        val navGlyphs = mapOf(
-            "Home" to "⌂", "Cars" to "◈", "Tracks" to "⚑",
-            "Events" to "▦", "Data" to "▤", "Workshop" to "⚒", "Settings" to "⚙"
+        val navIcons = mapOf(
+            "Home" to R.drawable.ic_nav_home,
+            "Cars" to R.drawable.ic_nav_car,
+            "Tracks" to R.drawable.ic_nav_track,
+            "Events" to R.drawable.ic_nav_events,
+            "Data" to R.drawable.ic_nav_data,
+            "Workshop" to R.drawable.ic_nav_workshop,
+            "Settings" to R.drawable.ic_nav_settings
         )
         val bottomNavigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -672,16 +687,34 @@ class MainActivity : Activity() {
             elevation = dp(12).toFloat()
         }
         categoryNames.forEach { category ->
-            val button = text("${navGlyphs[category]}\n${category.uppercase(Locale.ROOT)}", 9, UiPalette.textMuted, bold = true).apply {
+            val icon = ImageView(this).apply {
+                setImageResource(navIcons.getValue(category))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setColorFilter(UiPalette.textMuted)
+                contentDescription = category
+            }
+            val label = text(category.uppercase(Locale.ROOT), 8, UiPalette.textMuted, bold = true).apply {
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
-                letterSpacing = 0.035f
-                setPadding(dp(2), dp(5), dp(2), dp(5))
+                letterSpacing = 0.045f
+                maxLines = 1
+            }
+            val button = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(4), dp(2), dp(4))
                 minHeight = dp(54)
                 isClickable = true
                 isFocusable = true
+                contentDescription = category
+                addView(icon, LinearLayout.LayoutParams(dp(21), dp(21)))
+                addView(label, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(3) })
             }
             categoryNavButtons[category] = button
+            categoryNavIcons[category] = icon
+            categoryNavLabels[category] = label
             bottomNavigation.addView(button, LinearLayout.LayoutParams(0, dp(58), 1f))
         }
         appRoot.addView(
@@ -728,7 +761,8 @@ class MainActivity : Activity() {
             categoryNavButtons.forEach { (name, button) ->
                 val active = name == category
                 button.background = if (active) rounded(UiPalette.burgundy, dp(11).toFloat()) else null
-                button.setTextColor(if (active) UiPalette.primary else UiPalette.textMuted)
+                categoryNavIcons[name]?.setColorFilter(if (active) UiPalette.primary else UiPalette.textMuted)
+                categoryNavLabels[name]?.setTextColor(if (active) UiPalette.primary else UiPalette.textMuted)
                 button.alpha = if (active) 1f else 0.82f
             }
             subToolButtons[category]?.forEach { (tool, button) ->
@@ -796,6 +830,8 @@ class MainActivity : Activity() {
         )
         gameFilesStatus = text("The RR3 depot has not been indexed yet.", 12, UiPalette.textMuted)
         gameCard.addView(gameFilesStatus, matchWrap(top = 10))
+        quickReindexButton = compactActionButton("↻  Quick Re-Index") { scanNewGameDataFiles() }
+        gameCard.addView(quickReindexButton, matchWrap(top = 8))
         gameFilesSearch = editBox("Search indexed RR3 file names and paths", "", numeric = false)
         gameCard.addView(gameFilesSearch, matchWrap(top = 10))
         gameFilesContainer = LinearLayout(this).apply {
@@ -895,7 +931,7 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         dataCard.addView(
-            actionButton("Load custom RR3 data file") { chooseRr3DataFile() },
+            manualImportAction("Import RR3 data file manually") { chooseRr3DataFile() },
             matchWrap(top = 12)
         )
         dataCard.addView(
@@ -919,7 +955,7 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         editorCard.addView(
-            actionButton("Load custom RR3 data file") { chooseEditableDataFile() },
+            manualImportAction("Import editable RR3 data file manually") { chooseEditableDataFile() },
             matchWrap(top = 12)
         )
         dataEditorStatus = text("No data file opened.", 12, UiPalette.textMuted)
@@ -943,7 +979,7 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         carCard.addView(
-            actionButton("Load custom car file (.bin.nct)") { chooseCarEditorFile() },
+            manualImportAction("Import car file manually") { chooseCarEditorFile() },
             matchWrap(top = 12)
         )
         carCard.addView(actionButton("Create a new car package") { showNewCarCreatorDialog() }, matchWrap(top = 8))
@@ -1072,7 +1108,7 @@ class MainActivity : Activity() {
         )
         liveryManualPanel.addView(liveryManualStatus, matchWrap(top = 10))
         liveryManualPanel.addView(
-            actionButton("Load custom livery file (.bin.nct)") { chooseManualLiveryFile() },
+            manualImportAction("Import livery file manually") { chooseManualLiveryFile() },
             matchWrap(top = 10)
         )
         liveryManualSlotsContainer = LinearLayout(this).apply {
@@ -1131,7 +1167,7 @@ class MainActivity : Activity() {
         }
         careerCard.addView(careerIndexedFilesContainer, matchWrap(bottom = 8))
         careerCard.addView(
-            actionButton("Load custom career file") { chooseCareerInspectorFile() },
+            manualImportAction("Import career file manually") { chooseCareerInspectorFile() },
             matchWrap(top = 8)
         )
         careerInspectorStatus = text("No career file opened.", 12, UiPalette.textMuted)
@@ -1176,7 +1212,7 @@ class MainActivity : Activity() {
         trackCard.addView(trackIndexedFilesContainer, matchWrap(bottom = 8))
         trackCard.addView(actionButton("Add a track") { showAddTrackDialog() }, matchWrap(top = 8))
         trackCard.addView(
-            actionButton("Load custom track file (.bin.nct)") { chooseTrackInspectorFile() },
+            manualImportAction("Import track file manually") { chooseTrackInspectorFile() },
             matchWrap(top = 8)
         )
         trackInspectorStatus = text("No track data file opened.", 12, UiPalette.textMuted)
@@ -1248,17 +1284,17 @@ class MainActivity : Activity() {
         appPreferencesCard.addView(hapticsPreferenceButton, matchWrap(top = 8))
         addSection(settingsPage, "DEPOT INDEX SETTINGS")
         val settingsCard = card(settingsPage)
-        settingsCard.addView(text("Find newly added RR3 files", 17, UiPalette.text, bold = true), matchWrap())
+        settingsCard.addView(text("Quick Re-Index", 17, UiPalette.text, bold = true), matchWrap())
         settingsCard.addView(
             text(
-                "This walks the depot paths to discover additions, then retains existing index entries and the cached car catalogue. Only newly discovered car records are parsed.",
+                "Quickly scan the depot for added, changed and removed files. Existing index data and the car catalogue are retained unless vehicle files need refreshing.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 6)
         )
         settingsIndexStatus = text("No scan has been run in this session.", 12, UiPalette.textMuted)
         settingsCard.addView(settingsIndexStatus, matchWrap(top = 10))
-        scanNewFilesButton = actionButton("Scan for new files") { scanNewGameDataFiles() }
+        scanNewFilesButton = actionButton("Quick Re-Index") { scanNewGameDataFiles() }
         settingsCard.addView(scanNewFilesButton, matchWrap(top = 10))
         settingsCard.addView(
             actionButton("Choose depot folder with Android Files (rootless)") { chooseFolder(requestGameDataTree) },
@@ -2382,8 +2418,11 @@ class MainActivity : Activity() {
             ensureShizukuStorageService { scanNewGameDataFiles() }
             return
         }
+        if (quickReindexInProgress) return
+        quickReindexInProgress = true
         scanNewFilesButton.isEnabled = false
-        showIndexingOverlay("Scanning depot directory tree for changes…")
+        if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = false
+        showIndexingOverlay("Quick Re-Index · scanning depot changes…")
         settingsIndexStatus.text = "Checking depot paths for additions and removals…"
         Thread {
             try {
@@ -2462,18 +2501,24 @@ class MainActivity : Activity() {
                             newFiles.size + " added, " + removedFiles.size + " removed. " + rr3CarCatalogStatus
                     dismissIndexingOverlay()
                     scanNewFilesButton.isEnabled = true
+                    if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    quickReindexInProgress = false
                 }
             } catch (error: Exception) {
                 runOnUiThread {
                     dismissIndexingOverlay()
                     settingsIndexStatus.text = error.message ?: "Could not scan for new files."
                     scanNewFilesButton.isEnabled = true
+                    if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    quickReindexInProgress = false
                 }
             } catch (error: OutOfMemoryError) {
                 runOnUiThread {
                     dismissIndexingOverlay()
                     settingsIndexStatus.text = "Android ran out of memory while scanning the depot."
                     scanNewFilesButton.isEnabled = true
+                    if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    quickReindexInProgress = false
                 }
             }
         }.start()
@@ -8043,7 +8088,7 @@ class MainActivity : Activity() {
             val key = keys[index].removePrefix("\uFEFF").trim()
             if (key.isNotEmpty()) result[key] = values[index].removePrefix("\uFEFF").trimEnd('\u0000')
         }
-        return result
+        return Rr3Localization.buildEnglishLookup(keys, values)
     }
 
     private fun runCareerSeriesPackage(
@@ -8129,7 +8174,7 @@ class MainActivity : Activity() {
                     "Search series name, description or ID",
                     options,
                     {
-                        "${it.optString("titleText").ifBlank { it.optString("titleKey") }} · ID ${it.optInt("id")}"
+                        "${it.optString("displayTitle").ifBlank { it.optString("titleText") }} · ID ${it.optInt("id")}"
                     },
                     {
                         listOf(
@@ -8140,8 +8185,8 @@ class MainActivity : Activity() {
                     }
                 ) { selected ->
                     selectedTemplate = selected.optInt("id")
-                    templateLabel.text = selected.optString("titleText")
-                        .ifBlank { selected.optString("titleKey") } + " · ID " + selectedTemplate
+                    templateLabel.text = selected.optString("displayTitle")
+                        .ifBlank { selected.optString("titleText") } + " · ID " + selectedTemplate
                 }
             }, matchWrap(bottom = 4))
             addView(templateLabel, matchWrap(bottom = 9))
@@ -8167,8 +8212,8 @@ class MainActivity : Activity() {
 
     private fun showRenameCareerSeriesDialog(item: JSONObject) {
         val entry = currentCareerEntry ?: return
-        val title = editBox("Name shown in RR3", item.optString("titleText").ifBlank { item.optString("titleKey") }, numeric = false)
-        val description = editBox("Description shown in RR3", item.optString("descriptionText").ifBlank { item.optString("descriptionKey") }, numeric = false)
+        val title = editBox("Name shown in RR3", item.optString("titleText").ifBlank { item.optString("displayTitle") }, numeric = false)
+        val description = editBox("Description shown in RR3", item.optString("descriptionText").ifBlank { item.optString("displayDescription") }, numeric = false)
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
@@ -8194,7 +8239,7 @@ class MainActivity : Activity() {
     private fun confirmHideCareerSeries(item: JSONObject) {
         val entry = currentCareerEntry ?: return
         val id = item.optInt("id")
-        val display = item.optString("titleText").ifBlank { item.optString("titleKey") }
+        val display = item.optString("displayTitle").ifBlank { item.optString("titleText") }
         AlertDialog.Builder(this)
             .setTitle("Hide $display from the game menu?")
             .setMessage("This hides the series from standard Career menu pages. The underlying series, tier and event records remain in events.dat so their IDs and other game references stay valid; no records are deleted.")
@@ -8232,15 +8277,25 @@ class MainActivity : Activity() {
                 val seriesItems = payload.optJSONArray("series")
                 for (index in 0 until (seriesItems?.length() ?: 0)) {
                     val item = seriesItems?.optJSONObject(index) ?: continue
-                    item.put("titleText", names[item.optString("titleKey")].orEmpty())
-                    item.put("descriptionText", names[item.optString("descriptionKey")].orEmpty())
+                    val resolvedTitle = Rr3Localization.resolve(item.optString("titleKey"), names)
+                    val resolvedDescription = Rr3Localization.resolve(item.optString("descriptionKey"), names)
+                    item.put("titleText", resolvedTitle.orEmpty())
+                    item.put("descriptionText", resolvedDescription.orEmpty())
+                    item.put("displayTitle", resolvedTitle ?: Rr3Localization.fallbackName(item.optString("titleKey")))
+                    item.put("displayDescription", resolvedDescription ?: Rr3Localization.fallbackName(item.optString("descriptionKey")))
+                    item.put("titleResolved", resolvedTitle != null)
+                    item.put("descriptionResolved", resolvedDescription != null)
                 }
                 runOnUiThread {
                     currentCareerEntry = entry.takeIf {
                         it.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
                     }
                     renderCareerDetails(entry.name, size.toInt(), payload)
-                    careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes)."
+                    val totalSeries = seriesItems?.length() ?: 0
+                    val resolvedSeries = (0 until totalSeries).count { index ->
+                        seriesItems?.optJSONObject(index)?.optBoolean("titleResolved", false) == true
+                    }
+                    careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes). English titles resolved for ${resolvedSeries}/${totalSeries} series; any remaining labels use readable key fallbacks."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
                     selectTabFromView("Career")
                     openToolFullScreen("Career Inspector · ${entry.name}", careerInspectorStatus, careerDetailsContainer)
@@ -8655,7 +8710,8 @@ class MainActivity : Activity() {
                 listOf(
                     item.optInt("id").toString(), item.optString("titleKey"),
                     item.optString("descriptionKey"), item.optString("titleText"),
-                    item.optString("descriptionText"), item.optInt("type").toString()
+                    item.optString("descriptionText"), item.optString("displayTitle"),
+                    item.optString("displayDescription"), item.optInt("type").toString()
                 ),
                 query
             )
@@ -8672,8 +8728,8 @@ class MainActivity : Activity() {
         )
         if (seriesExpanded) {
         matchingSeries.take(maxRowsPerGroup).forEach { item ->
-            val title = item.optString("titleText").ifBlank { item.optString("titleKey") }
-            val description = item.optString("descriptionText").ifBlank { item.optString("descriptionKey") }
+            val title = item.optString("displayTitle").ifBlank { item.optString("titleText") }
+            val description = item.optString("displayDescription").ifBlank { item.optString("descriptionText") }
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), dp(9), dp(10), dp(9))
@@ -8682,8 +8738,14 @@ class MainActivity : Activity() {
             target.addView(card, matchWrap(bottom = 6))
             card.addView(text("${item.optInt("id")}  ·  $title", 13, UiPalette.text, bold = true), matchWrap())
             card.addView(text(description.ifBlank { "No description string resolved" }, 11, UiPalette.textSecondary), matchWrap(top = 3))
+            val unresolved = !item.optBoolean("titleResolved", false) ||
+                (item.optString("descriptionKey").isNotBlank() && !item.optBoolean("descriptionResolved", false))
             card.addView(
-                text("${item.optString("titleKey")}  ·  ${item.optString("descriptionKey")}  ·  type ${item.optInt("type")}", 9, UiPalette.textSubtle),
+                text(
+                    if (unresolved) "Readable fallback · type ${item.optInt("type")}" else "RR3 series · type ${item.optInt("type")}",
+                    9,
+                    UiPalette.textSubtle
+                ),
                 matchWrap(top = 3)
             )
             if (currentCareerEntry != null) {
@@ -11011,6 +11073,7 @@ class MainActivity : Activity() {
     private fun addSection(parent: LinearLayout, title: String) {
         parent.addView(
             text(title, 10, UiPalette.accent, bold = true).apply {
+                sofachromeRegular?.let { typeface = it }
                 letterSpacing = 0.13f
             },
             matchWrap(top = 20, bottom = 9)
@@ -11027,6 +11090,36 @@ class MainActivity : Activity() {
         parent.addView(box, matchWrap(bottom = 10))
         return box
     }
+    private fun manualImportAction(label: String, action: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(
+            text("Manual file import", 10, UiPalette.textSecondary),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val importButton = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_upload)
+            setColorFilter(UiPalette.primary)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = label
+            tooltipText = label
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = interactiveBackground(UiPalette.surfaceRaised, dp(10).toFloat())
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
+        }
+        row.addView(importButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+        return row
+    }
+
     private fun actionButton(label: String, action: () -> Unit): TextView {
         return text(label, 14, UiPalette.text, bold = true).apply {
             gravity = Gravity.CENTER
