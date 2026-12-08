@@ -106,6 +106,21 @@ internal object NativeBridge {
         assetRoot: String, assetPaths: Array<String>, seriesId: Int, outputRoot: String
     ): String
 
+    /** Adds one event to a tier, or removes it by ID when eventId is non-negative. */
+    external fun nativeEditRr3CareerEventPackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        seriesId: Int,
+        tierId: Int,
+        eventId: Int,
+        eventType: Int,
+        track: String,
+        laps: Int,
+        fame: Int,
+        reward: Int,
+        outputRoot: String
+    ): String
+
     external fun nativeBuildRr3TrackPackage(
         assetRoot: String, assetPaths: Array<String>, donor: String, name: String,
         location: String, country: String, timeLabel: String, outputRoot: String
