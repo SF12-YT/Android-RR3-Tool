@@ -52,6 +52,7 @@ internal object GameDataBrowser {
         rootPath: String,
         lines: Sequence<String>,
         useShizuku: Boolean = false,
+        onFileProcessed: ((Int) -> Unit)? = null,
     ): List<GameDataFile> {
         val root = rootPath.trimEnd('/')
         val result = ArrayList<GameDataFile>()
@@ -79,18 +80,24 @@ internal object GameDataBrowser {
                     isShizuku = useShizuku
                 )
             )
+            if (result.size % 128 == 0) onFileProcessed?.invoke(result.size)
             if (result.size >= MAX_FILES) {
                 throw IllegalStateException(
                     "The RR3 .depot folder contains more than $MAX_FILES files."
                 )
             }
         }
+        onFileProcessed?.invoke(result.size)
         // Keep filesystem traversal order; sorting hundreds of thousands of paths
         // here adds a costly O(n log n) pass before the UI can use the index.
         return result
     }
 
-    fun scan(resolver: ContentResolver, treeUri: Uri): List<GameDataFile> {
+    fun scan(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        onFileProcessed: ((Int) -> Unit)? = null
+    ): List<GameDataFile> {
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
         val depot = (
@@ -133,6 +140,7 @@ internal object GameDataBrowser {
                         sizeBytes = child.sizeBytes
                     )
                 )
+                if (result.size % 128 == 0) onFileProcessed?.invoke(result.size)
                 if (result.size >= MAX_FILES) {
                     throw IllegalStateException(
                         "The RR3 folder contains more than $MAX_FILES files. Narrow the selected folder to files/.depot."
@@ -140,6 +148,7 @@ internal object GameDataBrowser {
                 }
             }
         }
+        onFileProcessed?.invoke(result.size)
 
         return result.sortedBy { it.relativePath.lowercase() }
     }
