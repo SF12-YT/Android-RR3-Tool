@@ -419,6 +419,14 @@ class MainActivity : Activity() {
     private var camTweaksDialog: AlertDialog? = null
     private var indexingDialog: AlertDialog? = null
     private var indexingStatusText: TextView? = null
+    private var indexingProgressBar: ProgressBar? = null
+    private var indexingProgressPercent: TextView? = null
+    private var indexingProgressDetails: TextView? = null
+    private var indexingElapsedText: TextView? = null
+    private var indexingExpectedFiles = 0
+    private var indexingStartedAtMs = 0L
+    private val indexingUiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var indexingElapsedTicker: Runnable? = null
     private var currentCamTweaksOriginal: ByteArray? = null
     private var currentCamTweaksWorking: ByteArray? = null
     private var currentCamTweaksDecoded: CamTweaksV5? = null
@@ -2140,41 +2148,152 @@ class MainActivity : Activity() {
         if (::setupStatus.isInitialized) setupStatus.text = message
     }
 
-    private fun showIndexingOverlay(message: String) {
+    private fun showIndexingOverlay(message: String, expectedFiles: Int = 0) {
         runOnUiThread {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 findViewById<View>(android.R.id.content)?.setRenderEffect(
                     RenderEffect.createBlurEffect(dp(9).toFloat(), dp(9).toFloat(), Shader.TileMode.CLAMP)
                 )
             }
+            indexingUiHandler.removeCallbacksAndMessages(null)
+            indexingExpectedFiles = expectedFiles.coerceAtLeast(0)
+            indexingStartedAtMs = android.os.SystemClock.elapsedRealtime()
             val panel = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(26), dp(24), dp(26), dp(24))
+                setPadding(dp(22), dp(22), dp(22), dp(20))
                 background = rounded(UiPalette.surface, dp(18).toFloat())
             }
-            panel.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(42), dp(42)).apply { gravity = Gravity.CENTER })
-            panel.addView(text("INDEXING RR3", 14, UiPalette.text, bold = true), matchWrap(top = 16, bottom = 6))
-            val statusLabel = text(message, 12, UiPalette.textMuted).apply { gravity = Gravity.CENTER }
+            panel.addView(text("INDEXING RR3", 14, UiPalette.text, bold = true), matchWrap(bottom = 12))
+
+            val progressHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            indexingProgressPercent = text(
+                if (indexingExpectedFiles > 0) "0%" else "—",
+                25, UiPalette.text, bold = true
+            )
+            progressHeader.addView(indexingProgressPercent, LinearLayout.LayoutParams(0, dp(34), 1f))
+            indexingProgressDetails = text(
+                if (indexingExpectedFiles > 0) "0 / ~${formatIndexCount(indexingExpectedFiles)} files"
+                else "Counting files…",
+                11, UiPalette.textMuted
+            ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+            progressHeader.addView(indexingProgressDetails, LinearLayout.LayoutParams(0, dp(34), 2f))
+            panel.addView(progressHeader, matchWrap())
+
+            indexingProgressBar = ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                max = 100
+                progress = 0
+                isIndeterminate = indexingExpectedFiles <= 0
+                if (android.os.Build.VERSION.SDK_INT >= 21) {
+                    progressTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+                    indeterminateTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+                }
+            }
+            panel.addView(indexingProgressBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+            ).apply { topMargin = dp(10) })
+
+            val statusLabel = text(message, 12, UiPalette.textMuted).apply {
+                gravity = Gravity.CENTER
+                maxLines = 2
+            }
             indexingStatusText = statusLabel
-            panel.addView(statusLabel, matchWrap())
+            panel.addView(statusLabel, matchWrap(top = 12))
+            indexingElapsedText = text("Elapsed 00:00", 11, UiPalette.textMuted).apply {
+                gravity = Gravity.CENTER
+            }
+            panel.addView(indexingElapsedText, matchWrap(top = 8))
+
             indexingDialog?.dismiss()
             indexingDialog = AlertDialog.Builder(this).setView(panel).setCancelable(false).create()
             indexingDialog?.show()
             indexingDialog?.window?.setBackgroundDrawableResource(android.R.color.transparent)
-            indexingDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.55f).toInt(), -2)
+            indexingDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.82f).toInt(), -2)
+
+            val ticker = object : Runnable {
+                override fun run() {
+                    val elapsedSeconds = ((android.os.SystemClock.elapsedRealtime() - indexingStartedAtMs) / 1000L)
+                        .coerceAtLeast(0L)
+                    val minutes = elapsedSeconds / 60L
+                    val seconds = elapsedSeconds % 60L
+                    indexingElapsedText?.text = "Elapsed " +
+                        String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+                    if (indexingElapsedText != null) indexingUiHandler.postDelayed(this, 1000L)
+                }
+            }
+            indexingElapsedTicker = ticker
+            indexingUiHandler.post(ticker)
         }
     }
+
+    private fun formatIndexCount(count: Int): String =
+        String.format(Locale.ROOT, "%,d", count)
 
     private fun updateIndexingOverlay(message: String) {
         runOnUiThread { indexingStatusText?.text = message }
     }
 
+    private fun updateIndexingScanProgress(processedFiles: Int) {
+        runOnUiThread {
+            val processed = processedFiles.coerceAtLeast(0)
+            val expected = indexingExpectedFiles
+            if (expected > 0) {
+                val percent = ((processed.toLong() * 72L) / expected.toLong())
+                    .coerceIn(0L, 71L).toInt()
+                indexingProgressBar?.isIndeterminate = false
+                indexingProgressBar?.progress = percent
+                indexingProgressPercent?.text = "$percent%"
+                indexingProgressDetails?.text =
+                    "${formatIndexCount(processed)} / ~${formatIndexCount(expected)} files"
+            } else {
+                indexingProgressBar?.isIndeterminate = true
+                indexingProgressPercent?.text = "—"
+                indexingProgressDetails?.text = "${formatIndexCount(processed)} files discovered"
+            }
+            indexingStatusText?.text = "Scanning depot files…"
+        }
+    }
+
+    private fun updateIndexingStage(message: String, percent: Int, details: String? = null) {
+        runOnUiThread {
+            val value = percent.coerceIn(0, 100)
+            indexingProgressBar?.isIndeterminate = false
+            indexingProgressBar?.progress = value
+            indexingProgressPercent?.text = "$value%"
+            if (details != null) indexingProgressDetails?.text = details
+            indexingStatusText?.text = message
+        }
+    }
+
+    private fun updateIndexingCatalogProgress(message: String) {
+        val match = Regex("batch\\s+(\\d+)\\s*/\\s*(\\d+)", RegexOption.IGNORE_CASE).find(message)
+        val progress = if (match != null) {
+            val current = match.groupValues[1].toIntOrNull() ?: 0
+            val total = match.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+            78 + ((current.toLong() * 16L) / total.toLong()).toInt().coerceIn(0, 16)
+        } else {
+            78
+        }
+        updateIndexingStage(message, progress, "Building the vehicle catalogue…")
+    }
+
     private fun dismissIndexingOverlay() {
         runOnUiThread {
+            indexingElapsedTicker?.let(indexingUiHandler::removeCallbacks)
+            indexingElapsedTicker = null
+            indexingUiHandler.removeCallbacksAndMessages(null)
             indexingDialog?.dismiss()
             indexingDialog = null
             indexingStatusText = null
+            indexingProgressBar = null
+            indexingProgressPercent = null
+            indexingProgressDetails = null
+            indexingElapsedText = null
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 findViewById<View>(android.R.id.content)?.setRenderEffect(null)
             }
@@ -2339,13 +2458,15 @@ class MainActivity : Activity() {
             return
         }
         setIndexButtonsEnabled(false)
-        showIndexingOverlay("Scanning depot directory tree…")
+        showIndexingOverlay("Scanning depot directory tree…", indexedGameFiles.size)
         setGameDataStatus("Indexing RR3 depot files and Car Editor records…")
         gameFilesContainer.removeAllViews()
         Thread {
             try {
                 val files = if (backend == "saf") {
-                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
+                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath)) {
+                        updateIndexingScanProgress(it)
+                    }
                 } else {
                     if (backend == "shizuku") {
                         val service = shizukuStorageService
@@ -2354,16 +2475,24 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use {
                             GameDataBrowser.fromRootListingLines(
-                                rootPath, it.lineSequence(), useShizuku = true
+                                rootPath, it.lineSequence(), useShizuku = true,
+                                onFileProcessed = { updateIndexingScanProgress(it) }
                             )
                         }
                     } else {
-                        rootDepotFiles(rootPath)
+                        rootDepotFiles(rootPath) { updateIndexingScanProgress(it) }
                     }
                 }
-                updateIndexingOverlay("Indexing Car Editor vehicle files and registries…")
+                updateIndexingStage(
+                    "File scan complete", 75,
+                    "${formatIndexCount(files.size)} files discovered"
+                )
+                updateIndexingStage(
+                    "Building Car Editor vehicle index…", 76,
+                    "${formatIndexCount(files.size)} files scanned"
+                )
                 val catalogue = try {
-                    buildRr3IndexedCarCatalog(files) { updateIndexingOverlay(it) }
+                    buildRr3IndexedCarCatalog(files) { updateIndexingCatalogProgress(it) }
                 } catch (error: OutOfMemoryError) {
                     emptyList<Rr3IndexedCar>() to
                         "The depot file index completed, but Android ran out of memory while caching the car catalogue. Re-index after closing other apps."
@@ -2372,6 +2501,10 @@ class MainActivity : Activity() {
                         "The depot file index completed, but the car catalogue could not be cached: " +
                         (error.message ?: "Unknown catalogue error.")
                 }
+                updateIndexingStage(
+                    "Saving index cache…", 97,
+                    "${formatIndexCount(files.size)} files · ${formatIndexCount(catalogue.first.size)} cars"
+                )
                 val cacheError = try {
                     saveRr3IndexCache(rootPath, backend, files, catalogue.first, catalogue.second)
                     null
@@ -2398,7 +2531,11 @@ class MainActivity : Activity() {
                     renderGameFiles()
                     renderLiveryCarChoices()
                                         renderCarEditorIndexedChoices()
-                    dismissIndexingOverlay()
+                    updateIndexingStage(
+                        "Index complete", 100,
+                        "${formatIndexCount(files.size)} files indexed"
+                    )
+                    indexingUiHandler.postDelayed({ dismissIndexingOverlay() }, 400L)
                     setIndexButtonsEnabled(true)
                     preferences.edit().putBoolean("setup_complete", cacheError == null).apply()
                     setupScreen.visibility = if (cacheError == null) View.GONE else View.VISIBLE
@@ -2430,14 +2567,19 @@ class MainActivity : Activity() {
      * String, then split it into another set of strings. On large depots this
      * doubled transient memory use and delayed parsing until find had finished.
      */
-    private fun rootDepotFiles(rootPath: String): List<GameDataFile> {
+    private fun rootDepotFiles(
+        rootPath: String,
+        onFileProcessed: ((Int) -> Unit)? = null
+    ): List<GameDataFile> {
         val command = "find ${shellQuote(rootPath)} -type f -printf '%s\\t%p\\n'"
         val process = ProcessBuilder("su", "-c", command)
             .redirectErrorStream(true)
             .start()
         return try {
             val files = process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                GameDataBrowser.fromRootListingLines(rootPath, reader.lineSequence())
+                GameDataBrowser.fromRootListingLines(
+                    rootPath, reader.lineSequence(), onFileProcessed = onFileProcessed
+                )
             }
             val exitCode = process.waitFor()
             if (exitCode != 0) {
@@ -2472,12 +2614,14 @@ class MainActivity : Activity() {
         scanNewFilesButton.isEnabled = false
         if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = false
         if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = false
-        showIndexingOverlay("Quick Re-index · scanning depot changes…")
+        showIndexingOverlay("Quick Re-index · scanning depot changes…", indexedGameFiles.size)
         settingsIndexStatus.text = "Checking depot paths for additions and removals…"
         Thread {
             try {
                 val discovered = if (backend == "saf") {
-                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
+                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath)) {
+                        updateIndexingScanProgress(it)
+                    }
                 } else {
                     if (backend == "shizuku") {
                         val service = shizukuStorageService
@@ -2486,11 +2630,12 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
                         ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use {
                             GameDataBrowser.fromRootListingLines(
-                                rootPath, it.lineSequence(), useShizuku = true
+                                rootPath, it.lineSequence(), useShizuku = true,
+                                onFileProcessed = { updateIndexingScanProgress(it) }
                             )
                         }
                     } else {
-                        rootDepotFiles(rootPath)
+                        rootDepotFiles(rootPath) { updateIndexingScanProgress(it) }
                     }
                 }
                 if (discovered.isEmpty()) {
@@ -2498,6 +2643,10 @@ class MainActivity : Activity() {
                         "The depot scan returned no files. The existing index was kept; check storage permissions and the selected .depot folder."
                     )
                 }
+                updateIndexingStage(
+                    "Comparing the scan with the existing index…", 76,
+                    "${formatIndexCount(discovered.size)} files scanned"
+                )
                 fun normalizedPath(entry: GameDataFile): String =
                     entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
 
@@ -2535,16 +2684,25 @@ class MainActivity : Activity() {
                 val vehiclePathsChanged = modifiedVehicleFiles || (newFiles + removedFiles).any {
                     normalizedPath(it).startsWith("vehicles/")
                 }
-                updateIndexingOverlay("Updating Car Editor vehicle index…")
+                updateIndexingStage(
+                    "Depot comparison complete", 84,
+                    "${formatIndexCount(discovered.size)} files · ${newFiles.size} added · ${removedFiles.size} removed"
+                )
+                updateIndexingStage("Updating Car Editor vehicle index…", 85)
                 val catalogue = if (vehiclePathsChanged) {
                     buildRr3IndexedCarCatalog(
                         merged,
                         onlyDataPaths = null,
                         previousCars = emptyList()
-                    ) { updateIndexingOverlay(it) }
+                    ) { updateIndexingCatalogProgress(it) }
                 } else {
+                    updateIndexingStage("Car catalogue unchanged", 94)
                     rr3IndexedCars to rr3CarCatalogStatus
                 }
+                updateIndexingStage(
+                    "Saving index cache…", 97,
+                    "${formatIndexCount(merged.size)} files · ${formatIndexCount(catalogue.first.size)} cars"
+                )
                 saveRr3IndexCache(rootPath, backend, merged, catalogue.first, catalogue.second)
                 runOnUiThread {
                     indexedGameFiles = merged
@@ -2563,10 +2721,14 @@ class MainActivity : Activity() {
                     settingsIndexStatus.text =
                         "Quick re-index complete: " + newFiles.size + " added · " + removedFiles.size +
                             " removed · " + refreshedMetadataCount + " size record(s) refreshed. " + catalogue.second
+                    updateIndexingStage(
+                        "Quick Re-index complete", 100,
+                        "${formatIndexCount(merged.size)} files indexed"
+                    )
                     gameFilesStatus.text =
                         "Indexed " + indexedGameFiles.size + " files across the full RR3 .depot. " +
                             newFiles.size + " added, " + removedFiles.size + " removed. " + rr3CarCatalogStatus
-                    dismissIndexingOverlay()
+                    indexingUiHandler.postDelayed({ dismissIndexingOverlay() }, 400L)
                     scanNewFilesButton.isEnabled = true
                     if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
                     if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
