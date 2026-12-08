@@ -4925,9 +4925,23 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun nativeWorkspaceFingerprints(
+        workspaceDir: File,
+        assetPaths: Array<String>
+    ): Map<String, String> {
+        return assetPaths.mapNotNull { rawPath ->
+            val relativePath = rawPath.replace('\\', '/').trimStart('/')
+            if (!Rr3EditorLogic.isSafeDepotRelativePath(relativePath)) return@mapNotNull null
+            val stagedFile = File(workspaceDir, relativePath)
+            if (!stagedFile.isFile) return@mapNotNull null
+            relativePath.lowercase(Locale.ROOT) to sha256File(stagedFile)
+        }.toMap()
+    }
+
     private fun writeDepotPackageFromDirectory(
         outputDirectory: File,
-        editorName: String
+        editorName: String,
+        expectedOriginalHashes: Map<String, String> = emptyMap()
     ): List<String> {
         require(outputDirectory.isDirectory) { "The staged package directory is missing." }
         val backend = preferences.getString("game_data_backend", "root") ?: "root"
@@ -4960,16 +4974,29 @@ class MainActivity : Activity() {
             val existing = indexedGameFiles.firstOrNull {
                 it.relativePath.equals(relativePath, ignoreCase = true)
             }
+            val expectedHash = expectedOriginalHashes[normalized]
+            if (expectedHash != null && existing == null) {
+                items.forEach { it.backup?.delete() }
+                throw IllegalStateException(
+                    "$relativePath existed when this package was prepared but is missing from the live depot index. " +
+                        "Re-index the depot and rebuild the package rather than installing against a stale copy."
+                )
+            }
             val backup = if (existing != null) newCacheFile("rr3-package-backup") else null
             if (existing != null) {
                 try {
                     copyGameFileToFile(existing, backup!!)
+                    if (expectedHash != null && !expectedHash.equals(sha256File(backup), ignoreCase = true)) {
+                        throw IllegalStateException(
+                            "${existing.relativePath} changed while the package was being prepared. " +
+                                "The newer depot file was not overwritten; rebuild the package and retry."
+                        )
+                    }
                 } catch (error: Exception) {
                     backup?.delete()
                     items.forEach { it.backup?.delete() }
                     throw IllegalStateException(
-                        "Could not create a rollback copy of ${existing.relativePath}: " +
-                            (error.message ?: "read failed")
+                        error.message ?: "Could not create or verify a rollback copy of ${existing.relativePath}."
                     )
                 }
             }
@@ -6901,7 +6928,8 @@ class MainActivity : Activity() {
                     workspaceDir.absolutePath, staged.second, entry.relativePath.replace('\\', '/'),
                     newName, output.absolutePath))
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not rename the track."))
-                val written = writeDepotPackageFromDirectory(output, "Track Name Editor")
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(output, "Track Name Editor", expected)
                 runOnUiThread {
                     trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
                     indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }?.let { inspectTrackGameFile(it) }
@@ -7046,7 +7074,8 @@ class MainActivity : Activity() {
                 val result = JSONObject(NativeBridge.nativeBuildRr3TrackPackage(
                     workspaceDir.absolutePath, staged.second, donorName, newName, location, country, timeLabel, output.absolutePath))
                 if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not create the RR3 track."))
-                val written = writeDepotPackageFromDirectory(output, "Track Creator")
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(output, "Track Creator", expected)
                 runOnUiThread {
                     trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
                     renderTrackIndexedChoices()
@@ -8047,8 +8076,11 @@ class MainActivity : Activity() {
                 if (!result.optBoolean("ok")) {
                     throw IllegalStateException(result.optString("error", "The RR3 career-name operation failed."))
                 }
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
                 val written = writeDepotPackageFromDirectory(
-                    output, if (hideFromMenu) "Career Menu Editor" else "Career Name Editor"
+                    output,
+                    if (hideFromMenu) "Career Menu Editor" else "Career Name Editor",
+                    expected
                 )
                 runOnUiThread {
                     careerInspectorStatus.text =
