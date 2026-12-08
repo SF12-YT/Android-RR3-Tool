@@ -4429,7 +4429,7 @@ class MainActivity : Activity() {
                     val failure = AtomicReference<Exception?>(null)
                     val writer = Thread {
                         try {
-                            service.writeFile(depotPath, entry.relativePath, pipe[0])
+                            service.writeFile(depotPath, entry.relativePath, pipe[0], false)
                         } catch (error: Exception) {
                             failure.set(error)
                             runCatching { pipe[0].close() }
@@ -4544,7 +4544,7 @@ class MainActivity : Activity() {
                         val failure = AtomicReference<Exception?>(null)
                         val writer = Thread {
                             try {
-                                service.writeFile(depotPath, entry.relativePath, pipe[0])
+                                service.writeFile(depotPath, entry.relativePath, pipe[0], false)
                             } catch (error: Exception) {
                                 failure.set(error)
                                 runCatching { pipe[0].close() }
@@ -6695,7 +6695,7 @@ class MainActivity : Activity() {
                             val pipe = ParcelFileDescriptor.createPipe()
                             val failure = AtomicReference<Exception?>(null)
                             val writer = Thread {
-                                try { service.writeFile(depotPath, entry.relativePath, pipe[0]) }
+                                try { service.writeFile(depotPath, entry.relativePath, pipe[0], false) }
                                 catch (error: Exception) {
                                     failure.set(error)
                                     runCatching { pipe[0].close() }
