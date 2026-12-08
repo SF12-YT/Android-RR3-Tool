@@ -2500,17 +2500,33 @@ class MainActivity : Activity() {
                 }
                 fun normalizedPath(entry: GameDataFile): String =
                     entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
-                val previousByPath = indexedGameFiles.associateBy(::normalizedPath)
-                val discoveredByPath = discovered.associateBy(::normalizedPath)
-                val newFiles = discovered.filter { normalizedPath(it) !in previousByPath }
-                val removedFiles = indexedGameFiles.filter { normalizedPath(it) !in discoveredByPath }
-                val refreshedMetadataCount = indexedGameFiles.count { old ->
-                    val current = discoveredByPath[normalizedPath(old)]
-                    current != null && current.sizeBytes != old.sizeBytes
+
+                // Pre-size the lookup table and avoid building two associateBy()
+                // maps plus a separately sorted copy of the complete depot list.
+                // Large RR3 depots can contain hundreds of thousands of entries.
+                val previousByPath = HashMap<String, GameDataFile>(
+                    (indexedGameFiles.size * 4 / 3) + 1
+                )
+                for (entry in indexedGameFiles) previousByPath[normalizedPath(entry)] = entry
+                val discoveredByPath = HashMap<String, GameDataFile>(
+                    (discovered.size * 4 / 3) + 1
+                )
+                val newFiles = ArrayList<GameDataFile>()
+                var refreshedMetadataCount = 0
+                for (entry in discovered) {
+                    val key = normalizedPath(entry)
+                    discoveredByPath[key] = entry
+                    val previous = previousByPath[key]
+                    if (previous == null) newFiles.add(entry)
+                    else if (previous.sizeBytes != entry.sizeBytes) refreshedMetadataCount++
                 }
-                // Use the newly observed entries, including current SAF document
-                // IDs and Root/Shizuku sizes, as the replacement index.
-                val merged = discovered.sortedBy { normalizedPath(it) }
+                val removedFiles = ArrayList<GameDataFile>()
+                for (entry in indexedGameFiles) {
+                    if (!discoveredByPath.containsKey(normalizedPath(entry))) removedFiles.add(entry)
+                }
+                // Preserve the scanner's traversal order; the UI's search and
+                // folder grouping do not require a global O(n log n) sort.
+                val merged = discovered
                 val modifiedVehicleFiles = indexedGameFiles.any { old ->
                     val key = normalizedPath(old)
                     val current = discoveredByPath[key]
