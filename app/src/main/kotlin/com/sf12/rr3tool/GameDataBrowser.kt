@@ -177,7 +177,8 @@ internal object GameDataBrowser {
         resolver: ContentResolver,
         treeUri: Uri,
         relativePath: String,
-        sourceFile: java.io.File
+        sourceFile: java.io.File,
+        createOnly: Boolean = false
     ): Uri {
         require(sourceFile.isFile) { "The staged output file does not exist." }
         val segments = relativePath.split('/')
@@ -196,6 +197,9 @@ internal object GameDataBrowser {
             val last = index == segments.lastIndex
             val existing = children(resolver, treeUri, parentId).firstOrNull {
                 it.name.equals(segment, ignoreCase = true)
+            }
+            if (last && createOnly && existing != null) {
+                throw IllegalStateException("An unindexed file already exists at $relativePath. Re-index the depot before installing.")
             }
             val child = existing ?: run {
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
@@ -269,7 +273,7 @@ internal object GameDataBrowser {
             val last = index == segments.lastIndex
             val child = children(resolver, treeUri, parentId).firstOrNull {
                 it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
-            } ?: return false
+            } ?: return true
             found = child
             parentId = child.documentId
         }
