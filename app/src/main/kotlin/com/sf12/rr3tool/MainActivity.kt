@@ -4658,7 +4658,7 @@ class MainActivity : Activity() {
                     backup?.delete()
                     items.forEach { it.backup?.delete() }
                     throw IllegalStateException(
-                        "Could not create a rollback copy of \${existing.relativePath}: " +
+                        "Could not create a rollback copy of ${existing.relativePath}: " +
                             (error.message ?: "read failed")
                     )
                 }
@@ -4682,7 +4682,7 @@ class MainActivity : Activity() {
                 val target = File(root, item.relativePath).canonicalFile
                 val prefix = root.path.trimEnd(File.separatorChar) + File.separator
                 if (!target.path.startsWith(prefix)) {
-                    throw SecurityException("The package path escaped the selected depot: \${item.relativePath}")
+                    throw SecurityException("The package path escaped the selected depot: ${item.relativePath}")
                 }
                 target.path
             }
@@ -4731,7 +4731,7 @@ class MainActivity : Activity() {
                     }
                     writer.join()
                     failure.get()?.let {
-                        throw IllegalStateException(it.message ?: "Shizuku could not write \${item.relativePath}.", it)
+                        throw IllegalStateException(it.message ?: "Shizuku could not write ${item.relativePath}.", it)
                     }
                 }
                 else -> {
@@ -4739,14 +4739,14 @@ class MainActivity : Activity() {
                     val target = File(root, item.relativePath).canonicalFile
                     val prefix = root.path.trimEnd(File.separatorChar) + File.separator
                     if (!target.path.startsWith(prefix)) {
-                        throw SecurityException("The package path escaped the selected depot: \${item.relativePath}")
+                        throw SecurityException("The package path escaped the selected depot: ${item.relativePath}")
                     }
                     if (item.existing == null && target.exists()) {
-                        throw IllegalStateException("An unindexed file already exists at \${item.relativePath}. Re-index the depot before installing.")
+                        throw IllegalStateException("An unindexed file already exists at ${item.relativePath}. Re-index the depot before installing.")
                     }
                     val parent = target.parentFile
                         ?: throw IllegalStateException("The package path has no parent directory.")
-                    runRootCommand("mkdir -p -- \${shellQuote(parent.path)}")
+                    runRootCommand("mkdir -p -- ${shellQuote(parent.path)}")
                     copyToRootPath(item.source, target.path)
                 }
             }
@@ -4755,7 +4755,7 @@ class MainActivity : Activity() {
             try {
                 copyGameFileToFile(targetEntry, verification)
                 if (!filesAreEqual(item.source, verification)) {
-                    throw IllegalStateException("Read-back verification failed for \${item.relativePath}.")
+                    throw IllegalStateException("Read-back verification failed for ${item.relativePath}.")
                 }
             } finally {
                 verification.delete()
@@ -4792,7 +4792,7 @@ class MainActivity : Activity() {
                                 val target = File(root, item.relativePath).canonicalFile
                                 val prefix = root.path.trimEnd(File.separatorChar) + File.separator
                                 if (!target.path.startsWith(prefix)) throw SecurityException("Rollback path escaped depot.")
-                                runRootCommand("rm -f -- \${shellQuote(target.path)}")
+                                runRootCommand("rm -f -- ${shellQuote(target.path)}")
                             }
                         }
                     }
@@ -5663,9 +5663,9 @@ class MainActivity : Activity() {
                             ?: throw IllegalStateException("The editable career text file contains no records.")
                         handedToEditor = true
                         runOnUiThread {
-                            gameFilesStatus.text = "Opened \${entry.relativePath} in the career editor."
+                            gameFilesStatus.text = "Opened ${entry.relativePath} in the career editor."
                             dataEditorStatus.text =
-                                "Loaded \${entry.name} as editable career data · " +
+                                "Loaded ${entry.name} as editable career data · " +
                                     summary.optInt("series") + " series · " +
                                     summary.optInt("tiers") + " tiers · " +
                                     summary.optInt("events") + " events."
@@ -6329,7 +6329,7 @@ class MainActivity : Activity() {
                         currentCamTweaksWorking = edited.copyOf()
                         camTweaksSaveButton.isEnabled = true
                         camTweaksStatus.text =
-                            "Saved and verified \${indexedSource.relativePath} directly in the RR3 depot. Car transforms and trailing bytes were retained."
+                            "Saved and verified ${indexedSource.relativePath} directly in the RR3 depot. Car transforms and trailing bytes were retained."
                     }
                 } catch (error: Exception) {
                     runOnUiThread {
@@ -8621,7 +8621,7 @@ class MainActivity : Activity() {
                             building = false
                             closeEditor()
                             dataEditorStatus.text =
-                                "Saved and verified \${sourceEntry.relativePath} · " +
+                                "Saved and verified ${sourceEntry.relativePath} · " +
                                     (if (encryptedSource) "RR3 NCT encryption retained." else "career data rebuilt.")
                             loadStatus.text = "Saved directly to the indexed RR3 depot."
                         }
@@ -9982,7 +9982,7 @@ class MainActivity : Activity() {
     }
     private fun addSection(parent: LinearLayout, title: String) {
         parent.addView(
-            text(title, 10, UiPalette.accent, bold = true).apply {
+            text(title, 10, UiPalette.accent, bold = true, italic = true).apply {
                 letterSpacing = 0.13f
             },
             matchWrap(top = 20, bottom = 9)
@@ -10032,22 +10032,32 @@ class MainActivity : Activity() {
             }
         }
     }
+    private val sofachromeRegular: Typeface by lazy(LazyThreadSafetyMode.NONE) {
+        resources.getFont(R.font.sofachrome_regular)
+    }
+    private val sofachromeItalic: Typeface by lazy(LazyThreadSafetyMode.NONE) {
+        resources.getFont(R.font.sofachrome_italic)
+    }
+
     private fun text(
         value: String,
         size: Int,
         color: Int,
-        bold: Boolean = false
+        bold: Boolean = false,
+        italic: Boolean = false
     ): TextView {
         return TextView(this).apply {
             text = value
             textSize = size.toFloat()
             setTextColor(color)
-            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setTypeface(if (italic) sofachromeItalic else sofachromeRegular,
+                if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
     }
     private fun editBox(hintText: String, value: String, numeric: Boolean = true): EditText {
         return EditText(this).apply {
             setSingleLine(true)
+            typeface = sofachromeRegular
             textSize = 15f
             setTextColor(UiPalette.text)
             setHintTextColor(UiPalette.textHint)
