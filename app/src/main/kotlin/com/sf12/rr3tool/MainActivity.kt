@@ -4068,6 +4068,20 @@ class MainActivity : Activity() {
         val nameInput = editBox("Livery display name", "", numeric = false)
         content.addView(text("Display name", 12, UiPalette.text, bold = true), matchWrap(bottom = 5))
         content.addView(nameInput, matchWrap(bottom = 10))
+        fun addReferenceField(label: String, hint: String): EditText {
+            content.addView(text(label, 12, UiPalette.text, bold = true), matchWrap(bottom = 4))
+            return editBox(hint, "", numeric = false).also {
+                content.addView(it, matchWrap(bottom = 8))
+            }
+        }
+        val swatchInput = addReferenceField("Preview image reference", "Leave blank to use the template path")
+        val logoInput = addReferenceField("Logo asset reference", "Leave blank to use the template path")
+        val armsInput = addReferenceField("Arms texture reference", "Leave blank to use the template path")
+        val driverInput = addReferenceField("Driver suit texture path", "Leave blank to use the template path")
+        content.addView(
+            text("These references are applied together with the display name and colour before the livery package is built.", 11, UiPalette.textSecondary),
+            matchWrap(bottom = 10)
+        )
         content.addView(text("Button colour · RGB (0–255)", 12, UiPalette.text, bold = true), matchWrap(bottom = 5))
         val rgbRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4087,7 +4101,10 @@ class MainActivity : Activity() {
         ), matchWrap(top = 10))
         val dialog = AlertDialog.Builder(this)
             .setTitle("Add livery slot")
-            .setView(content)
+            .setView(ScrollView(this).apply {
+                isFillViewport = true
+                addView(content)
+            })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Build ZIP", null)
             .create()
@@ -4112,6 +4129,31 @@ class MainActivity : Activity() {
                     liveryStatus.text = "The selected template livery is invalid."
                     return@setOnClickListener
                 }
+                val references = listOf(
+                    "Preview image" to swatchInput.text.toString().trim().ifBlank { selected.optString("swatch") },
+                    "Logo" to logoInput.text.toString().trim().ifBlank { selected.optString("logo") },
+                    "Arms texture" to armsInput.text.toString().trim().ifBlank { selected.optString("arms") },
+                    "Driver suit" to driverInput.text.toString().trim().ifBlank { selected.optString("driver") }
+                )
+                val tooLong = references.filter { it.second.toByteArray(Charsets.UTF_8).size > 1024 }
+                if (tooLong.isNotEmpty()) {
+                    liveryStatus.text = "Each asset reference must be at most 1024 UTF-8 bytes: " +
+                        tooLong.joinToString { it.first } + "."
+                    return@setOnClickListener
+                }
+                val unsafe = references.filter { (_, reference) ->
+                    reference.startsWith("/") || reference.contains("..") ||
+                        reference.replace('\\', '/').split('/').any { it == "." }
+                }
+                if (unsafe.isNotEmpty()) {
+                    liveryStatus.text = "Asset references must be safe relative depot paths: " +
+                        unsafe.joinToString { it.first } + "."
+                    return@setOnClickListener
+                }
+                val swatchReference = references[0].second
+                val logoReference = references[1].second
+                val armsReference = references[2].second
+                val driverReference = references[3].second
                 val textureOverride = selected.optString("texture")
                 val requestedStem = textureOverride.substringAfterLast('/').substringBefore('.')
                 val donorAsset = carAssets.firstOrNull {
@@ -4181,6 +4223,57 @@ class MainActivity : Activity() {
                         if (outputFiles.length() < 2) {
                             throw IllegalStateException("The livery writer did not return the expected livery and texture files.")
                         }
+                        val generatedLiveryFile = outputDir.walkTopDown().firstOrNull {
+                            it.isFile && it.name.equals("$carFolder.liveries.bin.nct", ignoreCase = true)
+                        } ?: throw IllegalStateException("The livery writer did not return the updated per-car livery list.")
+                        val generatedAssetList = outputDir.walkTopDown().firstOrNull {
+                            it.isFile && it.name.equals("asset_list_base.txtCache.txt", ignoreCase = true)
+                        } ?: throw IllegalStateException("The livery writer did not return the refreshed asset-list cache.")
+                        val generatedLiveryBytes = generatedLiveryFile.readBytes()
+                        val generatedPayload = JSONObject(NativeBridge.nativeInspectRr3Liveries(generatedLiveryBytes))
+                        if (!generatedPayload.optBoolean("ok")) {
+                            throw IllegalStateException(generatedPayload.optString("error", "Could not inspect the generated livery list."))
+                        }
+                        val generatedEntries = generatedPayload.optJSONArray("liveries")
+                            ?: throw IllegalStateException("The generated livery list contains no entries.")
+                        val newLiveryIndex = generatedEntries.length() - 1
+                        val newLiveryEntry = generatedEntries.optJSONObject(newLiveryIndex)
+                            ?: throw IllegalStateException("The newly generated livery entry is missing.")
+                        val meshes = ArrayList<Int>()
+                        val materials = ArrayList<Int>()
+                        val materialArray = newLiveryEntry.optJSONArray("materials") ?: org.json.JSONArray()
+                        for (i in 0 until materialArray.length()) {
+                            val material = materialArray.optJSONObject(i) ?: continue
+                            val mesh = material.optInt("mesh", -1)
+                            val materialId = material.optInt("material", -1)
+                            if (mesh >= 0 && materialId >= 0) {
+                                meshes.add(mesh)
+                                materials.add(materialId)
+                            }
+                        }
+                        val updatedLiveryBytes = NativeBridge.nativeUpdateRr3Livery(
+                            generatedLiveryBytes,
+                            newLiveryIndex,
+                            liveryName,
+                            swatchReference,
+                            logoReference,
+                            armsReference,
+                            driverReference,
+                            newLiveryEntry.optInt("flag", 1),
+                            red,
+                            green,
+                            blue,
+                            meshes.toIntArray(),
+                            materials.toIntArray()
+                        ) ?: throw IllegalStateException("Could not apply the additional livery metadata.")
+                        FileOutputStream(generatedLiveryFile).use { it.write(updatedLiveryBytes); it.fd.sync() }
+                        val liveryRelativePath = generatedLiveryFile.relativeTo(outputDir).invariantSeparatorsPath
+                        val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
+                            generatedAssetList.readBytes(),
+                            liveryRelativePath,
+                            updatedLiveryBytes
+                        ) ?: throw IllegalStateException("Could not refresh the asset-list cache after applying livery metadata.")
+                        FileOutputStream(generatedAssetList).use { it.write(updatedAssetList); it.fd.sync() }
                         val preparedZip = newCacheFile("rr3-livery-update", ".zip")
                         zipFile = preparedZip
                         ZipOutputStream(FileOutputStream(preparedZip).buffered()).use { zip ->
