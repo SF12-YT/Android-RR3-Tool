@@ -178,10 +178,11 @@ internal object GameDataBrowser {
         treeUri: Uri,
         relativePath: String,
         sourceFile: java.io.File
-    ) {
+    ): Uri {
         require(sourceFile.isFile) { "The staged output file does not exist." }
+        val segments = relativePath.split('/')
         require(relativePath.isNotBlank() && !relativePath.startsWith("/") &&
-            relativePath.split('/').all { it.isNotBlank() && it != "." && it != ".." }) {
+            segments.all { it.isNotBlank() && it != "." && it != ".." }) {
             "Invalid RR3 depot-relative file path."
         }
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -190,18 +191,35 @@ internal object GameDataBrowser {
             else findDepotFolder(resolver, treeUri, rootId))
             ?: throw IllegalStateException("The selected folder no longer contains a populated RR3 .depot.")
         var parentId = depot.documentId
-        var found: Child? = null
-        for ((index, segment) in relativePath.split('/').withIndex()) {
-            val last = index == relativePath.split('/').lastIndex
-            val child = children(resolver, treeUri, parentId).firstOrNull {
-                it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
-            } ?: throw IllegalStateException("Could not find $relativePath in the selected depot.")
-            found = child
+        var target: Child? = null
+        for ((index, segment) in segments.withIndex()) {
+            val last = index == segments.lastIndex
+            val existing = children(resolver, treeUri, parentId).firstOrNull {
+                it.name.equals(segment, ignoreCase = true)
+            }
+            val child = existing ?: run {
+                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+                val mimeType = if (last) "application/octet-stream" else Document.MIME_TYPE_DIR
+                val created = DocumentsContract.createDocument(resolver, parentUri, mimeType, segment)
+                    ?: throw IllegalStateException("Could not create depot path segment $segment.")
+                Child(
+                    DocumentsContract.getDocumentId(created),
+                    segment,
+                    !last,
+                    if (last) sourceFile.length() else 0L
+                )
+            }
+            if (!last && !child.isDirectory) {
+                throw IllegalStateException("A file already exists where a depot directory is required: $segment")
+            }
+            if (last && child.isDirectory) {
+                throw IllegalStateException("Expected a file, not a directory: $relativePath")
+            }
+            target = child
             parentId = child.documentId
         }
-        val target = found ?: throw IllegalStateException("Invalid empty depot path.")
-        if (target.isDirectory) throw IllegalStateException("Expected a file, not a directory: $relativePath")
-        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+        val finalTarget = target ?: throw IllegalStateException("Invalid empty depot path.")
+        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, finalTarget.documentId)
         val output = resolver.openOutputStream(uri, "wt")
             ?: throw IllegalStateException("Could not open $relativePath for writing.")
         output.use { destination ->
@@ -231,6 +249,34 @@ internal object GameDataBrowser {
                 }
             }
         }
+        return uri
+    }
+
+    fun deleteFile(resolver: ContentResolver, treeUri: Uri, relativePath: String): Boolean {
+        val segments = relativePath.split('/')
+        if (relativePath.isBlank() || relativePath.startsWith("/") ||
+            segments.any { it.isBlank() || it == "." || it == ".." }) return false
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = rootId.substringAfterLast('/').substringAfterLast(':')
+        val depot = if (rootName.equals(".depot", ignoreCase = true)) {
+            Folder(rootId, "", 0)
+        } else {
+            findDepotFolder(resolver, treeUri, rootId)
+        } ?: return false
+        var parentId = depot.documentId
+        var found: Child? = null
+        for ((index, segment) in segments.withIndex()) {
+            val last = index == segments.lastIndex
+            val child = children(resolver, treeUri, parentId).firstOrNull {
+                it.name.equals(segment, ignoreCase = true) && (last || it.isDirectory)
+            } ?: return false
+            found = child
+            parentId = child.documentId
+        }
+        val target = found ?: return false
+        if (target.isDirectory) return false
+        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
+        return DocumentsContract.deleteDocument(resolver, uri)
     }
 
     /** Deletes the model folder, per-car data record and separate livery-definition file. */
