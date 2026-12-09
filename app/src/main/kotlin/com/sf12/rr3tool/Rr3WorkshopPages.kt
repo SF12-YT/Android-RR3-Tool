@@ -1827,7 +1827,6 @@ internal class Rr3WorkshopPages(
                     playButton.text = "Replay lap"
                     playbackSeekBar.isEnabled = true
                     speedLimitSeekBar.isEnabled = true
-                    telemetryStatus.text = "Lap finished · adjust the speed limit, scrub, or replay."
                     return
                 }
                 updateTelemetryAt(simulationTime)
@@ -1841,7 +1840,6 @@ internal class Rr3WorkshopPages(
             playbackSeekBar.isEnabled = telemetryLap != null
             speedLimitSeekBar.isEnabled = telemetryLap != null
             playButton.text = "Resume"
-            telemetryStatus.text = "Paused · adjust the vehicle speed limit or scrub, then resume."
         }
 
         fun resetReplay() {
@@ -1853,9 +1851,6 @@ internal class Rr3WorkshopPages(
             playbackSeekBar.isEnabled = telemetryLap != null
             speedLimitSeekBar.isEnabled = telemetryLap != null
             playButton.text = "Play simulated lap"
-            telemetryStatus.text = if (telemetryLap == null) {
-                "Select a track layout to prepare the lap simulation."
-            } else "Ready · press play to start the simulated lap."
             if (telemetryLap != null) updateTelemetryAt(0.0)
         }
 
@@ -1866,7 +1861,6 @@ internal class Rr3WorkshopPages(
             playbackSeekBar.isEnabled = false
             speedLimitSeekBar.isEnabled = false
             playButton.text = "Pause"
-            telemetryStatus.text = "Lap replay running · speed and seek controls locked."
             lastPlaybackNanos = System.nanoTime()
             playbackHandler.post(replayTicker)
         }
@@ -1918,8 +1912,6 @@ internal class Rr3WorkshopPages(
                 telemetryLap = adjustedLap
                 simulationTime = adjustedLap.totalSeconds * progressThroughLap
                 updateTelemetryAt(simulationTime)
-                telemetryStatus.text = "Paused · recalculated at " +
-                    (speedLimitFraction * 100.0).toInt() + "% speed limit. Resume when ready."
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
@@ -2013,13 +2005,8 @@ internal class Rr3WorkshopPages(
                             playButton.alpha = 1f
                             playbackSeekBar.isEnabled = true
                             speedLimitSeekBar.isEnabled = true
-                            telemetryStatus.text = "Ready · " +
-                                lap.samples.size + " simulated samples · " +
-                                String.format(Locale.ROOT, "%.1f s", lap.totalSeconds) +
-                                " modelled lap. Throttle/brake bars show demand only."
                             updateTelemetryAt(0.0)
                         } else {
-                            telemetryStatus.text = "Route loaded, but Vehicle A's acceleration/braking data is insufficient for a telemetry replay."
                         }
                     }
                 }
