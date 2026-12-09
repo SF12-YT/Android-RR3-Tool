@@ -2794,7 +2794,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
     for (size_t i = 0; i < career.series.size(); ++i) {
         const auto& series = career.series[i];
         if (i) out << ',';
-        out << "{\"id\":" << series.id()
+        out << "{\"index\":" << i
+            << ",\"id\":" << series.id()
             << ",\"type\":" << series.type()
             << ",\"titleKey\":" << jsonString(series.titleKey())
             << ",\"descriptionKey\":" << jsonString(series.descKey()) << '}';
@@ -2816,6 +2817,43 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
         for (const auto& event : tier.events) eventTypes.push_back(event.type());
     std::sort(eventTypes.begin(), eventTypes.end());
     eventTypes.erase(std::unique(eventTypes.begin(), eventTypes.end()), eventTypes.end());
+    out << "],\"menu\":[";
+    std::function<void(const nfsnl::Rr3GroupNode&)> appendNode;
+    appendNode = [&](const nfsnl::Rr3GroupNode& node) {
+        out << "{\"type\":" << node.type
+            << ",\"nameKey\":" << jsonString(node.base.size() > 0 ? node.base[0].s : std::string{})
+            << ",\"flavourKey\":" << jsonString(node.base.size() > 1 ? node.base[1].s : std::string{})
+            << ",\"card\":" << jsonString(node.base.size() > 3 ? node.base[3].s : std::string{})
+            << ",\"pages\":[";
+        for (size_t p = 0; p < node.pages.size(); ++p) {
+            if (p) out << ',';
+            out << '[';
+            for (size_t q = 0; q < node.pages[p].size(); ++q) {
+                if (q) out << ',';
+                out << node.pages[p][q];
+            }
+            out << ']';
+        }
+        out << "],\"children\":[";
+        for (size_t c = 0; c < node.children.size(); ++c) {
+            if (c) out << ',';
+            appendNode(node.children[c]);
+        }
+        out << "]}";
+    };
+    for (size_t i = 0; i < career.superGroups.size(); ++i) {
+        if (i) out << ',';
+        const auto& group = career.superGroups[i];
+        out << "{\"kind\":" << group.kind
+            << ",\"name\":" << jsonString(group.name)
+            << ",\"card\":" << jsonString(group.card)
+            << ",\"groups\":[";
+        for (size_t j = 0; j < group.groups.size(); ++j) {
+            if (j) out << ',';
+            appendNode(group.groups[j]);
+        }
+        out << "]}";
+    }
     out << "],\"eventTypes\":[";
     for (size_t i = 0; i < eventTypes.size(); ++i) {
         if (i) out << ',';
