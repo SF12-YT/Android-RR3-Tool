@@ -810,7 +810,7 @@ internal class Rr3WorkshopPages(
         }
 
         val trackData = allFiles.filter { entry ->
-            val path = entry.relativePath.replace('\\\\', '/').lowercase(Locale.ROOT)
+            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
             path.startsWith("tracks/data/") && path.endsWith(".bin.nct") &&
                 matchesAlias(path)
         }
@@ -824,7 +824,7 @@ internal class Rr3WorkshopPages(
             val name = info.optString("name")
             val nameKey = name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
             val matched = aliases.any { alias -> nameKey.contains(alias) }
-            val folder = info.optString("folder").replace('\\\\', '/').trimEnd('/')
+            val folder = info.optString("folder").replace('\\', '/').trimEnd('/')
             if (matched && folder.isNotBlank()) {
                 resolvedFolder = folder
                 resolvedName = name
@@ -833,7 +833,7 @@ internal class Rr3WorkshopPages(
         }
 
         val minimap = allFiles.asSequence().filter { entry ->
-            val path = entry.relativePath.replace('\\\\', '/')
+            val path = entry.relativePath.replace('\\', '/')
             val lower = path.lowercase(Locale.ROOT)
             val leaf = lower.substringAfterLast('/')
             val insideTrackFolder = resolvedFolder.isNotBlank() &&
@@ -858,13 +858,13 @@ internal class Rr3WorkshopPages(
         }
 
         val routeFiles = allFiles.filter { entry ->
-            val lower = entry.relativePath.replace('\\\\', '/').lowercase(Locale.ROOT)
+            val lower = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
             val insideTrackFolder = resolvedFolder.isNotBlank() &&
                 lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
             val routeType = lower.endsWith(".spline") || lower.endsWith(".rr_ai")
             routeType && (insideTrackFolder || matchesAlias(lower))
         }.sortedBy { entry ->
-            val lower = entry.relativePath.replace('\\\\', '/').lowercase(Locale.ROOT)
+            val lower = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
             if (resolvedFolder.isNotBlank() &&
                 lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
             ) 0 else 1
