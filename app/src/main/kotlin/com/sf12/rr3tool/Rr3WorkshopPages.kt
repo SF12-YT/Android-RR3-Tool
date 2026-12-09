@@ -1061,10 +1061,10 @@ internal class Rr3WorkshopPages(
             fun sx(p: TrackRoutePoint) = left + (maxX - p.xMeters).toFloat() * scale
             fun sy(p: TrackRoutePoint) = top + (p.zMeters - minZ).toFloat() * scale
 
-            // Smooth high-to-low speed scale: green (fast) → red (medium) → blue (slow).
-            val fastColor = android.graphics.Color.rgb(0, 220, 120)
-            val middleColor = android.graphics.Color.rgb(245, 55, 65)
-            val slowColor = android.graphics.Color.rgb(45, 125, 255)
+            // Smooth speed scale: green (fast) → yellow (medium) → red (slow).
+            val fastColor = android.graphics.Color.rgb(0, 210, 95)
+            val middleColor = android.graphics.Color.rgb(255, 220, 0)
+            val slowColor = android.graphics.Color.rgb(235, 45, 45)
             fun blend(from: Int, to: Int, fraction: Double): Int {
                 val t = fraction.coerceIn(0.0, 1.0).toFloat()
                 return android.graphics.Color.rgb(
@@ -1184,8 +1184,12 @@ internal class Rr3WorkshopPages(
                 invalidate()
                 requestLayout()
             }
+        var currentTimeSeconds: Double = 0.0
+            set(value) {
+                field = value.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+                invalidate()
+            }
         private var zoom = 1.0
-        private var windowStart = 0.0
         private var lastTouchX = 0f
         private var lastTouchY = 0f
         private var horizontalDrag = false
@@ -1211,120 +1215,64 @@ internal class Rr3WorkshopPages(
             textSize = dp(9).toFloat()
         }
         fun zoomIn() {
-            val oldWindow = 1.0 / zoom
-            val center = windowStart + oldWindow * 0.5
-            zoom = (zoom * 1.35).coerceAtMost(12.0)
-            val newWindow = 1.0 / zoom
-            windowStart = (center - newWindow * 0.5).coerceIn(0.0, 1.0 - newWindow)
+            zoom = (zoom * 1.35).coerceAtMost(6.0)
             invalidate()
         }
         fun zoomOut() {
-            val oldWindow = 1.0 / zoom
-            val center = windowStart + oldWindow * 0.5
-            zoom = (zoom / 1.35).coerceAtLeast(1.0)
-            val newWindow = 1.0 / zoom
-            windowStart = (center - newWindow * 0.5).coerceIn(0.0, 1.0 - newWindow)
+            zoom = (zoom / 1.35).coerceAtLeast(0.5)
             invalidate()
         }
         fun resetZoom() {
             zoom = 1.0
-            windowStart = 0.0
             invalidate()
         }
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val desiredHeight = dp((metrics.size.coerceAtLeast(1) * 58) + 25)
+            val desiredHeight = dp(235)
             setMeasuredDimension(
                 resolveSize(suggestedMinimumWidth, widthMeasureSpec),
                 resolveSize(desiredHeight, heightMeasureSpec)
             )
         }
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            // At the full-lap view there is nothing to pan, so let the parent
-            // ScrollView handle vertical gestures normally.
-            if (zoom <= 1.001) return false
-            val plotWidth = (width - dp(46) - dp(8)).coerceAtLeast(1).toFloat()
-            val touchSlop = android.view.ViewConfiguration.get(activity).scaledTouchSlop
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    lastTouchX = event.x
-                    lastTouchY = event.y
-                    horizontalDrag = false
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val deltaX = event.x - lastTouchX
-                    val deltaY = event.y - lastTouchY
-                    if (!horizontalDrag) {
-                        if (kotlin.math.abs(deltaY) > touchSlop &&
-                            kotlin.math.abs(deltaY) > kotlin.math.abs(deltaX)
-                        ) {
-                            parent?.requestDisallowInterceptTouchEvent(false)
-                            return false
-                        }
-                        if (kotlin.math.abs(deltaX) > touchSlop &&
-                            kotlin.math.abs(deltaX) > kotlin.math.abs(deltaY)
-                        ) {
-                            horizontalDrag = true
-                            parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                    }
-                    if (horizontalDrag) {
-                        val visibleWindow = 1.0 / zoom
-                        windowStart = (windowStart - deltaX.toDouble() / plotWidth.toDouble() * visibleWindow)
-                            .coerceIn(0.0, 1.0 - visibleWindow)
-                        invalidate()
-                    }
-                    lastTouchX = event.x
-                    lastTouchY = event.y
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    horizontalDrag = false
-                    return true
-                }
-            }
-            return true
+            // Live telemetry follows playback; leave touch handling to the page ScrollView.
+            return false
         }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val data = samples
             if (data.size < 2) {
-                canvas.drawText("No telemetry graph available.", dp(8).toFloat(), dp(20).toFloat(), textPaint)
+                canvas.drawText("No live telemetry yet — start the replay.", dp(8).toFloat(), dp(20).toFloat(), textPaint)
                 return
             }
-            val plotLeft = dp(45).toFloat()
+            val now = currentTimeSeconds
+            val windowSeconds = (10.0 / zoom).coerceIn(1.5, 20.0)
+            val startTime = (now - windowSeconds).coerceAtLeast(0.0)
+            val endTime = now.coerceAtLeast(startTime + 0.05)
+            val visible = data.withIndex().filter { (_, sample) ->
+                sample.elapsedSeconds >= startTime && sample.elapsedSeconds <= endTime
+            }
+            if (visible.size < 2) {
+                canvas.drawText("Waiting for more live samples…", dp(8).toFloat(), dp(20).toFloat(), textPaint)
+                return
+            }
+            val plotLeft = dp(43).toFloat()
             val plotRight = (width - dp(8)).toFloat()
+            val plotTop = dp(35).toFloat()
+            val plotBottom = height - dp(23).toFloat()
             val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
-            val visibleWindow = 1.0 / zoom
-            val windowEnd = windowStart + visibleWindow
-            val rowHeight = (height - dp(18).toFloat()) / metrics.size.coerceAtLeast(1)
-            val maxDistance = data.last().distanceMeters
-            val minDistance = data.first().distanceMeters
-            val distanceSpan = (maxDistance - minDistance).coerceAtLeast(1e-6)
+            val plotHeight = (plotBottom - plotTop).coerceAtLeast(1f)
+            for (step in 0..2) {
+                val y = plotTop + plotHeight * step / 2f
+                canvas.drawLine(plotLeft, y, plotRight, y, gridPaint)
+            }
+            val latest = data.lastOrNull { it.elapsedSeconds <= now } ?: data.first()
             metrics.forEachIndexed { metricIndex, metric ->
-                val top = dp(8).toFloat() + rowHeight * metricIndex
-                val bottom = top + rowHeight - dp(6)
-                val chartTop = top + dp(14)
-                val chartBottom = bottom - dp(3)
-                canvas.drawLine(plotLeft, chartTop, plotRight, chartTop, gridPaint)
-                canvas.drawLine(plotLeft, chartBottom, plotRight, chartBottom, gridPaint)
-                val values = data.map { sample ->
-                    when (metric) {
-                        "Speed" -> sample.speedKmh
-                        "Brake" -> sample.brakeFraction * 100.0
-                        "Throttle" -> sample.throttleFraction * 100.0
-                        "Gear" -> sample.gear.toDouble()
-                        "RPM" -> sample.rpm
-                        else -> 0.0
-                    }
-                }
-                val valueMax = when (metric) {
-                    "Brake", "Throttle" -> 100.0
-                    "Gear" -> values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
-                    "RPM" -> values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
-                    else -> values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+                val current = when (metric) {
+                    "Speed" -> latest.speedKmh
+                    "Brake" -> latest.brakeFraction * 100.0
+                    "Throttle" -> latest.throttleFraction * 100.0
+                    "Gear" -> latest.gear.toDouble()
+                    else -> latest.rpm
                 }
                 val unit = when (metric) {
                     "Speed" -> "km/h"
@@ -1332,39 +1280,44 @@ internal class Rr3WorkshopPages(
                     "Gear" -> "gear"
                     else -> "rpm"
                 }
-                val title = "$metric · ${String.format(Locale.ROOT, "%.0f", valueMax)} $unit"
-                canvas.drawText(title, dp(5).toFloat(), top + dp(10).toFloat(), textPaint)
+                val valueText = if (metric == "Gear") current.toInt().toString()
+                    else String.format(Locale.ROOT, "%.0f", current)
+                val legend = "$metric $valueText $unit"
+                textPaint.color = lineColors[metricIndex % lineColors.size]
+                val legendX = if (metricIndex % 2 == 0) dp(5).toFloat() else width * 0.52f
+                val legendY = dp(12 + (metricIndex / 2) * 12).toFloat()
+                canvas.drawText(legend, legendX, legendY, textPaint)
+                val values = visible.map { (_, sample) ->
+                    when (metric) {
+                        "Speed" -> sample.speedKmh
+                        "Brake" -> sample.brakeFraction * 100.0
+                        "Throttle" -> sample.throttleFraction * 100.0
+                        "Gear" -> sample.gear.toDouble()
+                        else -> sample.rpm
+                    }
+                }
+                val minValue = if (metric == "Brake" || metric == "Throttle") 0.0
+                    else values.minOrNull() ?: 0.0
+                val maxValue = (if (metric == "Brake" || metric == "Throttle") 100.0
+                    else values.maxOrNull() ?: 1.0).coerceAtLeast(minValue + 1e-6)
                 val path = Path()
-                var started = false
-                data.forEachIndexed { index, sample ->
-                    val distanceFraction = ((sample.distanceMeters - minDistance) / distanceSpan)
+                values.forEachIndexed { index, value ->
+                    val sample = visible[index].value
+                    val xFraction = ((sample.elapsedSeconds - startTime) / (endTime - startTime))
                         .coerceIn(0.0, 1.0)
-                    if (distanceFraction < windowStart || distanceFraction > windowEnd) return@forEachIndexed
-                    val xFraction = ((distanceFraction - windowStart) / visibleWindow).coerceIn(0.0, 1.0)
-                    val value = values[index]
-                    val yFraction = (value / valueMax).coerceIn(0.0, 1.0)
+                    val yFraction = ((value - minValue) / (maxValue - minValue)).coerceIn(0.0, 1.0)
                     val x = plotLeft + plotWidth * xFraction.toFloat()
-                    val y = chartBottom - (chartBottom - chartTop) * yFraction.toFloat()
-                    if (!started) {
-                        path.moveTo(x, y)
-                        started = true
-                    } else path.lineTo(x, y)
+                    val y = plotBottom - plotHeight * yFraction.toFloat()
+                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 linePaint.color = lineColors[metricIndex % lineColors.size]
                 canvas.drawPath(path, linePaint)
             }
-            canvas.drawText(
-                "${(windowStart * 100).toInt()}% lap",
-                plotLeft,
-                height - dp(2).toFloat(),
-                textPaint
-            )
-            canvas.drawText(
-                "${(windowEnd * 100).toInt()}%",
-                plotRight - textPaint.measureText("${(windowEnd * 100).toInt()}%"),
-                height - dp(2).toFloat(),
-                textPaint
-            )
+            textPaint.color = UiPalette.textMuted
+            val leftLabel = String.format(Locale.ROOT, "%.1f s", startTime)
+            val rightLabel = String.format(Locale.ROOT, "%.1f s", now)
+            canvas.drawText(leftLabel, plotLeft, height - dp(5).toFloat(), textPaint)
+            canvas.drawText(rightLabel, plotRight - textPaint.measureText(rightLabel), height - dp(5).toFloat(), textPaint)
         }
     }
 
@@ -1495,9 +1448,9 @@ internal class Rr3WorkshopPages(
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), 0f,
                     intArrayOf(
-                        android.graphics.Color.rgb(0, 220, 120),
-                        android.graphics.Color.rgb(245, 55, 65),
-                        android.graphics.Color.rgb(45, 125, 255)
+                        android.graphics.Color.rgb(235, 45, 45),
+                        android.graphics.Color.rgb(255, 220, 0),
+                        android.graphics.Color.rgb(0, 210, 95)
                     ),
                     null,
                     Shader.TileMode.CLAMP
@@ -1507,8 +1460,8 @@ internal class Rr3WorkshopPages(
                 paint.color = UiPalette.textMuted
                 paint.textSize = dp(9).toFloat()
                 val fast = "FAST · GREEN"
-                val medium = "MID · RED"
-                val slow = "SLOW · BLUE"
+                val medium = "MID · YELLOW"
+                val slow = "SLOW · RED"
                 canvas.drawText(fast, 0f, dp(21).toFloat(), paint)
                 canvas.drawText(
                     medium,
@@ -1650,8 +1603,8 @@ internal class Rr3WorkshopPages(
 
         val lapTimeLabel = label("LAP TIME  — / —", 10, muted = true)
         telemetryCard.addView(lapTimeLabel, wrap(top = 8))
-        val deltaLabel = label("A  +0.00 s   ·   B  —", 11, bold = true).apply {
-            setTextColor(android.graphics.Color.rgb(190, 115, 255))
+        val deltaLabel = label("DELTA  —", 11, bold = true).apply {
+            setTextColor(UiPalette.textMuted)
         }
         telemetryCard.addView(deltaLabel, wrap(top = 3))
         val playbackSeekBar = SeekBar(activity).apply {
@@ -1777,6 +1730,7 @@ internal class Rr3WorkshopPages(
             graphView.samples = if (graphVehicleSpinner.selectedItemPosition == 1) {
                 telemetryLapB?.samples.orEmpty()
             } else telemetryLap?.samples.orEmpty()
+            graphView.currentTimeSeconds = simulationTime
         }
 
         graphVehicleSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -1791,6 +1745,7 @@ internal class Rr3WorkshopPages(
             val samples = lap.samples
             if (samples.isEmpty()) return
             simulationTime = seconds.coerceIn(0.0, lap.totalSeconds)
+            graphView.currentTimeSeconds = simulationTime
             var index = 0
             while (index < samples.lastIndex &&
                 samples[index + 1].elapsedSeconds <= simulationTime
@@ -1827,12 +1782,20 @@ internal class Rr3WorkshopPages(
                 } ?: -1
                 routeOverlay.vehicleBPointIndex = bIndex
                 val bArrivalAtReference = timeAtDistance(comparisonLap, referenceDistance)
-                val delta = bArrivalAtReference - simulationTime
-                deltaLabel.text = "A  +0.00 s   ·   B  " + String.format(Locale.ROOT, "%+.2f s", delta) +
-                    if (delta < -0.005) "  AHEAD" else if (delta > 0.005) "  BEHIND" else "  EVEN"
+                // Positive means B reaches A's current position earlier (B is ahead).
+                // Negative means B is behind A. A is always the reference.
+                val delta = simulationTime - bArrivalAtReference
+                deltaLabel.text = "DELTA  " + String.format(Locale.ROOT, "%+.2f s", delta) +
+                    if (delta > 0.005) "  B AHEAD" else if (delta < -0.005) "  B BEHIND" else "  EVEN"
+                deltaLabel.setTextColor(when {
+                    delta > 0.005 -> android.graphics.Color.rgb(255, 215, 0)
+                    delta < -0.005 -> android.graphics.Color.rgb(0, 210, 95)
+                    else -> UiPalette.textMuted
+                })
             } else {
                 routeOverlay.vehicleBPointIndex = -1
-                deltaLabel.text = "A  +0.00 s   ·   B  —"
+                deltaLabel.text = "DELTA  —"
+                deltaLabel.setTextColor(UiPalette.textMuted)
             }
             if (!userSeeking) {
                 playbackSeekBar.progress = (simulationTime / lap.totalSeconds * playbackSeekBar.max)
