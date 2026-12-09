@@ -187,11 +187,13 @@ internal object Rr3TrackRouteParser {
     fun simulateLap(
         path: TrackRoutePath,
         accelerationProfile: List<Pair<Double, Double>>,
-        brakingDistanceFeet: Double
+        brakingDistanceFeet: Double,
+        speedLimitFraction: Double = 1.0
     ): TrackTelemetryLap? = runCatching {
         val source = path.points
         if (source.size < 5 || accelerationProfile.size < 2 ||
-            !brakingDistanceFeet.isFinite() || brakingDistanceFeet <= 0.0
+            !brakingDistanceFeet.isFinite() || brakingDistanceFeet <= 0.0 ||
+            !speedLimitFraction.isFinite() || speedLimitFraction !in 0.5..1.0
         ) return null
 
         val accelerationCurve = accelerationProfile.zipWithNext().mapNotNull { (before, after) ->
@@ -237,7 +239,7 @@ internal object Rr3TrackRouteParser {
                 .coerceAtLeast(0.25)
         }
         val speeds = DoubleArray(count) { index ->
-            (source[index].estimatedSpeedKmh / 3.6).coerceIn(0.5, 120.0)
+            (source[index].estimatedSpeedKmh * speedLimitFraction / 3.6).coerceIn(0.5, 120.0)
         }
 
         // Repeated cyclic forward/backward passes make the speed at the start
