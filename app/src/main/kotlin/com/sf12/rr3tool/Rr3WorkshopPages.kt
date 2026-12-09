@@ -1253,6 +1253,33 @@ internal class Rr3WorkshopPages(
                 field = value
                 invalidate()
             }
+        var sectorBoundaryDistances: List<Double> = emptyList()
+            set(value) {
+                field = value.filter { it.isFinite() }.sorted()
+                invalidate()
+            }
+        private var sectorCalloutNumber: Int = 0
+        private var sectorCalloutDistance: Double = 0.0
+        private var sectorCalloutValue: String? = null
+
+        fun showSectorCallout(number: Int, distanceMeters: Double) {
+            sectorCalloutNumber = number.coerceIn(1, 3)
+            sectorCalloutDistance = distanceMeters
+            sectorCalloutValue = null
+            invalidate()
+        }
+
+        fun setSectorCalloutTime(value: String) {
+            if (sectorCalloutNumber <= 0) return
+            sectorCalloutValue = value
+            invalidate()
+        }
+
+        fun clearSectorCallout() {
+            sectorCalloutNumber = 0
+            sectorCalloutValue = null
+            invalidate()
+        }
 
         private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -1289,6 +1316,28 @@ internal class Rr3WorkshopPages(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(dp(3).toFloat(), 0f, 0f, android.graphics.Color.BLACK)
         }
+        private val sectorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(190, 195, 202)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+            strokeCap = Paint.Cap.SQUARE
+        }
+        private val sectorChipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(35, 38, 43)
+            style = Paint.Style.FILL
+            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
+        }
+        private val sectorChipBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(180, 185, 192)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+        private val sectorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = dp(9).toFloat()
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
 
         init {
             // Standalone map: render only the selected AI spline, no minimap layer.
@@ -1321,6 +1370,26 @@ internal class Rr3WorkshopPages(
             // or the simulated lap's travel direction.
             fun sx(p: TrackRoutePoint) = left + (maxX - p.xMeters).toFloat() * scale
             fun sy(p: TrackRoutePoint) = top + (maxZ - p.zMeters).toFloat() * scale
+            fun pointAtDistance(distanceMeters: Double): TrackRoutePoint {
+                val target = distanceMeters.coerceIn(
+                    points.first().distanceMeters, points.last().distanceMeters
+                )
+                val upper = points.indexOfFirst { it.distanceMeters >= target }
+                    .let { if (it < 1) 1 else it.coerceAtMost(points.lastIndex) }
+                val before = points[upper - 1]
+                val after = points[upper]
+                val span = after.distanceMeters - before.distanceMeters
+                val fraction = if (span > 1e-9) {
+                    ((target - before.distanceMeters) / span).coerceIn(0.0, 1.0)
+                } else 0.0
+                return TrackRoutePoint(
+                    xMeters = before.xMeters + (after.xMeters - before.xMeters) * fraction,
+                    zMeters = before.zMeters + (after.zMeters - before.zMeters) * fraction,
+                    distanceMeters = target,
+                    estimatedSpeedKmh = before.estimatedSpeedKmh +
+                        (after.estimatedSpeedKmh - before.estimatedSpeedKmh) * fraction
+                )
+            }
 
             // Smooth speed scale relative to this vehicle's maximum KPH.
             // Below 0.27× is blood red; 0.27–0.48× transitions to red;
@@ -1368,6 +1437,57 @@ internal class Rr3WorkshopPages(
                 routePaint.color = colour((a.estimatedSpeedKmh + b.estimatedSpeedKmh) * 0.5)
                 canvas.drawLine(sx(a), sy(a), sx(b), sy(b), routePaint)
             }
+            // Sector boundaries are deliberately neutral annotations: they
+            // never tint or overwrite the speed-coloured route underneath.
+            val tickHalf = dp(5).toFloat()
+            sectorBoundaryDistances.forEachIndexed { boundaryIndex, distance ->
+                val anchor = pointAtDistance(distance)
+                val before = pointAtDistance(distance - 2.0)
+                val after = pointAtDistance(distance + 2.0)
+                val ax = sx(anchor)
+                val ay = sy(anchor)
+                val dx = sx(after) - sx(before)
+                val dy = sy(after) - sy(before)
+                val magnitude = kotlin.math.hypot(dx.toDouble(), dy.toDouble())
+                    .toFloat().coerceAtLeast(0.001f)
+                val px = -dy / magnitude
+                val py = dx / magnitude
+                canvas.drawLine(
+                    ax - px * tickHalf, ay - py * tickHalf,
+                    ax + px * tickHalf, ay + py * tickHalf, sectorTickPaint
+                )
+                sectorTextPaint.textSize = dp(8).toFloat()
+                sectorTextPaint.alpha = 210
+                val tag = "S${boundaryIndex + 1}"
+                canvas.drawText(tag, ax + dp(8), ay - dp(7), sectorTextPaint)
+            }
+
+            if (sectorCalloutNumber > 0) {
+                val anchor = pointAtDistance(sectorCalloutDistance)
+                val anchorX = sx(anchor)
+                val anchorY = sy(anchor)
+                val text = sectorCalloutValue ?: "SECTOR ${sectorCalloutNumber}"
+                sectorTextPaint.textSize = dp(9).toFloat()
+                val chipWidth = sectorTextPaint.measureText(text) + dp(18)
+                val chipHeight = dp(23).toFloat()
+                val chipLeft = (anchorX - chipWidth * 0.5f)
+                    .coerceIn(dp(5).toFloat(), (width - dp(5) - chipWidth).coerceAtLeast(dp(5).toFloat()))
+                val chipTop = (anchorY - dp(38).toFloat())
+                    .coerceIn(dp(5).toFloat(), (height - dp(5) - chipHeight).coerceAtLeast(dp(5).toFloat()))
+                val chipRect = android.graphics.RectF(
+                    chipLeft, chipTop, chipLeft + chipWidth, chipTop + chipHeight
+                )
+                val connectorX = (anchorX - chipLeft).coerceIn(dp(7).toFloat(), chipWidth - dp(7).toFloat())
+                canvas.drawLine(
+                    anchorX, anchorY, chipLeft + connectorX,
+                    chipTop + chipHeight, sectorTickPaint
+                )
+                canvas.drawRoundRect(chipRect, dp(5).toFloat(), dp(5).toFloat(), sectorChipPaint)
+                canvas.drawRoundRect(chipRect, dp(5).toFloat(), dp(5).toFloat(), sectorChipBorderPaint)
+                val baseline = chipTop + (chipHeight - sectorTextPaint.ascent() - sectorTextPaint.descent()) * 0.5f
+                canvas.drawText(text, chipRect.centerX(), baseline, sectorTextPaint)
+            }
+
             val first = points.first()
             canvas.drawCircle(sx(first), sy(first), dp(5).toFloat(), startPaint)
             canvas.drawText("START", sx(first) + dp(7), sy(first) - dp(7), labelPaint)
