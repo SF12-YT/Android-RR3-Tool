@@ -7099,13 +7099,11 @@ class MainActivity : Activity() {
         }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
         val listExpanded = preferences.getBoolean("career_indexed_files_expanded", true)
         careerIndexedFilesContainer.addView(
-            actionButton(
-                (if (listExpanded) "▾  " else "▸  ") + "INDEXED CAREER FILES · ${entries.size}"
-            ) {
+            sectionToggleRow("INDEXED CAREER FILES", "${entries.size}", listExpanded) {
                 preferences.edit().putBoolean("career_indexed_files_expanded", !listExpanded).apply()
                 renderCareerIndexedChoices()
             },
-            matchWrap(bottom = 7)
+            matchWrap(bottom = 3)
         )
         if (!listExpanded) return
         if (entries.isEmpty()) {
@@ -7154,14 +7152,15 @@ class MainActivity : Activity() {
         }
         val listExpanded = preferences.getBoolean("track_indexed_files_expanded", true)
         trackIndexedFilesContainer.addView(
-            actionButton(
-                (if (listExpanded) "▾  " else "▸  ") + "INDEXED TRACKS · ${entries.size}" +
-                    if (query.isNotEmpty()) " / ${allEntries.size}" else ""
+            sectionToggleRow(
+                "INDEXED TRACKS",
+                "${entries.size}" + if (query.isNotEmpty()) " / ${allEntries.size}" else "",
+                listExpanded
             ) {
                 preferences.edit().putBoolean("track_indexed_files_expanded", !listExpanded).apply()
                 renderTrackIndexedChoices()
             },
-            matchWrap(bottom = 7)
+            matchWrap(bottom = 3)
         )
         if (!listExpanded) return
         val pendingNameLabels = mutableListOf<Pair<GameDataFile, TextView?>>()
@@ -7594,39 +7593,16 @@ class MainActivity : Activity() {
             )
         }
         val listExpanded = preferences.getBoolean("car_editor_vehicle_list_expanded", true)
-        val vehicleSectionHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(3), dp(5), dp(3), dp(5))
-            minimumHeight = dp(32)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
+        carEditorIndexedCarsContainer.addView(
+            sectionToggleRow(
+                "ALL VEHICLES",
+                if (query.isNotBlank()) "${visibleCars.size} / ${rr3IndexedCars.size}" else "${visibleCars.size} cars",
+                listExpanded
+            ) {
                 preferences.edit().putBoolean("car_editor_vehicle_list_expanded", !listExpanded).apply()
                 renderCarEditorIndexedChoices()
-            }
-        }
-        vehicleSectionHeader.addView(
-            text("ALL VEHICLES", 11, UiPalette.textMuted, bold = true),
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        vehicleSectionHeader.addView(
-            text(
-                if (query.isNotBlank()) "${visibleCars.size} / ${rr3IndexedCars.size}" else "${visibleCars.size} cars",
-                10, UiPalette.textSubtle
-            ),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        vehicleSectionHeader.addView(
-            text(if (listExpanded) "⌄" else "›", 17, UiPalette.textSecondary, bold = true).apply {
-                setPadding(dp(9), 0, dp(2), 0)
             },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        )
-        carEditorIndexedCarsContainer.addView(vehicleSectionHeader, matchWrap())
-        carEditorIndexedCarsContainer.addView(
-            View(this).apply { setBackgroundColor(UiPalette.outline) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+            matchWrap(bottom = 3)
         )
         if (!listExpanded) return
         if (visibleCars.isEmpty()) {
@@ -9843,11 +9819,11 @@ class MainActivity : Activity() {
         }
         val seriesExpanded = preferences.getBoolean("career_series_results_expanded", true)
         target.addView(
-            actionButton((if (seriesExpanded) "▾  " else "▸  ") + "SERIES · ${matchingSeries.size} match(es)") {
+            sectionToggleRow("SERIES", "${matchingSeries.size} match(es)", seriesExpanded) {
                 preferences.edit().putBoolean("career_series_results_expanded", !seriesExpanded).apply()
                 renderCareerSearchResults(rawQuery, series, tiers, target)
             },
-            matchWrap(bottom = 7)
+            matchWrap(bottom = 3)
         )
         if (seriesExpanded) {
             matchingSeries.take(maxRowsPerGroup).forEach { item ->
@@ -9901,11 +9877,11 @@ class MainActivity : Activity() {
         }
         val tiersExpanded = preferences.getBoolean("career_tiers_results_expanded", true)
         target.addView(
-            actionButton((if (tiersExpanded) "▾  " else "▸  ") + "TIER STRUCTURE · ${matchingTiers.size} match(es)") {
+            sectionToggleRow("TIER STRUCTURE", "${matchingTiers.size} match(es)", tiersExpanded) {
                 preferences.edit().putBoolean("career_tiers_results_expanded", !tiersExpanded).apply()
                 renderCareerSearchResults(rawQuery, series, tiers, target)
             },
-            matchWrap(top = 12, bottom = 7)
+            matchWrap(top = 10, bottom = 3)
         )
         if (tiersExpanded) {
             matchingTiers.take(maxRowsPerGroup).forEach { item ->
@@ -12403,6 +12379,45 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun sectionToggleRow(
+        title: String,
+        detail: String,
+        expanded: Boolean,
+        action: () -> Unit
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(5), dp(3), dp(5))
+            minimumHeight = dp(32)
+            background = interactiveBackground(Color.TRANSPARENT, dp(5).toFloat())
+            isClickable = true
+            isFocusable = true
+            addView(
+                text(title.uppercase(Locale.ROOT), 11, UiPalette.textMuted, bold = true),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            if (detail.isNotBlank()) {
+                addView(
+                    text(detail, 10, UiPalette.textSubtle),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                )
+            }
+            addView(
+                text(if (expanded) "⌄" else "›", 17, UiPalette.textSecondary, bold = true).apply {
+                    setPadding(dp(9), 0, dp(2), 0)
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
+        }
+    }
+
     private fun text(
         value: String,
         size: Int,
