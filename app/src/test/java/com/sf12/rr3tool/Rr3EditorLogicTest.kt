@@ -110,6 +110,34 @@ class Rr3EditorLogicTest {
     }
 
     @Test
+    fun longitudinalSpeedProfileMatchesStoredZeroToSixtyTime() {
+        val profile = Rr3EditorLogic.longitudinalSpeedProfile(
+            weightLb = 3400.0,
+            powerHp = 500.0,
+            gripG = 1.2,
+            zeroToSixtySeconds = 3.8,
+            topSpeedMph = 190.0
+        )
+        assertTrue(profile != null && profile.size > 50)
+        assertEquals(0.0, profile!!.first().second, 1e-9)
+        assertEquals(190.0, profile.last().second, 1e-9)
+        assertTrue(profile.zipWithNext().all { (a, b) ->
+            b.first > a.first && b.second > a.second
+        })
+        assertEquals(3.8, Rr3EditorLogic.timeAtSpeed(profile, 60.0)!!, 0.015)
+    }
+
+    @Test
+    fun brakingProfileEndsAtZeroAndUsesOfficialStoppingDistance() {
+        val profile = Rr3EditorLogic.brakingSpeedProfile(110.0)
+        assertEquals(0.0, profile!!.last().second, 1e-9)
+        assertEquals(60.0, profile.first().second, 1e-9)
+        val stopSeconds = profile.last().first
+        val initialFps = 60.0 * 5280.0 / 3600.0
+        assertEquals(2.0 * 110.0 / initialFps, stopSeconds, 1e-9)
+    }
+
+    @Test
     fun trackVariantsShareOneBaseNameAndUseReadableLabels() {
         assertEquals(
             "Mount Panorama",
