@@ -1982,10 +1982,18 @@ internal class Rr3WorkshopPages(
                 } else "No selectable route layouts were found for this circuit."
                 return
             }
+
             val vehicleGrip = fieldNumber(a, "grip_max") ?: fieldNumber(a, "grip") ?: 1.0
             val vehicleTopSpeed = (
                 fieldNumber(a, "top_speed_max") ?: fieldNumber(a, "top_speed") ?: 190.0
             ) * 1.609344
+            val vehicleProfileB = b?.let(::vehicleTimeProfile)
+            val vehicleGripB = b?.let {
+                fieldNumber(it, "grip_max") ?: fieldNumber(it, "grip")
+            }
+            val vehicleTopSpeedB = b?.let {
+                (fieldNumber(it, "top_speed_max") ?: fieldNumber(it, "top_speed") ?: 190.0) * 1.609344
+            }
             routeOverlay.speedTopSpeedKmh = vehicleTopSpeed
             speedLegend.invalidate()
             Thread {
@@ -1994,10 +2002,47 @@ internal class Rr3WorkshopPages(
                 }.getOrNull()
                 val vehicleProfile = vehicleTimeProfile(a)
                 val brakingDistance = fieldNumber(a, "braking_max") ?: fieldNumber(a, "braking")
+                val gearShifts = speedProfile(a).orEmpty()
+                val shiftRpm = fieldNumber(a, "shift_up") ?: fieldNumber(a, "limiter")
+                    ?: fieldNumber(a, "redline") ?: 0.0
+                val routeB = if (result?.route != null && vehicleGripB != null &&
+                    vehicleTopSpeedB != null
+                ) {
+                    Rr3TrackRouteParser.estimateCorneringSpeeds(
+                        result.route, vehicleGripB, vehicleTopSpeedB
+                    )
+                } else null
+                val brakingDistanceB = b?.let {
+                    fieldNumber(it, "braking_max") ?: fieldNumber(it, "braking")
+                }
+                val gearShiftsB = b?.let(::speedProfile).orEmpty()
+                val shiftRpmB = b?.let {
+                    fieldNumber(it, "shift_up") ?: fieldNumber(it, "limiter")
+                        ?: fieldNumber(it, "redline") ?: 0.0
+                } ?: 0.0
                 val lap = result?.route?.let { route ->
                     if (vehicleProfile != null && brakingDistance != null) {
                         Rr3TrackRouteParser.simulateLap(
-                            route, vehicleProfile.acceleration, brakingDistance, speedLimitFraction
+                            path = route,
+                            accelerationProfile = vehicleProfile.acceleration,
+                            brakingDistanceFeet = brakingDistance,
+                            speedLimitFraction = speedLimitFraction,
+                            gripG = vehicleGrip,
+                            gearShiftSpeedsMph = gearShifts,
+                            shiftRpm = shiftRpm
+                        )
+                    } else null
+                }
+                val lapB = routeB?.let { route ->
+                    if (vehicleProfileB != null && brakingDistanceB != null && vehicleGripB != null) {
+                        Rr3TrackRouteParser.simulateLap(
+                            path = route,
+                            accelerationProfile = vehicleProfileB.acceleration,
+                            brakingDistanceFeet = brakingDistanceB,
+                            speedLimitFraction = speedLimitFraction,
+                            gripG = vehicleGripB,
+                            gearShiftSpeedsMph = gearShiftsB,
+                            shiftRpm = shiftRpmB
                         )
                     } else null
                 }
@@ -2005,6 +2050,7 @@ internal class Rr3WorkshopPages(
                     if (token != mapRequest) return@runOnUiThread
                     val route = result?.route
                     routeOverlay.routePoints = route?.points.orEmpty()
+                    routeOverlay.vehicleBPointIndex = -1
                     routeOverlay.visibility = if (route != null) View.VISIBLE else View.GONE
                     val ai = result?.aiMetadata
                     mapStatus.text = if (route == null) {
@@ -2015,6 +2061,8 @@ internal class Rr3WorkshopPages(
                         append(route.points.size)
                         append(" AI points · ")
                         append(String.format(Locale.ROOT, "%.3f km", route.lengthMeters / 1000.0))
+                        append(" · A grip ")
+                        append(String.format(Locale.ROOT, "%.3f G", vehicleGrip))
                         if (ai != null) {
                             append(" · .rr_ai v")
                             append(ai.version)
@@ -2030,9 +2078,21 @@ internal class Rr3WorkshopPages(
                     if (route != null) {
                         telemetryCard.visibility = View.VISIBLE
                         telemetryBaseRoute = route
+                        telemetryBaseRouteB = routeB
                         telemetryVehicleProfile = vehicleProfile
+                        telemetryVehicleProfileB = vehicleProfileB
                         telemetryBrakingDistanceFeet = brakingDistance
+                        telemetryBrakingDistanceFeetB = brakingDistanceB
+                        telemetryGripG = vehicleGrip
+                        telemetryGripGB = vehicleGripB
+                        telemetryGearShiftSpeedsMph = gearShifts
+                        telemetryGearShiftSpeedsMphB = gearShiftsB
+                        telemetryShiftRpm = shiftRpm
+                        telemetryShiftRpmB = shiftRpmB
                         telemetryLap = lap
+                        telemetryLapB = lapB
+                        corneringUtilization = 1.0
+                        refreshGraphSamples()
                         if (lap != null) {
                             playButton.isEnabled = true
                             playButton.alpha = 1f
@@ -2040,6 +2100,10 @@ internal class Rr3WorkshopPages(
                             speedLimitSeekBar.isEnabled = true
                             updateTelemetryAt(0.0)
                         } else {
+                            playButton.isEnabled = false
+                            playButton.alpha = 0.55f
+                            playbackSeekBar.isEnabled = false
+                            speedLimitSeekBar.isEnabled = false
                         }
                     }
                 }
