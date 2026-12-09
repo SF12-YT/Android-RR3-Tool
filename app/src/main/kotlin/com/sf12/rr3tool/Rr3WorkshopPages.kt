@@ -598,7 +598,7 @@ internal class Rr3WorkshopPages(
             "Loads the selected vehicle's M3G from the indexed depot. The UV option applies the wireframe atlas to the model's UV coordinates; it is an inspection view, not a finished livery."
         )
         val modelFolder = snapshot.car.modelFolder
-            .replace('\\\\', '/')
+            .replace('\\', '/')
             .trim('/')
             .lowercase(Locale.ROOT)
         val modelFolderLeaf = modelFolder.substringAfterLast('/')
@@ -607,7 +607,7 @@ internal class Rr3WorkshopPages(
         } else {
             "vehicles/$modelFolder"
         }
-        fun normalPath(value: String) = value.replace('\\\\', '/')
+        fun normalPath(value: String) = value.replace('\\', '/')
             .trimStart('/')
             .lowercase(Locale.ROOT)
         fun isInVehicleFolder(path: String): Boolean {
