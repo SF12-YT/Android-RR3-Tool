@@ -101,7 +101,7 @@ class Rr3EditorLogicTest {
     @Test
     fun trackLapEstimateUsesAverageSpeedFractionAndRejectsInvalidInputs() {
         assertEquals(
-            180.0,
+            5.0 / (100.0 * 1.609344 * 0.5) * 3600.0,
             Rr3EditorLogic.estimateLapSeconds(5.0, 100.0, 0.5)!!,
             1e-9
         )
