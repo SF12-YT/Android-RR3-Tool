@@ -1291,7 +1291,6 @@ internal class Rr3WorkshopPages(
 
         val transport = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         lateinit var playButton: TextView
-        val resetButton = compactButton("Reset") { }
         val output = label("Select a track and adjust the corner-speed assumption to calculate an estimate.", 12)
         box.addView(output, wrap(top = 10))
 
@@ -1444,24 +1443,19 @@ internal class Rr3WorkshopPages(
             playbackHandler.post(replayTicker)
         }
 
-        var playAction: (() -> Unit)? = null
         playButton = compactButton("Play simulated lap") {
-            playAction?.invoke()
+            if (playbackRunning) pauseReplay() else startReplay()
         }.apply {
             isEnabled = false
             alpha = 0.55f
         }
-        playButton.setOnClickListener {
-            if (playbackRunning) pauseReplay() else startReplay()
-        }
-        resetButton.setOnClickListener { resetReplay() }
+        val resetButton = compactButton("Reset") { resetReplay() }
         transport.addView(playButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             .apply { marginEnd = dp(6) })
         transport.addView(resetButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         telemetryCard.addView(transport, wrap(top = 10))
-        playAction = { if (playbackRunning) pauseReplay() else startReplay() }
 
         playbackSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -1644,6 +1638,13 @@ internal class Rr3WorkshopPages(
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateEstimate()
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        box.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) {
+                playbackRunning = false
+                playbackHandler.removeCallbacks(replayTicker)
+            }
         })
         updateEstimate()
     }
