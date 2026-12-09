@@ -4221,10 +4221,15 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         std::vector<UvTriangle> triangles;
         std::vector<UvSegment> segments;
         size_t estimatedEntries = 0;
-        for (const nfsnl::Mesh& mesh : model.meshes)
+        for (const nfsnl::Mesh& mesh : model.meshes) {
+            if (!bestLod.empty() && mesh.lod.compare(0, 3, "LOD") == 0 &&
+                mesh.lod != bestLod)
+                continue;
+            const std::vector<float>& uv = mesh.uvs.empty() ? mesh.uvs2 : mesh.uvs;
             estimatedEntries += mesh.indices.empty()
-                ? mesh.uvs.size() / 2
+                ? uv.size() / 2
                 : mesh.indices.size();
+        }
         triangles.reserve(std::min<size_t>(estimatedEntries / 3, 1000000));
         segments.reserve(std::min<size_t>(estimatedEntries, 2000000));
 
