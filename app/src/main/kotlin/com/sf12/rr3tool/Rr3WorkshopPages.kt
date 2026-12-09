@@ -3,9 +3,12 @@ package com.sf12.rr3tool
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.DialogInterface
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PathEffect
+import android.graphics.DashPathEffect
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
@@ -17,6 +20,7 @@ import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -432,26 +436,91 @@ internal class Rr3WorkshopPages(
         val averageSpeedFraction: Int
     )
 
+    /**
+     * Shape-preserving cubic Hermite interpolation. Unlike Catmull–Rom this
+     * limits tangents to the slope of adjacent samples, so the plotted line
+     * cannot swing past a point or make a sudden hook between measurements.
+     */
     private fun smoothPath(points: List<Pair<Float, Float>>): Path {
         val path = Path()
         if (points.isEmpty()) return path
         path.moveTo(points.first().first, points.first().second)
         if (points.size == 1) return path
-        for (index in 0 until points.lastIndex) {
-            val p0 = points[(index - 1).coerceAtLeast(0)]
-            val p1 = points[index]
-            val p2 = points[index + 1]
-            val p3 = points[(index + 2).coerceAtMost(points.lastIndex)]
-            fun control(first: Float, second: Float, previous: Float, next: Float, sign: Float): Float {
-                val raw = if (sign > 0f) first + (second - previous) / 6f
-                    else second - (next - first) / 6f
-                return raw.coerceIn(minOf(first, second), maxOf(first, second))
+
+        val safe = ArrayList<Pair<Double, Double>>(points.size)
+        for (point in points) {
+            val x = point.first.toDouble()
+            val y = point.second.toDouble()
+            if (!x.isFinite() || !y.isFinite()) continue
+            val previous = safe.lastOrNull()
+            if (previous != null && x <= previous.first + 1e-5) {
+                // A repeated x cannot be represented by a function y(x).
+                // Keep the newest value at this x rather than introduce a
+                // vertical tangent that would look like a graph spike.
+                safe[safe.lastIndex] = x to y
+            } else {
+                safe += x to y
             }
-            val c1x = control(p1.first, p2.first, p0.first, p3.first, 1f)
-            val c1y = control(p1.second, p2.second, p0.second, p3.second, 1f)
-            val c2x = control(p1.first, p2.first, p0.first, p3.first, -1f)
-            val c2y = control(p1.second, p2.second, p0.second, p3.second, -1f)
-            path.cubicTo(c1x, c1y, c2x, c2y, p2.first, p2.second)
+        }
+        if (safe.size < 2) {
+            safe.lastOrNull()?.let { path.lineTo(it.first.toFloat(), it.second.toFloat()) }
+            return path
+        }
+
+        val count = safe.size
+        val h = DoubleArray(count - 1)
+        val delta = DoubleArray(count - 1)
+        for (i in 0 until count - 1) {
+            h[i] = (safe[i + 1].first - safe[i].first).coerceAtLeast(1e-6)
+            delta[i] = (safe[i + 1].second - safe[i].second) / h[i]
+        }
+        val tangent = DoubleArray(count)
+        if (count == 2) {
+            tangent[0] = delta[0]
+            tangent[1] = delta[0]
+        } else {
+            for (i in 1 until count - 1) {
+                val before = delta[i - 1]
+                val after = delta[i]
+                tangent[i] = if (before == 0.0 || after == 0.0 || before * after <= 0.0) {
+                    0.0
+                } else {
+                    val w1 = 2.0 * h[i] + h[i - 1]
+                    val w2 = h[i] + 2.0 * h[i - 1]
+                    (w1 + w2) / (w1 / before + w2 / after)
+                }
+            }
+            tangent[0] = ((2.0 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) /
+                (h[0] + h[1])
+            if (tangent[0] * delta[0] <= 0.0) tangent[0] = 0.0
+            else if (delta[0] * delta[1] < 0.0 && kotlin.math.abs(tangent[0]) > 3.0 * kotlin.math.abs(delta[0])) {
+                tangent[0] = 3.0 * delta[0]
+            }
+            val last = count - 1
+            tangent[last] = ((2.0 * h[last - 1] + h[last - 2]) * delta[last - 1] -
+                h[last - 1] * delta[last - 2]) / (h[last - 1] + h[last - 2])
+            if (tangent[last] * delta[last - 1] <= 0.0) tangent[last] = 0.0
+            else if (delta[last - 1] * delta[last - 2] < 0.0 &&
+                kotlin.math.abs(tangent[last]) > 3.0 * kotlin.math.abs(delta[last - 1])) {
+                tangent[last] = 3.0 * delta[last - 1]
+            }
+        }
+
+        for (i in 0 until count - 1) {
+            val x0 = safe[i].first
+            val x1 = safe[i + 1].first
+            val y0 = safe[i].second
+            val y1 = safe[i + 1].second
+            val span = h[i]
+            val c1x = x0 + span / 3.0
+            val c2x = x1 - span / 3.0
+            val c1y = y0 + tangent[i] * span / 3.0
+            val c2y = y1 - tangent[i + 1] * span / 3.0
+            path.cubicTo(
+                c1x.toFloat(), c1y.toFloat(),
+                c2x.toFloat(), c2y.toFloat(),
+                x1.toFloat(), y1.toFloat()
+            )
         }
         return path
     }
