@@ -40,7 +40,9 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         val pipe = ParcelFileDescriptor.createPipe()
         Thread({
             ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
-                depot.walkTopDown().filter { it.isFile }.forEach { file ->
+                depot.walkTopDown()
+                    .onEnter { directory -> directory == depot || !directory.name.equals(".rr3tool", ignoreCase = true) }
+                    .filter { it.isFile }.forEach { file ->
                     // Include length with each path so the Android index can
                     // show byte sizes without opening every asset.
                     val record = file.length().toString() + "\t" + file.canonicalPath + "\n"
