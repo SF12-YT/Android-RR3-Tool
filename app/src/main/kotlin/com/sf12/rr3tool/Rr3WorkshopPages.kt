@@ -1884,7 +1884,8 @@ internal class Rr3WorkshopPages(
             9,
             muted = true
         )
-        val optimiseButton = compactButton("Optimise Vehicle A lap") {
+        lateinit var optimiseButton: TextView
+        optimiseButton = compactButton("Optimise Vehicle A lap") {
             if (playbackRunning) {
                 optimisationStatus.text = "Pause the lap before running optimisation."
                 return@compactButton
