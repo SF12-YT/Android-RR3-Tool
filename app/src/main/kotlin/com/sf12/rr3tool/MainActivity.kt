@@ -2819,7 +2819,7 @@ class MainActivity : Activity() {
                     "${formatIndexCount(discovered.size)} files · ${newFiles.size} added · ${removedFiles.size} removed"
                 )
                 updateIndexingStage("Updating Car Editor vehicle index…", 85)
-                val catalogue = if (vehiclePathsChanged) {
+                val catalogue = if (vehiclePathsChanged || rr3IndexedCars.isEmpty()) {
                     buildRr3IndexedCarCatalog(
                         merged,
                         onlyDataPaths = null,
