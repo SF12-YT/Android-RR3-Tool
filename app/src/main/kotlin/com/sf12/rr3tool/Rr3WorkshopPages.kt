@@ -1284,8 +1284,10 @@ internal class Rr3WorkshopPages(
         private var sectorCalloutAlpha = 0f
         private var sectorTextCrossfade = 1f
         private var sectorCalloutAnimator: ValueAnimator? = null
+        private var sectorCalloutAnimationToken = 0
 
         private fun animateSectorValue(from: Float, to: Float, durationMs: Long, onEnd: (() -> Unit)? = null) {
+            val token = ++sectorCalloutAnimationToken
             sectorCalloutAnimator?.cancel()
             sectorCalloutAnimator = ValueAnimator.ofFloat(from, to).apply {
                 duration = durationMs
@@ -1296,7 +1298,7 @@ internal class Rr3WorkshopPages(
                 if (onEnd != null) {
                     addListener(object : android.animation.AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: android.animation.Animator) {
-                            onEnd()
+                            if (token == sectorCalloutAnimationToken) onEnd()
                         }
                     })
                 }
@@ -1319,6 +1321,7 @@ internal class Rr3WorkshopPages(
             previousSectorCalloutValue = sectorCalloutValue ?: "SECTOR $sectorCalloutNumber"
             sectorCalloutValue = value
             sectorTextCrossfade = 0f
+            val token = ++sectorCalloutAnimationToken
             sectorCalloutAnimator?.cancel()
             sectorCalloutAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 360L
@@ -1328,6 +1331,7 @@ internal class Rr3WorkshopPages(
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (token != sectorCalloutAnimationToken) return
                         previousSectorCalloutValue = null
                         sectorTextCrossfade = 1f
                         invalidate()
@@ -1350,6 +1354,7 @@ internal class Rr3WorkshopPages(
         }
 
         fun clearSectorCallout() {
+            sectorCalloutAnimationToken++
             sectorCalloutAnimator?.cancel()
             sectorCalloutAnimator = null
             sectorCalloutNumber = 0
@@ -2340,6 +2345,13 @@ internal class Rr3WorkshopPages(
                     playbackHandler.postDelayed({
                         if (calloutToken == sectorCalloutGeneration) {
                             routeOverlay.setSectorCalloutTime(sectorTimeText)
+                            // Keep the completed split visible for five seconds,
+                            // then fade the callout away over one full second.
+                            playbackHandler.postDelayed({
+                                if (calloutToken == sectorCalloutGeneration) {
+                                    routeOverlay.hideSectorCallout()
+                                }
+                            }, 5_000L)
                         }
                     }, 5_000L)
                     nextSectorCalloutIndex++
