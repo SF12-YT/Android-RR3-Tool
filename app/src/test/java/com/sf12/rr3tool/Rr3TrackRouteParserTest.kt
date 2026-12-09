@@ -58,6 +58,16 @@ class Rr3TrackRouteParserTest {
         assertNotNull(lap)
         assertTrue(lap!!.totalSeconds > 0.0)
         assertEquals(route.points.size, lap.samples.size)
+        val reducedSpeedLap = Rr3TrackRouteParser.simulateLap(
+            route,
+            accelerationProfile = acceleration,
+            brakingDistanceFeet = 120.0,
+            speedLimitFraction = 0.5
+        )
+        assertNotNull(reducedSpeedLap)
+        assertTrue(reducedSpeedLap!!.totalSeconds > lap.totalSeconds)
+        assertTrue(reducedSpeedLap.samples.maxOf { it.speedKmh } <
+            lap.samples.maxOf { it.speedKmh })
         assertTrue(lap.samples.all {
             it.speedKmh.isFinite() && it.speedKmh > 0.0 &&
                 it.throttleFraction in 0.0..1.0 &&
