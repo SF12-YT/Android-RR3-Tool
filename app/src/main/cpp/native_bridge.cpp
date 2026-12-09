@@ -4190,8 +4190,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
     JNIEnv* env, jobject /* thiz */, jbyteArray input, jint width, jint height) {
     if (!input || width < 128 || height < 128 ||
-        width > 2048 || height > 2048 ||
-        static_cast<int64_t>(width) * static_cast<int64_t>(height) > 4194304LL)
+        width > 1024 || height > 1024 ||
+        static_cast<int64_t>(width) * static_cast<int64_t>(height) > 1048576LL)
         return nullptr;
     const jsize length = env->GetArrayLength(input);
     if (length < 16 || length > 64 * 1024 * 1024) return nullptr;
