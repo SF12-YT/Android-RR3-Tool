@@ -3910,7 +3910,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3TrackMinimap(
         // it is a legible layout reference, not a photorealistic track render.
         view.yaw = 0.0f;
         view.pitch = 1.52f;
-        view.textured = false;
+        view.textured = true;
         view.twoSided = true;
         view.hideGlow = true;
         view.sky = false;
@@ -3920,8 +3920,19 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3TrackMinimap(
         view.background[1] = 22.0f;
         view.background[2] = 28.0f;
 
+        // Some minimap cards are one textured quad with the actual circuit
+        // image embedded in the M3G's Image2D objects. Bind those local images
+        // back to their mesh by the reader's "#img:<index>" texture reference.
+        std::vector<const nfsnl::Image*> textures(model.meshes.size(), nullptr);
+        for (size_t i = 0; i < model.meshes.size(); ++i) {
+            const std::string& texture = model.meshes[i].texture;
+            if (texture.compare(0, 5, "#img:") != 0) continue;
+            const int imageIndex = std::atoi(texture.c_str() + 5);
+            if (imageIndex >= 0 && static_cast<size_t>(imageIndex) < model.images.size())
+                textures[i] = &model.images[static_cast<size_t>(imageIndex)];
+        }
         nfsnl::Image rendered;
-        nfsnl::renderModel(model, view, nullptr, width, height, rendered);
+        nfsnl::renderModel(model, view, &textures, width, height, rendered);
         if (!rendered.ok()) return nullptr;
         nfsnl::Bytes png = nfsnl::encodePng(rendered);
         if (png.empty() || png.size() > static_cast<size_t>(std::numeric_limits<jsize>::max()))
