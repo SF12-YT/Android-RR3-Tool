@@ -9332,9 +9332,9 @@ class MainActivity : Activity() {
                 spinner.background = rounded(UiPalette.surfaceRaised, dp(11).toFloat()).apply {
                     setStroke(dp(1), UiPalette.outline)
                 }
-                spinner.popupBackground = rounded(UiPalette.surfaceRaised, dp(12).toFloat()).apply {
+                spinner.setPopupBackgroundDrawable(rounded(UiPalette.surfaceRaised, dp(12).toFloat()).apply {
                     setStroke(dp(1), UiPalette.outline)
-                }
+                })
                 spinner.dropDownVerticalOffset = dp(5)
                 spinner.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
                 spinner.minimumHeight = dp(48)
@@ -9546,6 +9546,15 @@ class MainActivity : Activity() {
             for (i in 0 until (list?.length() ?: 0)) {
                 list?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
             }
+        }
+        // Hub cards carry their own seriesId and are not always repeated in
+        // pages or seriesLists. Include them so every card-linked series is
+        // available to the cascading selector too.
+        val cards = node.optJSONObject("hub")?.optJSONArray("cards")
+        for (index in 0 until (cards?.length() ?: 0)) {
+            cards?.optJSONObject(index)?.optInt("seriesId", -1)
+                ?.takeIf { it >= 0 }
+                ?.let(refs::add)
         }
         return refs.distinct()
     }

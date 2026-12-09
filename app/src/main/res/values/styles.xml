@@ -21,7 +21,6 @@
         <item name="android:textColorSecondary">@color/rr3_text_muted</item>
         <item name="android:windowMinWidthMajor">88%</item>
         <item name="android:windowMinWidthMinor">88%</item>
-        <item name="android:windowDimAmount">0.68</item>
     </style>
 
     <style name="AppSpinnerStyle" parent="@android:style/Widget.Material.Spinner">
