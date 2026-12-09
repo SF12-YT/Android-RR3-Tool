@@ -21,6 +21,9 @@
 #include <sstream>
 #include <string>
 #include <set>
+#include <thread>
+#include <unordered_set>
+#include <utility>
 #include <cerrno>
 #include <sys/stat.h>
 #include <memory>
@@ -4187,8 +4190,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
     JNIEnv* env, jobject /* thiz */, jbyteArray input, jint width, jint height) {
     if (!input || width < 128 || height < 128 ||
-        width > 4096 || height > 4096 ||
-        static_cast<int64_t>(width) * static_cast<int64_t>(height) > 16777216LL)
+        width > 2048 || height > 2048 ||
+        static_cast<int64_t>(width) * static_cast<int64_t>(height) > 4194304LL)
         return nullptr;
     const jsize length = env->GetArrayLength(input);
     if (length < 16 || length > 64 * 1024 * 1024) return nullptr;
@@ -4204,12 +4207,15 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             model = nfsnl::loadJsr184Scene(source.data(), source.size());
         if (!model.valid || model.meshes.empty()) return nullptr;
 
-        struct UvTriangle {
-            float u[3];
-            float v[3];
-        };
-        std::vector<UvTriangle> triangles;
-        triangles.reserve(4096);
+        struct UvSegment { float u0, v0, u1, v1; };
+        std::vector<UvSegment> segments;
+        size_t estimatedEdges = 0;
+        for (const nfsnl::Mesh& mesh : model.meshes)
+            estimatedEdges += mesh.indices.empty()
+                ? mesh.uvs.size() / 2
+                : mesh.indices.size();
+        segments.reserve(std::min<size_t>(estimatedEdges, 2000000));
+
         double minU = std::numeric_limits<double>::max();
         double minV = std::numeric_limits<double>::max();
         double maxU = std::numeric_limits<double>::lowest();
@@ -4220,58 +4226,67 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             const size_t vertexCount = uv.size() / 2;
             if (vertexCount < 3) continue;
 
-            auto addTriangle = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
-                const uint32_t ids[3] = {ia, ib, ic};
-                UvTriangle tri{};
-                for (int corner = 0; corner < 3; ++corner) {
-                    const size_t offset = static_cast<size_t>(ids[corner]) * 2;
-                    if (ids[corner] >= vertexCount || offset + 1 >= uv.size()) return;
-                    const float u = uv[offset];
-                    const float v = uv[offset + 1];
-                    if (!std::isfinite(u) || !std::isfinite(v) ||
-                        std::abs(u) > 10000.0f || std::abs(v) > 10000.0f) return;
-                    tri.u[corner] = u;
-                    tri.v[corner] = v;
-                    minU = std::min(minU, static_cast<double>(u));
-                    minV = std::min(minV, static_cast<double>(v));
-                    maxU = std::max(maxU, static_cast<double>(u));
-                    maxV = std::max(maxV, static_cast<double>(v));
-                }
-                triangles.push_back(tri);
+            // Each indexed triangle shares two or more edges with its neighbours.
+            // Keep each edge once per mesh: this avoids the worst redundant work
+            // when an RR3 body contains many densely tessellated panels.
+            std::unordered_set<uint64_t> emittedEdges;
+            if (!mesh.indices.empty()) emittedEdges.reserve(mesh.indices.size());
+
+            auto validUv = [&](uint32_t index) {
+                if (index >= vertexCount) return false;
+                const size_t offset = static_cast<size_t>(index) * 2;
+                return std::isfinite(uv[offset]) && std::isfinite(uv[offset + 1]) &&
+                    std::abs(uv[offset]) <= 10000.0f &&
+                    std::abs(uv[offset + 1]) <= 10000.0f;
+            };
+            auto addEdge = [&](uint32_t ia, uint32_t ib) {
+                if (!validUv(ia) || !validUv(ib) || ia == ib) return;
+                const uint32_t lo = std::min(ia, ib);
+                const uint32_t hi = std::max(ia, ib);
+                const uint64_t key = (static_cast<uint64_t>(lo) << 32) | hi;
+                if (!emittedEdges.insert(key).second) return;
+
+                const size_t a = static_cast<size_t>(ia) * 2;
+                const size_t b = static_cast<size_t>(ib) * 2;
+                const float u0 = uv[a], v0 = uv[a + 1];
+                const float u1 = uv[b], v1 = uv[b + 1];
+                minU = std::min({minU, static_cast<double>(u0), static_cast<double>(u1)});
+                minV = std::min({minV, static_cast<double>(v0), static_cast<double>(v1)});
+                maxU = std::max({maxU, static_cast<double>(u0), static_cast<double>(u1)});
+                maxV = std::max({maxV, static_cast<double>(v0), static_cast<double>(v1)});
+                segments.push_back({u0, v0, u1, v1});
             };
 
             if (mesh.indices.size() >= 3) {
                 const size_t count = mesh.indices.size() - (mesh.indices.size() % 3);
-                for (size_t i = 0; i < count; i += 3)
-                    addTriangle(mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]);
+                for (size_t i = 0; i < count; i += 3) {
+                    const uint32_t a = mesh.indices[i];
+                    const uint32_t b = mesh.indices[i + 1];
+                    const uint32_t c = mesh.indices[i + 2];
+                    addEdge(a, b);
+                    addEdge(b, c);
+                    addEdge(c, a);
+                }
             } else {
-                for (size_t i = 0; i + 2 < vertexCount; i += 3)
-                    addTriangle(static_cast<uint32_t>(i),
-                                static_cast<uint32_t>(i + 1),
-                                static_cast<uint32_t>(i + 2));
+                for (size_t i = 0; i + 2 < vertexCount; i += 3) {
+                    const uint32_t a = static_cast<uint32_t>(i);
+                    const uint32_t b = static_cast<uint32_t>(i + 1);
+                    const uint32_t c = static_cast<uint32_t>(i + 2);
+                    addEdge(a, b);
+                    addEdge(b, c);
+                    addEdge(c, a);
+                }
             }
         }
 
-        if (triangles.empty() || !std::isfinite(minU) || !std::isfinite(minV) ||
+        if (segments.empty() || !std::isfinite(minU) || !std::isfinite(minV) ||
             !std::isfinite(maxU) || !std::isfinite(maxV))
             return nullptr;
         const double spanU = maxU - minU;
         const double spanV = maxV - minV;
         if (spanU < 1e-7 || spanV < 1e-7) return nullptr;
 
-        nfsnl::Image atlas;
-        atlas.width = width;
-        atlas.height = height;
-        atlas.channels = 4;
-        atlas.pixels.resize(static_cast<size_t>(width) *
-                            static_cast<size_t>(height) * 4);
-        for (size_t i = 0; i < atlas.pixels.size(); i += 4) {
-            atlas.pixels[i] = 0;
-            atlas.pixels[i + 1] = 0;
-            atlas.pixels[i + 2] = 0;
-            atlas.pixels[i + 3] = 255;
-        }
-
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
         const float padding = std::max(2.0f, static_cast<float>(
             std::round(std::min(width, height) * 0.025)));
         const float drawWidth = std::max(1.0f, width - padding * 2.0f);
@@ -4279,78 +4294,77 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         auto projectUv = [&](float u, float v) -> std::pair<int, int> {
             const double nx = (static_cast<double>(u) - minU) / spanU;
             const double ny = (maxV - static_cast<double>(v)) / spanV;
-            const int x = static_cast<int>(std::lround(padding + nx * drawWidth));
-            const int y = static_cast<int>(std::lround(padding + ny * drawHeight));
             return {
-                std::clamp(x, 0, width - 1),
-                std::clamp(y, 0, height - 1)
+                std::clamp(static_cast<int>(std::lround(padding + nx * drawWidth)), 0, width - 1),
+                std::clamp(static_cast<int>(std::lround(padding + ny * drawHeight)), 0, height - 1)
             };
         };
-        auto pixel = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
-            if (x < 0 || y < 0 || x >= width || y >= height) return;
-            const size_t offset = (static_cast<size_t>(y) *
-                static_cast<size_t>(width) + static_cast<size_t>(x)) * 4;
-            atlas.pixels[offset] = r;
-            atlas.pixels[offset + 1] = g;
-            atlas.pixels[offset + 2] = b;
-            atlas.pixels[offset + 3] = 255;
-        };
-        auto line = [&](int x0, int y0, int x1, int y1,
-                        uint8_t r, uint8_t g, uint8_t b) {
-            int dx = std::abs(x1 - x0);
-            int sx = x0 < x1 ? 1 : -1;
-            int dy = -std::abs(y1 - y0);
-            int sy = y0 < y1 ? 1 : -1;
-            int error = dx + dy;
-            for (;;) {
-                pixel(x0, y0, r, g, b);
-                pixel(x0 + 1, y0, r, g, b);
-                const int twice = 2 * error;
-                if (twice >= dy) { error += dy; x0 += sx; }
-                if (twice <= dx) { error += dx; y0 += sy; }
-                if (x0 == x1 && y0 == y1) break;
-            }
-        };
-        auto fillTriangle = [&](const std::pair<int, int>& a,
-                                const std::pair<int, int>& b,
-                                const std::pair<int, int>& c) {
-            const int minY = std::max(0, std::min({a.second, b.second, c.second}));
-            const int maxY = std::min(height - 1, std::max({a.second, b.second, c.second}));
-            const std::pair<int, int> p[3] = {a, b, c};
-            for (int y = minY; y <= maxY; ++y) {
-                float intersections[3];
-                int intersectionCount = 0;
-                for (int edge = 0; edge < 3; ++edge) {
-                    const auto& p0 = p[edge];
-                    const auto& p1 = p[(edge + 1) % 3];
-                    if (p0.second == p1.second) continue;
-                    const int low = std::min(p0.second, p1.second);
-                    const int high = std::max(p0.second, p1.second);
-                    if (y < low || y >= high) continue;
-                    const float t = static_cast<float>(y - p0.second) /
-                        static_cast<float>(p1.second - p0.second);
-                    intersections[intersectionCount++] =
-                        static_cast<float>(p0.first) +
-                        static_cast<float>(p1.first - p0.first) * t;
+
+        // Render only the mesh edges. Filling every triangle first used to
+        // rasterise millions of interior pixels, which the UV wireframe does
+        // not need. Independent worker masks permit safe parallel rasterisation.
+        const unsigned availableThreads = std::max(1u, std::thread::hardware_concurrency());
+        const unsigned workerCount = segments.size() < 12000
+            ? 1u : std::min(4u, availableThreads);
+        std::vector<std::vector<uint8_t>> masks(
+            workerCount, std::vector<uint8_t>(pixelCount, 0));
+
+        auto drawRange = [&](unsigned worker, size_t begin, size_t end) {
+            std::vector<uint8_t>& mask = masks[worker];
+            auto plot = [&](int x, int y) {
+                if (x >= 0 && y >= 0 && x < width && y < height)
+                    mask[static_cast<size_t>(y) * static_cast<size_t>(width) +
+                         static_cast<size_t>(x)] = 255;
+            };
+            for (size_t i = begin; i < end; ++i) {
+                const UvSegment& segment = segments[i];
+                const auto a = projectUv(segment.u0, segment.v0);
+                const auto b = projectUv(segment.u1, segment.v1);
+                int x = a.first, y = a.second;
+                const int dx = std::abs(b.first - x);
+                const int sx = x < b.first ? 1 : -1;
+                const int dy = -std::abs(b.second - y);
+                const int sy = y < b.second ? 1 : -1;
+                int error = dx + dy;
+                for (;;) {
+                    plot(x, y);
+                    if (x == b.first && y == b.second) break;
+                    const int twice = error * 2;
+                    if (twice >= dy) { error += dy; x += sx; }
+                    if (twice <= dx) { error += dx; y += sy; }
                 }
-                if (intersectionCount < 2) continue;
-                if (intersections[0] > intersections[1])
-                    std::swap(intersections[0], intersections[1]);
-                const int left = std::max(0, static_cast<int>(std::ceil(intersections[0])));
-                const int right = std::min(width - 1, static_cast<int>(std::floor(intersections[1])));
-                for (int x = left; x <= right; ++x)
-                    pixel(x, y, 235, 235, 235);
             }
         };
 
-        for (const UvTriangle& triangle : triangles) {
-            const auto a = projectUv(triangle.u[0], triangle.v[0]);
-            const auto b = projectUv(triangle.u[1], triangle.v[1]);
-            const auto c = projectUv(triangle.u[2], triangle.v[2]);
-            fillTriangle(a, b, c);
-            line(a.first, a.second, b.first, b.second, 95, 95, 95);
-            line(b.first, b.second, c.first, c.second, 95, 95, 95);
-            line(c.first, c.second, a.first, a.second, 95, 95, 95);
+        if (workerCount == 1) {
+            drawRange(0, 0, segments.size());
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(workerCount);
+            for (unsigned worker = 0; worker < workerCount; ++worker) {
+                const size_t begin = segments.size() * worker / workerCount;
+                const size_t end = segments.size() * (worker + 1) / workerCount;
+                workers.emplace_back(drawRange, worker, begin, end);
+            }
+            for (std::thread& worker : workers) worker.join();
+        }
+
+        nfsnl::Image atlas;
+        atlas.width = width;
+        atlas.height = height;
+        atlas.channels = 4;
+        atlas.pixels.resize(pixelCount * 4);
+        for (size_t pixel = 0; pixel < pixelCount; ++pixel) {
+            bool drawn = false;
+            for (unsigned worker = 0; worker < workerCount; ++worker) {
+                if (masks[worker][pixel] != 0) { drawn = true; break; }
+            }
+            const size_t offset = pixel * 4;
+            const uint8_t value = drawn ? 245 : 0;
+            atlas.pixels[offset] = value;
+            atlas.pixels[offset + 1] = value;
+            atlas.pixels[offset + 2] = value;
+            atlas.pixels[offset + 3] = 255;
         }
 
         nfsnl::Bytes png = nfsnl::encodePng(atlas);
