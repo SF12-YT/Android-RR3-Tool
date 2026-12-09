@@ -8793,7 +8793,7 @@ class MainActivity : Activity() {
     private fun inspectCareerGameFile(entry: GameDataFile, forceReload: Boolean = false) {
         val key = careerAutoLoadKey(entry)
         if (!forceReload && (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath)) return
-        currentCareerPlainFile?.delete()
+        // Career database files live in persistent app storage; do not delete them when switching views.
         currentCareerPlainFile = null
         loadingCareerIndexPath = entry.relativePath
         careerInspectorStatus.text = "Loading ${entry.relativePath}…"
@@ -9254,7 +9254,6 @@ class MainActivity : Activity() {
                     throw IllegalArgumentException("Choose the RR3 data/events.dat.nct file.")
                 }
                 val size = transformUriToCache(uri, plainFile)
-                currentCareerPlainFile?.delete()
                 currentCareerPlainFile = plainFile
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerFile(plainFile.absolutePath))
                 if (!payload.optBoolean("ok")) {
