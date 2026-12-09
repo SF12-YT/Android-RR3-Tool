@@ -721,17 +721,21 @@ internal class Rr3WorkshopPages(
                     val modelName = importedM3gName
                         ?: modelEntry?.relativePath?.substringAfterLast('/')
                         ?: "M3G model"
-                    val inspection = JSONObject(NativeBridge.nativeInspectRr3M3g(modelBytes))
-                    if (!inspection.optBoolean("ok")) {
-                        throw IllegalStateException(
-                            inspection.optString("error", "The selected M3G could not be decoded.")
-                        )
-                    }
-                    if (useUv && inspection.optInt("uvMeshes") <= 0) {
-                        throw IllegalStateException("This M3G contains no readable UV-mapped meshes.")
+                    // UV rendering now decodes the M3G only once. Calling the
+                    // inspector first used to parse the same large model twice.
+                    val inspection = if (useUv) null else {
+                        JSONObject(NativeBridge.nativeInspectRr3M3g(modelBytes)).also { report ->
+                            if (!report.optBoolean("ok")) {
+                                throw IllegalStateException(
+                                    report.optString("error", "The selected M3G could not be decoded.")
+                                )
+                            }
+                        }
                     }
                     val png = if (useUv) {
-                        NativeBridge.nativeRenderRr3M3gUvAtlas(modelBytes, 2048, 2048)
+                        // 1024² is ample for the on-screen atlas and keeps peak
+                        // memory and the merge step small on older Android phones.
+                        NativeBridge.nativeRenderRr3M3gUvAtlas(modelBytes, 1024, 1024)
                     } else {
                         NativeBridge.nativeRenderRr3M3gPreview(modelBytes, null, 720, 480)
                     } ?: throw IllegalStateException(
@@ -751,12 +755,17 @@ internal class Rr3WorkshopPages(
                             append(" · ")
                             append(modelName)
                             append(" · ")
-                            append(inspection.optInt("meshes"))
-                            append(" meshes · ")
-                            append(inspection.optInt("triangles"))
-                            append(" triangles · ")
-                            append(inspection.optInt("uvMeshes"))
-                            append(" UV meshes")
+                            if (inspection != null) {
+                                append(inspection.optInt("meshes"))
+                                append(" meshes · ")
+                                append(inspection.optInt("triangles"))
+                                append(" triangles · ")
+                                append(inspection.optInt("uvMeshes"))
+                                append(" UV meshes")
+                            } else {
+                                append("mesh UVs · ")
+                                append("1024 × 1024")
+                            }
                         }
                     }
                 } catch (error: Exception) {
