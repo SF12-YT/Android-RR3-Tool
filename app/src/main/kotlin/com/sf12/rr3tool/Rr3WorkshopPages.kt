@@ -1413,7 +1413,7 @@ internal class Rr3WorkshopPages(
             playbackHandler.removeCallbacks(replayTicker)
             playbackSeekBar.isEnabled = telemetryLap != null
             replayRateSeekBar.isEnabled = telemetryLap != null
-            if (::playButton.isInitialized) playButton.text = "Resume"
+            playButton.text = "Resume"
             telemetryStatus.text = "Paused · scrub the lap or adjust replay rate, then resume."
         }
 
@@ -1425,7 +1425,7 @@ internal class Rr3WorkshopPages(
             playbackSeekBar.progress = 0
             playbackSeekBar.isEnabled = telemetryLap != null
             replayRateSeekBar.isEnabled = telemetryLap != null
-            if (::playButton.isInitialized) playButton.text = "Play simulated lap"
+            playButton.text = "Play simulated lap"
             telemetryStatus.text = if (telemetryLap == null) {
                 "Select a track layout to prepare the lap simulation."
             } else "Ready · press play to start the simulated lap."
