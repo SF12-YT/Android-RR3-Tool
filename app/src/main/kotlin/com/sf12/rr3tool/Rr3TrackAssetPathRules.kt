@@ -7,7 +7,7 @@ package com.sf12.rr3tool
  */
 internal object Rr3TrackAssetPathRules {
     fun isTrackRouteAsset(relativePath: String): Boolean {
-        val parts = relativePath.replace('\\\\', '/')
+        val parts = relativePath.replace(92.toChar(), '/')
             .split('/')
             .filter { it.isNotBlank() }
             .map { it.lowercase(java.util.Locale.ROOT) }
