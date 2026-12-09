@@ -4181,3 +4181,192 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gPreview(
         return nullptr;
     }
 }
+
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
+    JNIEnv* env, jobject /* thiz */, jbyteArray input, jint width, jint height) {
+    if (!input || width < 128 || height < 128 ||
+        width > 4096 || height > 4096 ||
+        static_cast<int64_t>(width) * static_cast<int64_t>(height) > 16777216LL)
+        return nullptr;
+    const jsize length = env->GetArrayLength(input);
+    if (length < 16 || length > 64 * 1024 * 1024) return nullptr;
+
+    try {
+        nfsnl::Bytes source(static_cast<size_t>(length));
+        env->GetByteArrayRegion(
+            input, 0, length, reinterpret_cast<jbyte*>(source.data()));
+        if (env->ExceptionCheck()) return nullptr;
+
+        nfsnl::Model model = nfsnl::loadM3g(source.data(), source.size());
+        if (!model.valid && nfsnl::isJsr184(source.data(), source.size()))
+            model = nfsnl::loadJsr184Scene(source.data(), source.size());
+        if (!model.valid || model.meshes.empty()) return nullptr;
+
+        struct UvTriangle {
+            float u[3];
+            float v[3];
+        };
+        std::vector<UvTriangle> triangles;
+        triangles.reserve(4096);
+        double minU = std::numeric_limits<double>::max();
+        double minV = std::numeric_limits<double>::max();
+        double maxU = std::numeric_limits<double>::lowest();
+        double maxV = std::numeric_limits<double>::lowest();
+
+        for (const nfsnl::Mesh& mesh : model.meshes) {
+            const std::vector<float>& uv = mesh.uvs.empty() ? mesh.uvs2 : mesh.uvs;
+            const size_t vertexCount = uv.size() / 2;
+            if (vertexCount < 3) continue;
+
+            auto addTriangle = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
+                const uint32_t ids[3] = {ia, ib, ic};
+                UvTriangle tri{};
+                for (int corner = 0; corner < 3; ++corner) {
+                    const size_t offset = static_cast<size_t>(ids[corner]) * 2;
+                    if (ids[corner] >= vertexCount || offset + 1 >= uv.size()) return;
+                    const float u = uv[offset];
+                    const float v = uv[offset + 1];
+                    if (!std::isfinite(u) || !std::isfinite(v) ||
+                        std::abs(u) > 10000.0f || std::abs(v) > 10000.0f) return;
+                    tri.u[corner] = u;
+                    tri.v[corner] = v;
+                    minU = std::min(minU, static_cast<double>(u));
+                    minV = std::min(minV, static_cast<double>(v));
+                    maxU = std::max(maxU, static_cast<double>(u));
+                    maxV = std::max(maxV, static_cast<double>(v));
+                }
+                triangles.push_back(tri);
+            };
+
+            if (mesh.indices.size() >= 3) {
+                const size_t count = mesh.indices.size() - (mesh.indices.size() % 3);
+                for (size_t i = 0; i < count; i += 3)
+                    addTriangle(mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]);
+            } else {
+                for (size_t i = 0; i + 2 < vertexCount; i += 3)
+                    addTriangle(static_cast<uint32_t>(i),
+                                static_cast<uint32_t>(i + 1),
+                                static_cast<uint32_t>(i + 2));
+            }
+        }
+
+        if (triangles.empty() || !std::isfinite(minU) || !std::isfinite(minV) ||
+            !std::isfinite(maxU) || !std::isfinite(maxV))
+            return nullptr;
+        const double spanU = maxU - minU;
+        const double spanV = maxV - minV;
+        if (spanU < 1e-7 || spanV < 1e-7) return nullptr;
+
+        nfsnl::Image atlas;
+        atlas.width = width;
+        atlas.height = height;
+        atlas.channels = 4;
+        atlas.pixels.resize(static_cast<size_t>(width) *
+                            static_cast<size_t>(height) * 4);
+        for (size_t i = 0; i < atlas.pixels.size(); i += 4) {
+            atlas.pixels[i] = 0;
+            atlas.pixels[i + 1] = 0;
+            atlas.pixels[i + 2] = 0;
+            atlas.pixels[i + 3] = 255;
+        }
+
+        const float padding = std::max(2.0f, static_cast<float>(
+            std::round(std::min(width, height) * 0.025)));
+        const float drawWidth = std::max(1.0f, width - padding * 2.0f);
+        const float drawHeight = std::max(1.0f, height - padding * 2.0f);
+        auto projectUv = [&](float u, float v) -> std::pair<int, int> {
+            const double nx = (static_cast<double>(u) - minU) / spanU;
+            const double ny = (maxV - static_cast<double>(v)) / spanV;
+            const int x = static_cast<int>(std::lround(padding + nx * drawWidth));
+            const int y = static_cast<int>(std::lround(padding + ny * drawHeight));
+            return {
+                std::clamp(x, 0, width - 1),
+                std::clamp(y, 0, height - 1)
+            };
+        };
+        auto pixel = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+            if (x < 0 || y < 0 || x >= width || y >= height) return;
+            const size_t offset = (static_cast<size_t>(y) *
+                static_cast<size_t>(width) + static_cast<size_t>(x)) * 4;
+            atlas.pixels[offset] = r;
+            atlas.pixels[offset + 1] = g;
+            atlas.pixels[offset + 2] = b;
+            atlas.pixels[offset + 3] = 255;
+        };
+        auto line = [&](int x0, int y0, int x1, int y1,
+                        uint8_t r, uint8_t g, uint8_t b) {
+            int dx = std::abs(x1 - x0);
+            int sx = x0 < x1 ? 1 : -1;
+            int dy = -std::abs(y1 - y0);
+            int sy = y0 < y1 ? 1 : -1;
+            int error = dx + dy;
+            for (;;) {
+                pixel(x0, y0, r, g, b);
+                pixel(x0 + 1, y0, r, g, b);
+                const int twice = 2 * error;
+                if (twice >= dy) { error += dy; x0 += sx; }
+                if (twice <= dx) { error += dx; y0 += sy; }
+                if (x0 == x1 && y0 == y1) break;
+            }
+        };
+        auto fillTriangle = [&](const std::pair<int, int>& a,
+                                const std::pair<int, int>& b,
+                                const std::pair<int, int>& c) {
+            const int minY = std::max(0, std::min({a.second, b.second, c.second}));
+            const int maxY = std::min(height - 1, std::max({a.second, b.second, c.second}));
+            const std::pair<int, int> p[3] = {a, b, c};
+            for (int y = minY; y <= maxY; ++y) {
+                float intersections[3];
+                int intersectionCount = 0;
+                for (int edge = 0; edge < 3; ++edge) {
+                    const auto& p0 = p[edge];
+                    const auto& p1 = p[(edge + 1) % 3];
+                    if (p0.second == p1.second) continue;
+                    const int low = std::min(p0.second, p1.second);
+                    const int high = std::max(p0.second, p1.second);
+                    if (y < low || y >= high) continue;
+                    const float t = static_cast<float>(y - p0.second) /
+                        static_cast<float>(p1.second - p0.second);
+                    intersections[intersectionCount++] =
+                        static_cast<float>(p0.first) +
+                        static_cast<float>(p1.first - p0.first) * t;
+                }
+                if (intersectionCount < 2) continue;
+                if (intersections[0] > intersections[1])
+                    std::swap(intersections[0], intersections[1]);
+                const int left = std::max(0, static_cast<int>(std::ceil(intersections[0])));
+                const int right = std::min(width - 1, static_cast<int>(std::floor(intersections[1])));
+                for (int x = left; x <= right; ++x)
+                    pixel(x, y, 235, 235, 235);
+            }
+        };
+
+        for (const UvTriangle& triangle : triangles) {
+            const auto a = projectUv(triangle.u[0], triangle.v[0]);
+            const auto b = projectUv(triangle.u[1], triangle.v[1]);
+            const auto c = projectUv(triangle.u[2], triangle.v[2]);
+            fillTriangle(a, b, c);
+            line(a.first, a.second, b.first, b.second, 95, 95, 95);
+            line(b.first, b.second, c.first, c.second, 95, 95, 95);
+            line(c.first, c.second, a.first, a.second, 95, 95, 95);
+        }
+
+        nfsnl::Bytes png = nfsnl::encodePng(atlas);
+        if (png.empty() ||
+            png.size() > static_cast<size_t>(std::numeric_limits<jsize>::max()))
+            return nullptr;
+        jbyteArray output = env->NewByteArray(static_cast<jsize>(png.size()));
+        if (!output) return nullptr;
+        env->SetByteArrayRegion(
+            output, 0, static_cast<jsize>(png.size()),
+            reinterpret_cast<const jbyte*>(png.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        return output;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
