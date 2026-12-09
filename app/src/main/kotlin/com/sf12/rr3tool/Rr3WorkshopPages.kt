@@ -943,15 +943,17 @@ internal class Rr3WorkshopPages(
             val maxX = points.maxOf { it.xMeters }
             val minZ = points.minOf { it.zMeters }
             val maxZ = points.maxOf { it.zMeters }
-            val spanX = (maxX - minX).coerceAtLeast(1.0)
-            val spanZ = (maxZ - minZ).coerceAtLeast(1.0)
+            val spanX = (maxX - minX).coerceAtLeast(1.0).toFloat()
+            val spanZ = (maxZ - minZ).coerceAtLeast(1.0).toFloat()
+            val minXFloat = minX.toFloat()
+            val maxZFloat = maxZ.toFloat()
             val padding = dp(14).toFloat()
             val scale = minOf(
-                (width - padding * 2f) / spanX.toFloat(),
-                (height - padding * 2f) / spanZ.toFloat()
+                (width - padding * 2f) / spanX,
+                (height - padding * 2f) / spanZ
             )
-            val offsetX = (width - spanX * scale) * 0.5f - minX.toFloat() * scale
-            val offsetY = (height - spanZ * scale) * 0.5f + maxZ.toFloat() * scale
+            val offsetX = (width - spanX * scale) * 0.5f - minXFloat * scale
+            val offsetY = (height - spanZ * scale) * 0.5f + maxZFloat * scale
 
             fun screenX(point: TrackRoutePoint) = offsetX + point.xMeters.toFloat() * scale
             fun screenY(point: TrackRoutePoint) = offsetY - point.zMeters.toFloat() * scale
