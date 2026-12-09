@@ -1407,6 +1407,10 @@ internal class Rr3WorkshopPages(
             "Depot Diagnostics & Performance",
             "Measure the index, identify suspicious entries and hash same-size small-file candidates for exact duplicate detection. Expensive reads are bounded."
         )
+        root.addView(
+            label("RR3 Tool session logs are written inside the installed game depot at .rr3tool/logs/ (under Android/data/.../files/.depot). The log folder is excluded from the asset index.", 11, muted = true),
+            wrap(bottom = 10)
+        )
         val summaryCard = card(root, "Index health")
         val result = label("No diagnostic scan has been run in this session.", 12, muted = true)
         val reportView = label("", 11)
