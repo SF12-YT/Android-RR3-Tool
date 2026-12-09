@@ -910,6 +910,11 @@ internal class Rr3WorkshopPages(
                 field = value
                 invalidate()
             }
+        var speedTopSpeedKmh: Double = 300.0
+            set(value) {
+                field = value.coerceAtLeast(1.0)
+                invalidate()
+            }
 
         private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -929,8 +934,8 @@ internal class Rr3WorkshopPages(
         }
 
         init {
-            // Transparent overlay: preserve the original depot minimap.
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            // Standalone map: render only the selected AI spline, no minimap layer.
+            setBackgroundColor(UiPalette.background)
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         }
 
@@ -957,10 +962,14 @@ internal class Rr3WorkshopPages(
             val offsetY = (height - spanZ * scale) * 0.5f + maxZ.toFloat() * scale
             fun sx(p: TrackRoutePoint) = offsetX + p.xMeters.toFloat() * scale
             fun sy(p: TrackRoutePoint) = offsetY - p.zMeters.toFloat() * scale
+            // Green covers 43.5% of the speed range; yellow + red cover
+            // 56.5%, making caution colours 30% more prevalent than green.
+            val greenFloor = speedTopSpeedKmh * 0.565
+            val yellowFloor = speedTopSpeedKmh * 0.2825
             fun colour(speed: Double): Int = when {
-                speed >= 180.0 -> android.graphics.Color.rgb(0, 255, 135)
-                speed >= 110.0 -> android.graphics.Color.rgb(255, 220, 0)
-                else -> android.graphics.Color.rgb(255, 65, 75)
+                speed >= greenFloor -> android.graphics.Color.rgb(0, 235, 125)
+                speed >= yellowFloor -> android.graphics.Color.rgb(255, 205, 0)
+                else -> android.graphics.Color.rgb(255, 55, 65)
             }
 
             for (index in 0 until points.lastIndex) {
@@ -1021,6 +1030,12 @@ internal class Rr3WorkshopPages(
         box.addView(cornerSeek, wrap(top = 2))
 
         box.addView(label("TRACK MAP CARD", 10, muted = true, bold = true), wrap(top = 11))
+        val variantSpinner = Spinner(activity)
+        val variantAdapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, mutableListOf<String>())
+            .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        variantSpinner.adapter = variantAdapter
+        box.addView(label("TRACK VARIANT / LAYOUT", 10, muted = true, bold = true), wrap(top = 8))
+        box.addView(variantSpinner, wrap(top = 3))
         val mapFrame = FrameLayout(activity).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(UiPalette.background)
@@ -1029,33 +1044,12 @@ internal class Rr3WorkshopPages(
             }
             clipToOutline = true
         }
-        val mapImage = ImageView(activity).apply {
-            adjustViewBounds = false
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "RR3 circuit minimap"
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(UiPalette.background)
-                cornerRadius = dp(10).toFloat()
-            }
-        }
         val routeOverlay = TrackRouteOverlayView()
-        mapFrame.addView(
-            mapImage,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        mapFrame.addView(
-            routeOverlay,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        routeOverlay.visibility = View.GONE
-        box.addView(mapFrame, wrap(top = 5).apply { height = dp(190) })
-        val mapStatus = label("Choose a circuit to look for its minimap M3G inside the installed depot.", 10, muted = true)
+        mapFrame.addView(routeOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        box.addView(mapFrame, wrap(top = 5).apply { height = dp(220) })
+        val mapStatus = label("Choose a circuit and layout variant to load its AI route.", 10, muted = true)
         box.addView(mapStatus, wrap(top = 5))
 
         val speedLegend = object : View(activity) {
@@ -1088,7 +1082,7 @@ internal class Rr3WorkshopPages(
         box.addView(speedLegend, wrap(top = 8))
         box.addView(
             label(
-                "The AI route is decoded from .spline and drawn over the depot minimap. Green/yellow/red sections are curvature-based cornering-speed estimates using Vehicle A grip and top speed, not recorded telemetry. The companion .rr_ai v6 header is also checked.",
+                "Only the selected AI spline layout is shown. Green/yellow/red sections are curvature-based cornering-speed estimates using Vehicle A grip and top speed, not recorded telemetry. The companion .rr_ai v6 header is also checked.",
                 10, muted = true
             ),
             wrap(top = 3)
@@ -1132,68 +1126,96 @@ internal class Rr3WorkshopPages(
         }
 
         var mapRequest = 0
-        fun requestMap(preset: TrackPreset) {
+        var availableVariants: List<TrackVariant> = emptyList()
+        var updatingVariants = false
+        fun requestMap(preset: TrackPreset, variant: TrackVariant?) {
             val token = ++mapRequest
-            mapImage.setImageDrawable(null)
-            mapImage.visibility = View.VISIBLE
             routeOverlay.visibility = View.GONE
             routeOverlay.routePoints = emptyList()
-            mapStatus.text = "Searching the indexed depot for minimap and AI route data…"
-            if (preset.aliases.isEmpty()) {
-                mapStatus.text = "Custom distance has no linked RR3 circuit, so no minimap or route can be selected."
+            mapStatus.text = "Loading selected AI route layout…"
+            if (preset.aliases.isEmpty() || variant == null) {
+                mapStatus.text = if (preset.aliases.isEmpty())
+                    "Custom distance has no linked RR3 circuit."
+                else "No selectable route layouts were found for this circuit."
                 return
             }
             val vehicleGrip = fieldNumber(a, "grip_max") ?: fieldNumber(a, "grip") ?: 1.0
             val vehicleTopSpeed = (
                 fieldNumber(a, "top_speed_max") ?: fieldNumber(a, "top_speed") ?: 190.0
-                ) * 1.609344
+            ) * 1.609344
+            routeOverlay.speedTopSpeedKmh = vehicleTopSpeed
             Thread {
                 val result = runCatching {
-                    findTrackMapAssets(preset, vehicleGrip, vehicleTopSpeed)
+                    findTrackMapAssets(preset, variant, vehicleGrip, vehicleTopSpeed)
                 }.getOrNull()
-                val bitmap = result?.minimapPng?.let {
-                    BitmapFactory.decodeByteArray(it, 0, it.size)
-                }
                 activity.runOnUiThread {
                     if (token != mapRequest) return@runOnUiThread
                     val route = result?.route
                     routeOverlay.routePoints = route?.points.orEmpty()
-                    if (bitmap != null) mapImage.setImageBitmap(bitmap)
-                    // Keep the actual depot minimap visible as the base layer.
-                    // The AI spline is only a transparent speed trace above it.
-                    mapImage.visibility = if (bitmap != null) View.VISIBLE else View.GONE
                     routeOverlay.visibility = if (route != null) View.VISIBLE else View.GONE
                     val ai = result?.aiMetadata
-                    when {
-                        bitmap == null && route == null -> {
-                            mapStatus.text = "No minimap or valid .spline AI route was found for this circuit in the indexed depot."
+                    mapStatus.text = if (route == null) {
+                        "No valid .spline route found in " + variant.folder + "."
+                    } else buildString {
+                        append(result.title)
+                        append(" · ")
+                        append(route.points.size)
+                        append(" AI points · ")
+                        append(String.format(Locale.ROOT, "%.3f km", route.lengthMeters / 1000.0))
+                        if (ai != null) {
+                            append(" · .rr_ai v")
+                            append(ai.version)
+                            append(" · ")
+                            append(ai.primaryRecordCount)
+                            append("/")
+                            append(ai.secondaryRecordCount)
                         }
-                        else -> {
-                            val details = buildString {
-                                append(result?.title ?: preset.name)
-                                if (route != null) {
-                                    append(" · ")
-                                    append(route.points.size)
-                                    append(" AI points · ")
-                                    append(String.format(Locale.ROOT, "%.3f km", route.lengthMeters / 1000.0))
-                                }
-                                if (ai != null) {
-                                    append(" · .rr_ai v")
-                                    append(ai.version)
-                                    append(" · ")
-                                    append(ai.primaryRecordCount)
-                                    append("/")
-                                    append(ai.secondaryRecordCount)
-                                }
-                                if (bitmap == null) append(" · route only; minimap unavailable")
-                                else if (result?.minimapPath != null) append(" · ")
-                                    .append(result.minimapPath)
-                            }
-                            mapStatus.text = details
-                        }
+                        append(" · ")
+                        append(variant.trackDataPath.substringAfterLast('/'))
                     }
                 }
             }.start()
+        }
+
+        fun loadVariants(preset: TrackPreset) {
+            ++mapRequest
+            routeOverlay.visibility = View.GONE
+            routeOverlay.routePoints = emptyList()
+            mapStatus.text = "Finding all available track layouts…"
+            variantAdapter.clear()
+            availableVariants = emptyList()
+            if (preset.aliases.isEmpty()) {
+                mapStatus.text = "Custom distance has no linked RR3 circuit."
+                return
+            }
+            Thread {
+                val variants = runCatching { discoverTrackVariants(preset) }.getOrDefault(emptyList())
+                activity.runOnUiThread {
+                    if (trackSpinner.selectedItemPosition !in presets.indices ||
+                        presets[trackSpinner.selectedItemPosition] != preset) return@runOnUiThread
+                    availableVariants = variants
+                    updatingVariants = true
+                    variantAdapter.clear()
+                    variantAdapter.addAll(variants.map { it.label })
+                    variantAdapter.notifyDataSetChanged()
+                    updatingVariants = false
+                    if (variants.isEmpty()) {
+                        mapStatus.text = "No track-data variants were found for this circuit."
+                    } else {
+                        variantSpinner.setSelection(0)
+                        requestMap(preset, variants.first())
+                    }
+                }
+            }.start()
+        }
+
+        variantSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parentView: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parentView: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (updatingVariants) return
+                val preset = presets.getOrNull(trackSpinner.selectedItemPosition) ?: return
+                requestMap(preset, availableVariants.getOrNull(position))
+            }
         }
 
         trackSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -1203,7 +1225,7 @@ internal class Rr3WorkshopPages(
                 distanceInput.setText(String.format(Locale.ROOT, "%.3f", preset.distanceKm))
                 cornerSeek.progress = 40
                 updateEstimate()
-                requestMap(preset)
+                loadVariants(preset)
             }
         }
         distanceInput.addTextChangedListener(object : TextWatcher {
