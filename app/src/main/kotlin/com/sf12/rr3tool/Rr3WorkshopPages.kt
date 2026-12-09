@@ -1123,7 +1123,7 @@ internal class Rr3WorkshopPages(
         val box = card(
             parent,
             "Track-time simulator",
-            "An idealised acceleration → braking → cruise integral. It uses each car's calibrated power/weight/grip curve and stored 60–0 distance. The effective corner-speed percentage is an explicit assumption, not track telemetry."
+            "An idealised acceleration → braking → cruise integral. It uses each car's calibrated power/weight/grip curve and stored 60–0 distance. Corner speed and telemetry are modelled estimates, not recorded RR3 telemetry."
         )
         val trackSpinner = Spinner(activity)
         val adapter = ArrayAdapter(
@@ -1153,7 +1153,21 @@ internal class Rr3WorkshopPages(
             .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         variantSpinner.adapter = variantAdapter
         box.addView(label("TRACK VARIANT / LAYOUT", 10, muted = true, bold = true), wrap(top = 8))
-        box.addView(variantSpinner, wrap(top = 3))
+        var refreshLayoutsAction: (() -> Unit)? = null
+        val variantControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        variantControls.addView(variantSpinner, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { marginEnd = dp(6) })
+        variantControls.addView(compactButton("Refresh") {
+            refreshLayoutsAction?.invoke()
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        box.addView(variantControls, wrap(top = 3))
+
         val mapFrame = FrameLayout(activity).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(UiPalette.background)
@@ -1185,33 +1199,109 @@ internal class Rr3WorkshopPages(
                     null,
                     Shader.TileMode.CLAMP
                 )
-                canvas.drawRoundRect(0f, dp(2).toFloat(), width.toFloat(), dp(12).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
+                canvas.drawRoundRect(0f, 0f, width.toFloat(), dp(11).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
                 paint.shader = null
                 paint.color = UiPalette.textMuted
                 paint.textSize = dp(9).toFloat()
-                val fast = "FAST ≥180"
+                val green = (routeOverlay.speedTopSpeedKmh * 0.70).toInt()
+                val yellow = (routeOverlay.speedTopSpeedKmh * 0.40).toInt()
+                val fast = "GREEN ≥$green"
+                val medium = "YELLOW $yellow–$green"
+                val slow = "RED <$yellow"
                 canvas.drawText(fast, 0f, dp(21).toFloat(), paint)
-                val medium = "110–180"
-                canvas.drawText(medium, width / 2f - paint.measureText(medium) / 2f, dp(21).toFloat(), paint)
-                val slow = "SLOW <110"
+                canvas.drawText(
+                    medium,
+                    width / 2f - paint.measureText(medium) / 2f,
+                    dp(21).toFloat(),
+                    paint
+                )
                 canvas.drawText(slow, width - paint.measureText(slow), dp(21).toFloat(), paint)
             }
         }
         box.addView(speedLegend, wrap(top = 8))
         box.addView(
             label(
-                "Only the selected AI spline layout is shown. Green/yellow/red sections are curvature-based cornering-speed estimates using Vehicle A grip and top speed, not recorded telemetry. The companion .rr_ai v6 header is also checked.",
+                "Colour bands use the selected car's top speed: green is the fastest 30% of the range; yellow and red cover the lower 70%. Only the selected AI spline is shown. Corner speeds are curvature-based estimates.",
                 10, muted = true
             ),
             wrap(top = 3)
         )
 
+        // Live replay panel: the bars deliberately have no numeric percentage labels.
+        val telemetryCard = card(
+            box,
+            "Live lap telemetry",
+            "Simulated from the selected AI spline and Vehicle A's stored performance data."
+        )
+        val telemetryStatus = label("Select a track layout to prepare the lap simulation.", 10, muted = true)
+        telemetryCard.addView(telemetryStatus, wrap(top = 7))
+
+        val barsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val throttleColumn = column()
+        throttleColumn.addView(label("THROTTLE", 10, bold = true).apply {
+            setTextColor(android.graphics.Color.rgb(0, 225, 120))
+        }, wrap(bottom = 5))
+        val throttleBar = TrackTelemetryBarView(android.graphics.Color.rgb(0, 225, 120))
+        throttleColumn.addView(throttleBar, wrap())
+        val brakeColumn = column()
+        brakeColumn.addView(label("BRAKE", 10, bold = true).apply {
+            setTextColor(android.graphics.Color.rgb(255, 153, 45))
+        }, wrap(bottom = 5))
+        val brakeBar = TrackTelemetryBarView(android.graphics.Color.rgb(255, 153, 45))
+        brakeColumn.addView(brakeBar, wrap())
+        barsRow.addView(throttleColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(12) })
+        barsRow.addView(brakeColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        telemetryCard.addView(barsRow, wrap(top = 10))
+
+        val speedAndGs = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val speedColumn = column()
+        speedColumn.addView(label("CURRENT SPEED", 9, muted = true, bold = true), wrap(bottom = 1))
+        val speedValue = label("—", 28, bold = true)
+        speedColumn.addView(speedValue, wrap())
+        speedColumn.addView(label("km/h", 10, muted = true), wrap())
+        speedAndGs.addView(speedColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f))
+        val gColumn = column().apply { gravity = Gravity.END }
+        val longitudinalGValue = label("LONGITUDINAL  — G", 11, bold = true)
+        val lateralGValue = label("LATERAL  — G", 11, bold = true)
+        gColumn.addView(longitudinalGValue, wrap(bottom = 5))
+        gColumn.addView(lateralGValue, wrap())
+        speedAndGs.addView(gColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        telemetryCard.addView(speedAndGs, wrap(top = 10))
+
+        val lapTimeLabel = label("LAP TIME  — / —", 10, muted = true)
+        telemetryCard.addView(lapTimeLabel, wrap(top = 8))
+        val playbackSeekBar = SeekBar(activity).apply {
+            max = 1000
+            progress = 0
+            isEnabled = false
+        }
+        telemetryCard.addView(playbackSeekBar, wrap(top = 1))
+        val replayRateLabel = label("REPLAY RATE · 1.0×  (adjust while paused)", 9, muted = true)
+        telemetryCard.addView(replayRateLabel, wrap(top = 2))
+        val replayRateSeekBar = SeekBar(activity).apply {
+            max = 150
+            progress = 50
+            isEnabled = false
+        }
+        telemetryCard.addView(replayRateSeekBar, wrap(top = 1))
+
+        val transport = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        lateinit var playButton: TextView
+        val resetButton = compactButton("Reset") { }
         val output = label("Select a track and adjust the corner-speed assumption to calculate an estimate.", 12)
-        box.addView(output, wrap(top = 9))
+        box.addView(output, wrap(top = 10))
 
         fun formatTime(seconds: Double): String {
             val minutes = (seconds / 60.0).toInt()
             return String.format(Locale.ROOT, "%d:%05.2f (%.1f s)", minutes, seconds - minutes * 60.0, seconds)
+        }
+        fun clockTime(seconds: Double): String {
+            val minutes = (seconds / 60.0).toInt()
+            return String.format(Locale.ROOT, "%02d:%05.2f", minutes, seconds - minutes * 60.0)
         }
         fun estimate(snapshot: CarSnapshot, distanceKm: Double, cornerFraction: Double): Rr3EditorLogic.LapTimeEstimate? {
             val acceleration = vehicleTimeProfile(snapshot)?.acceleration ?: return null
@@ -1243,18 +1333,179 @@ internal class Rr3WorkshopPages(
                 " · effective corner speed: " + (cornerFraction * 100.0).toInt() + "%"
         }
 
-        var mapRequest = 0
         var availableVariants: List<TrackVariant> = emptyList()
+        var selectedVariantPath: String? = null
+        var mapRequest = 0
+        var variantRequest = 0
         var updatingVariants = false
+        var telemetryLap: TrackTelemetryLap? = null
+        var simulationTime = 0.0
+        var replayRate = 1.0
+        var playbackRunning = false
+        var userSeeking = false
+        var lastPlaybackNanos = 0L
+        val playbackHandler = Handler(Looper.getMainLooper())
+
+        fun updateTelemetryAt(seconds: Double) {
+            val lap = telemetryLap ?: return
+            val samples = lap.samples
+            if (samples.isEmpty()) return
+            simulationTime = seconds.coerceIn(0.0, lap.totalSeconds)
+            var index = 0
+            while (index < samples.lastIndex &&
+                samples[index + 1].elapsedSeconds <= simulationTime
+            ) index++
+            val before = samples[index]
+            val after = samples[(index + 1).coerceAtMost(samples.lastIndex)]
+            val span = after.elapsedSeconds - before.elapsedSeconds
+            val fraction = if (span > 1e-9) {
+                ((simulationTime - before.elapsedSeconds) / span).coerceIn(0.0, 1.0)
+            } else 0.0
+            fun mix(first: Double, second: Double) = first + (second - first) * fraction
+            val throttle = mix(before.throttleFraction, after.throttleFraction)
+            val brake = mix(before.brakeFraction, after.brakeFraction)
+            val speed = mix(before.speedKmh, after.speedKmh)
+            val longitudinal = mix(before.longitudinalG, after.longitudinalG)
+            val lateral = mix(before.lateralG, after.lateralG)
+
+            routeOverlay.activePointIndex = index
+            throttleBar.fraction = throttle
+            brakeBar.fraction = brake
+            speedValue.text = String.format(Locale.ROOT, "%.0f", speed)
+            longitudinalGValue.text = "LONGITUDINAL  " + String.format(Locale.ROOT, "%+.2f G", longitudinal)
+            lateralGValue.text = "LATERAL  " + String.format(Locale.ROOT, "%+.2f G", lateral)
+            lapTimeLabel.text = "LAP TIME  " + clockTime(simulationTime) + " / " + clockTime(lap.totalSeconds)
+            if (!userSeeking) {
+                playbackSeekBar.progress = (simulationTime / lap.totalSeconds * playbackSeekBar.max)
+                    .toInt().coerceIn(0, playbackSeekBar.max)
+            }
+        }
+
+        lateinit var replayTicker: Runnable
+        replayTicker = object : Runnable {
+            override fun run() {
+                if (!playbackRunning) return
+                val now = System.nanoTime()
+                val elapsedReal = ((now - lastPlaybackNanos) / 1_000_000_000.0).coerceIn(0.0, 0.25)
+                lastPlaybackNanos = now
+                val lap = telemetryLap ?: run {
+                    playbackRunning = false
+                    return
+                }
+                simulationTime += elapsedReal * replayRate
+                if (simulationTime >= lap.totalSeconds) {
+                    updateTelemetryAt(lap.totalSeconds)
+                    playbackRunning = false
+                    playbackHandler.removeCallbacks(this)
+                    playButton.text = "Replay lap"
+                    playbackSeekBar.isEnabled = true
+                    replayRateSeekBar.isEnabled = true
+                    telemetryStatus.text = "Lap finished · replay or scrub while paused."
+                    return
+                }
+                updateTelemetryAt(simulationTime)
+                playbackHandler.postDelayed(this, 33L)
+            }
+        }
+
+        fun pauseReplay() {
+            playbackRunning = false
+            playbackHandler.removeCallbacks(replayTicker)
+            playbackSeekBar.isEnabled = telemetryLap != null
+            replayRateSeekBar.isEnabled = telemetryLap != null
+            if (::playButton.isInitialized) playButton.text = "Resume"
+            telemetryStatus.text = "Paused · scrub the lap or adjust replay rate, then resume."
+        }
+
+        fun resetReplay() {
+            playbackRunning = false
+            playbackHandler.removeCallbacks(replayTicker)
+            simulationTime = 0.0
+            routeOverlay.activePointIndex = -1
+            playbackSeekBar.progress = 0
+            playbackSeekBar.isEnabled = telemetryLap != null
+            replayRateSeekBar.isEnabled = telemetryLap != null
+            if (::playButton.isInitialized) playButton.text = "Play simulated lap"
+            telemetryStatus.text = if (telemetryLap == null) {
+                "Select a track layout to prepare the lap simulation."
+            } else "Ready · press play to start the simulated lap."
+            if (telemetryLap != null) updateTelemetryAt(0.0)
+        }
+
+        fun startReplay() {
+            val lap = telemetryLap ?: return
+            if (simulationTime >= lap.totalSeconds) resetReplay()
+            playbackRunning = true
+            playbackSeekBar.isEnabled = false
+            replayRateSeekBar.isEnabled = false
+            playButton.text = "Pause"
+            telemetryStatus.text = "Lap replay running · playback controls locked."
+            lastPlaybackNanos = System.nanoTime()
+            playbackHandler.post(replayTicker)
+        }
+
+        var playAction: (() -> Unit)? = null
+        playButton = compactButton("Play simulated lap") {
+            playAction?.invoke()
+        }.apply {
+            isEnabled = false
+            alpha = 0.55f
+        }
+        playButton.setOnClickListener {
+            if (playbackRunning) pauseReplay() else startReplay()
+        }
+        resetButton.setOnClickListener { resetReplay() }
+        transport.addView(playButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(6) })
+        transport.addView(resetButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        telemetryCard.addView(transport, wrap(top = 10))
+        playAction = { if (playbackRunning) pauseReplay() else startReplay() }
+
+        playbackSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val lap = telemetryLap ?: return
+                if (fromUser && !playbackRunning) {
+                    updateTelemetryAt(lap.totalSeconds * progress.toDouble() / playbackSeekBar.max)
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) { userSeeking = true }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) { userSeeking = false }
+        })
+        replayRateSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                replayRate = 0.5 + progress / 100.0
+                replayRateLabel.text = "REPLAY RATE · " +
+                    String.format(Locale.ROOT, "%.1f×", replayRate) + "  (adjust while paused)"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+
+        fun clearTelemetry() {
+            playbackRunning = false
+            playbackHandler.removeCallbacks(replayTicker)
+            telemetryLap = null
+            simulationTime = 0.0
+            routeOverlay.activePointIndex = -1
+            telemetryCard.visibility = View.GONE
+            playButton.isEnabled = false
+            playButton.alpha = 0.55f
+            playbackSeekBar.isEnabled = false
+            replayRateSeekBar.isEnabled = false
+        }
+
         fun requestMap(preset: TrackPreset, variant: TrackVariant?) {
             val token = ++mapRequest
+            clearTelemetry()
             routeOverlay.visibility = View.GONE
             routeOverlay.routePoints = emptyList()
             mapStatus.text = "Loading selected AI route layout…"
             if (preset.aliases.isEmpty() || variant == null) {
-                mapStatus.text = if (preset.aliases.isEmpty())
+                mapStatus.text = if (preset.aliases.isEmpty()) {
                     "Custom distance has no linked RR3 circuit."
-                else "No selectable route layouts were found for this circuit."
+                } else "No selectable route layouts were found for this circuit."
                 return
             }
             val vehicleGrip = fieldNumber(a, "grip_max") ?: fieldNumber(a, "grip") ?: 1.0
@@ -1262,10 +1513,18 @@ internal class Rr3WorkshopPages(
                 fieldNumber(a, "top_speed_max") ?: fieldNumber(a, "top_speed") ?: 190.0
             ) * 1.609344
             routeOverlay.speedTopSpeedKmh = vehicleTopSpeed
+            speedLegend.invalidate()
             Thread {
                 val result = runCatching {
                     findTrackMapAssets(preset, variant, vehicleGrip, vehicleTopSpeed)
                 }.getOrNull()
+                val lap = result?.route?.let { route ->
+                    val profile = vehicleTimeProfile(a)
+                    val brakingDistance = fieldNumber(a, "braking_max") ?: fieldNumber(a, "braking")
+                    if (profile != null && brakingDistance != null) {
+                        Rr3TrackRouteParser.simulateLap(route, profile.acceleration, brakingDistance)
+                    } else null
+                }
                 activity.runOnUiThread {
                     if (token != mapRequest) return@runOnUiThread
                     val route = result?.route
@@ -1273,9 +1532,9 @@ internal class Rr3WorkshopPages(
                     routeOverlay.visibility = if (route != null) View.VISIBLE else View.GONE
                     val ai = result?.aiMetadata
                     mapStatus.text = if (route == null) {
-                        "No valid .spline route found in " + variant.folder + "."
+                        "No valid .spline or wrapped .spline.nct route was found for " + variant.folder + "."
                     } else buildString {
-                        append(result?.title ?: preset.name)
+                        append(result.title.ifBlank { preset.name })
                         append(" · ")
                         append(route.points.size)
                         append(" AI points · ")
@@ -1291,17 +1550,38 @@ internal class Rr3WorkshopPages(
                         append(" · ")
                         append(variant.trackDataPath.substringAfterLast('/'))
                     }
+
+                    if (route != null) {
+                        telemetryCard.visibility = View.VISIBLE
+                        telemetryLap = lap
+                        if (lap != null) {
+                            playButton.isEnabled = true
+                            playButton.alpha = 1f
+                            playbackSeekBar.isEnabled = true
+                            replayRateSeekBar.isEnabled = true
+                            telemetryStatus.text = "Ready · " +
+                                lap.samples.size + " simulated samples · " +
+                                String.format(Locale.ROOT, "%.1f s", lap.totalSeconds) +
+                                " modelled lap. Throttle/brake bars show demand only."
+                            updateTelemetryAt(0.0)
+                        } else {
+                            telemetryStatus.text = "Route loaded, but Vehicle A's acceleration/braking data is insufficient for a telemetry replay."
+                        }
+                    }
                 }
             }.start()
         }
 
         fun loadVariants(preset: TrackPreset) {
+            val token = ++variantRequest
             ++mapRequest
+            clearTelemetry()
             routeOverlay.visibility = View.GONE
             routeOverlay.routePoints = emptyList()
-            mapStatus.text = "Finding all available track layouts…"
+            mapStatus.text = "Inspecting RR3 track metadata and finding all layouts…"
             variantAdapter.clear()
             availableVariants = emptyList()
+            selectedVariantPath = null
             if (preset.aliases.isEmpty()) {
                 mapStatus.text = "Custom distance has no linked RR3 circuit."
                 return
@@ -1309,8 +1589,9 @@ internal class Rr3WorkshopPages(
             Thread {
                 val variants = runCatching { discoverTrackVariants(preset) }.getOrDefault(emptyList())
                 activity.runOnUiThread {
-                    if (trackSpinner.selectedItemPosition !in presets.indices ||
-                        presets[trackSpinner.selectedItemPosition] != preset) return@runOnUiThread
+                    if (token != variantRequest) return@runOnUiThread
+                    val selectedPreset = presets.getOrNull(trackSpinner.selectedItemPosition)
+                    if (selectedPreset != preset) return@runOnUiThread
                     availableVariants = variants
                     updatingVariants = true
                     variantAdapter.clear()
@@ -1318,21 +1599,29 @@ internal class Rr3WorkshopPages(
                     variantAdapter.notifyDataSetChanged()
                     updatingVariants = false
                     if (variants.isEmpty()) {
-                        mapStatus.text = "No track-data variants were found for this circuit."
+                        mapStatus.text = "No matching RR3 track-data variants were found. Try Refresh after indexing the depot."
                     } else {
-                        variantSpinner.setSelection(0)
+                        selectedVariantPath = variants.first().trackDataPath
+                        variantSpinner.setSelection(0, false)
                         requestMap(preset, variants.first())
                     }
                 }
             }.start()
         }
 
+        refreshLayoutsAction = {
+            val preset = presets.getOrNull(trackSpinner.selectedItemPosition)
+            if (preset != null) loadVariants(preset)
+        }
         variantSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parentView: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parentView: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (updatingVariants) return
                 val preset = presets.getOrNull(trackSpinner.selectedItemPosition) ?: return
-                requestMap(preset, availableVariants.getOrNull(position))
+                val variant = availableVariants.getOrNull(position) ?: return
+                if (variant.trackDataPath == selectedVariantPath) return
+                selectedVariantPath = variant.trackDataPath
+                requestMap(preset, variant)
             }
         }
 
