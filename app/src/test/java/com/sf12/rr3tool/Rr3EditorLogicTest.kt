@@ -138,6 +138,32 @@ class Rr3EditorLogicTest {
     }
 
     @Test
+    fun integratedLapEstimateAccountsForAccelerationBrakingAndCruiseDistance() {
+        val profile = Rr3EditorLogic.longitudinalSpeedProfile(
+            weightLb = 3400.0,
+            powerHp = 500.0,
+            gripG = 1.2,
+            zeroToSixtySeconds = 3.8,
+            topSpeedMph = 190.0
+        )!!
+        val estimate = Rr3EditorLogic.estimateLapTimeByIntegration(
+            trackDistanceKm = 6.213,
+            accelerationProfile = profile,
+            brakingDistanceFeet = 110.0,
+            effectiveCornerSpeedFraction = 0.65
+        )
+        assertTrue(estimate != null)
+        assertTrue(estimate!!.totalSeconds > estimate.accelerationSeconds + estimate.brakingSeconds)
+        val travelled = estimate.accelerationDistanceMeters +
+            estimate.brakingDistanceMeters +
+            estimate.cruiseSpeedMph * 0.44704 * estimate.cruiseSeconds
+        assertEquals(6213.0, travelled, 1e-5)
+        assertEquals(null, Rr3EditorLogic.estimateLapTimeByIntegration(
+            0.01, profile, 110.0, 0.65
+        ))
+    }
+
+    @Test
     fun trackVariantsShareOneBaseNameAndUseReadableLabels() {
         assertEquals(
             "Mount Panorama",
