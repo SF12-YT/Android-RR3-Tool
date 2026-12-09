@@ -115,6 +115,9 @@ internal object NativeBridge {
         height: Int
     ): ByteArray?
 
+    /** Builds a standalone UV triangle atlas directly from M3G mesh UVs and indices. */
+    external fun nativeRenderRr3M3gUvAtlas(input: ByteArray, width: Int, height: Int): ByteArray?
+
     external fun nativeBuildRr3SeriesPackage(
         assetRoot: String, assetPaths: Array<String>, seriesId: Int, templateId: Int,
         title: String, description: String, outputRoot: String
