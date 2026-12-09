@@ -51,17 +51,17 @@ internal object Rr3EditorLogic {
         val normalizedKind = kind.lowercase(Locale.ROOT)
         if (normalizedKind == "class" || normalizedKind == "auto") {
             value = value.replace(
-                Regex("""(?i)^(?:group|class)(?:\\s+name(?:\\s+numbered)?)?\\s*[:：\\-–—•·]?\\s*"""),
+                Regex("""(?i)^(?:group|class)(?:\s+name(?:\s+numbered)?)?\s*[:：\-–—•·]?\s*"""),
                 ""
             )
         }
         if (normalizedKind == "variant" || normalizedKind == "season" || normalizedKind == "auto") {
             value = value.replace(
-                Regex("""(?i)^(?:(?:season|variant)(?:\\s*/\\s*(?:season|variant))?)\\s+(?:name(?:\\s+numbered)?|numbered)\\b\\s*[:：\\-–—•·]?\\s*"""),
+                Regex("""(?i)^(?:(?:season|variant)(?:\s*/\s*(?:season|variant))?)\s+(?:name(?:\s+numbered)?|numbered)\b\s*[:：\-–—•·]?\s*"""),
                 ""
             )
             value = value.replace(
-                Regex("""(?i)^(?:season\\s*/\\s*variant|season|variant)\\s+"""),
+                Regex("""(?i)^(?:season\s*/\s*variant|season|variant)\s+"""),
                 ""
             )
         }
@@ -72,15 +72,15 @@ internal object Rr3EditorLogic {
         val ordinal = (tierIndex + 1).coerceAtLeast(1)
         fun expand(raw: String): String = raw.trim()
             // Some RR3 text entries are truncated before the closing bracket.
-            .replace(Regex("""(?i)\\[\\s*tier[_ -]?num[^\\]]*(?:\\]|$)"""), ordinal.toString())
-            .replace(Regex("""(?i)\\btier[_ -]?num(?:ber)?\\b(?:\\.{2,3})?"""), ordinal.toString())
+            .replace(Regex("""(?i)\[\s*tier[_ -]?num[^\]]*(?:\]|$)"""), ordinal.toString())
+            .replace(Regex("""(?i)\btier[_ -]?num(?:ber)?\b(?:\.{2,3})?"""), ordinal.toString())
             .replace(Regex("\\s+"), " ")
             .trim()
         val primary = expand(name)
-            .replace(Regex("""(?i)^tier[\\s_-]*name(?:\\s+numbered)?\\s*(?:[•·:–—-]\\s*)?"""), "")
+            .replace(Regex("""(?i)^tier[\s_-]*name(?:\s+numbered)?\s*(?:[•·:–—-]\s*)?"""), "")
             .trim()
         val template = expand(displayTemplate)
-            .replace(Regex("""(?i)^tier[\\s_-]*name(?:\\s+numbered)?\\s*(?:[•·:–—-]\\s*)?"""), "")
+            .replace(Regex("""(?i)^tier[\s_-]*name(?:\s+numbered)?\s*(?:[•·:–—-]\s*)?"""), "")
             .trim()
         return when {
             template.isNotBlank() && primary.isBlank() -> template
