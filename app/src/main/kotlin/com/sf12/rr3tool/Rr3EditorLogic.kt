@@ -194,6 +194,78 @@ internal object Rr3EditorLogic {
         }
     }
 
+    data class LapTimeEstimate(
+        val totalSeconds: Double,
+        val accelerationSeconds: Double,
+        val accelerationDistanceMeters: Double,
+        val brakingSeconds: Double,
+        val brakingDistanceMeters: Double,
+        val cruiseSeconds: Double,
+        val cruiseSpeedMph: Double
+    )
+
+    /**
+     * An idealised lap integral: one acceleration phase from the selected
+     * effective corner speed to the car's stored top speed, one braking phase
+     * back to that speed, then a cruise phase for the remaining distance.
+     * The acceleration distance is integrated from the calibrated v(t)
+     * samples; the braking phase follows the stored 60–0 distance.
+     */
+    fun estimateLapTimeByIntegration(
+        trackDistanceKm: Double,
+        accelerationProfile: List<Pair<Double, Double>>,
+        brakingDistanceFeet: Double,
+        effectiveCornerSpeedFraction: Double
+    ): LapTimeEstimate? {
+        if (!trackDistanceKm.isFinite() || trackDistanceKm <= 0.0 ||
+            !brakingDistanceFeet.isFinite() || brakingDistanceFeet <= 0.0 ||
+            !effectiveCornerSpeedFraction.isFinite() ||
+            effectiveCornerSpeedFraction !in 0.25..0.95 ||
+            accelerationProfile.size < 2
+        ) return null
+        val topSpeedMph = accelerationProfile.last().second
+        val cornerSpeedMph = topSpeedMph * effectiveCornerSpeedFraction
+        if (topSpeedMph <= cornerSpeedMph || cornerSpeedMph <= 0.0) return null
+        val cornerTime = timeAtSpeed(accelerationProfile, cornerSpeedMph) ?: return null
+        val topTime = accelerationProfile.last().first
+        val clipped = ArrayList<Pair<Double, Double>>()
+        clipped += cornerTime to cornerSpeedMph
+        accelerationProfile.filter { it.first > cornerTime + 1e-9 }.forEach(clipped::add)
+        var accelerationDistanceMeters = 0.0
+        for (i in 1 until clipped.size) {
+            val previous = clipped[i - 1]
+            val current = clipped[i]
+            val deltaSeconds = current.first - previous.first
+            if (deltaSeconds <= 0.0) continue
+            val averageMps = ((previous.second + current.second) * 0.5) * 0.44704
+            accelerationDistanceMeters += averageMps * deltaSeconds
+        }
+        val accelerationSeconds = (topTime - cornerTime).coerceAtLeast(0.0)
+
+        val mphToFeetPerSecond = 5280.0 / 3600.0
+        val speed60Fps = 60.0 * mphToFeetPerSecond
+        val averageDeceleration = speed60Fps * speed60Fps / (2.0 * brakingDistanceFeet)
+        val topSpeedFps = topSpeedMph * mphToFeetPerSecond
+        val cornerSpeedFps = cornerSpeedMph * mphToFeetPerSecond
+        val brakingSeconds = (topSpeedFps - cornerSpeedFps) / averageDeceleration
+        val brakingDistanceMeters =
+            (topSpeedFps * topSpeedFps - cornerSpeedFps * cornerSpeedFps) /
+                (2.0 * averageDeceleration) * 0.3048
+        val trackDistanceMeters = trackDistanceKm * 1000.0
+        val cruiseDistance = trackDistanceMeters - accelerationDistanceMeters - brakingDistanceMeters
+        if (!cruiseDistance.isFinite() || cruiseDistance <= 0.0 ||
+            !brakingSeconds.isFinite() || brakingSeconds <= 0.0
+        ) return null
+        val cruiseSpeedMps = cornerSpeedFps * 0.3048
+        val cruiseSeconds = cruiseDistance / cruiseSpeedMps
+        val total = accelerationSeconds + brakingSeconds + cruiseSeconds
+        if (!total.isFinite() || total <= 0.0) return null
+        return LapTimeEstimate(
+            total, accelerationSeconds, accelerationDistanceMeters,
+            brakingSeconds, brakingDistanceMeters, cruiseSeconds, cornerSpeedMph
+        )
+    }
+
     fun timeAtSpeed(profile: List<Pair<Double, Double>>, requestedSpeedMph: Double): Double? {
         if (profile.size < 2 || !requestedSpeedMph.isFinite() || requestedSpeedMph < 0.0) return null
         if (requestedSpeedMph <= profile.first().second) return profile.first().first
