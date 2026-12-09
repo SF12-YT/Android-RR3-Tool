@@ -1061,10 +1061,13 @@ internal class Rr3WorkshopPages(
             fun sx(p: TrackRoutePoint) = left + (maxX - p.xMeters).toFloat() * scale
             fun sy(p: TrackRoutePoint) = top + (p.zMeters - minZ).toFloat() * scale
 
-            // Smooth speed scale: green (fast) → yellow (medium) → red (slow).
-            val fastColor = android.graphics.Color.rgb(0, 210, 95)
-            val middleColor = android.graphics.Color.rgb(255, 220, 0)
-            val slowColor = android.graphics.Color.rgb(235, 45, 45)
+            // Smooth speed scale relative to this vehicle's maximum KPH.
+            // Below 0.27× is blood red; 0.27–0.48× transitions to red;
+            // 0.48–0.63× transitions to yellow; then transitions to blue at max speed.
+            val bloodRed = android.graphics.Color.rgb(112, 0, 18)
+            val red = android.graphics.Color.rgb(235, 45, 45)
+            val yellow = android.graphics.Color.rgb(255, 220, 0)
+            val blue = android.graphics.Color.rgb(35, 105, 255)
             fun blend(from: Int, to: Int, fraction: Double): Int {
                 val t = fraction.coerceIn(0.0, 1.0).toFloat()
                 return android.graphics.Color.rgb(
@@ -1077,11 +1080,12 @@ internal class Rr3WorkshopPages(
                 )
             }
             fun colour(speed: Double): Int {
-                val slowToFast = (speed / speedTopSpeedKmh.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
-                return if (slowToFast >= 0.5) {
-                    blend(middleColor, fastColor, (slowToFast - 0.5) * 2.0)
-                } else {
-                    blend(slowColor, middleColor, slowToFast * 2.0)
+                val relativeSpeed = (speed / speedTopSpeedKmh.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                return when {
+                    relativeSpeed < 0.27 -> bloodRed
+                    relativeSpeed < 0.48 -> blend(bloodRed, red, (relativeSpeed - 0.27) / (0.48 - 0.27))
+                    relativeSpeed < 0.63 -> blend(red, yellow, (relativeSpeed - 0.48) / (0.63 - 0.48))
+                    else -> blend(yellow, blue, (relativeSpeed - 0.63) / (1.0 - 0.63))
                 }
             }
 
@@ -1442,34 +1446,30 @@ internal class Rr3WorkshopPages(
 
         val speedLegend = object : View(activity) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            init { minimumHeight = dp(23) }
+            init { minimumHeight = dp(25) }
             override fun onDraw(canvas: Canvas) {
                 super.onDraw(canvas)
+                val bloodRed = android.graphics.Color.rgb(112, 0, 18)
+                val red = android.graphics.Color.rgb(235, 45, 45)
+                val yellow = android.graphics.Color.rgb(255, 220, 0)
+                val blue = android.graphics.Color.rgb(35, 105, 255)
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), 0f,
-                    intArrayOf(
-                        android.graphics.Color.rgb(0, 210, 95),
-                        android.graphics.Color.rgb(255, 220, 0),
-                        android.graphics.Color.rgb(235, 45, 45)
-                    ),
-                    null,
+                    intArrayOf(bloodRed, bloodRed, red, yellow, blue),
+                    floatArrayOf(0f, 0.27f, 0.48f, 0.63f, 1f),
                     Shader.TileMode.CLAMP
                 )
-                canvas.drawRoundRect(0f, 0f, width.toFloat(), dp(11).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
+                canvas.drawRoundRect(0f, 0f, width.toFloat(), dp(10).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
                 paint.shader = null
                 paint.color = UiPalette.textMuted
-                paint.textSize = dp(9).toFloat()
-                val fast = "FAST · GREEN"
-                val medium = "MID · YELLOW"
-                val slow = "SLOW · RED"
-                canvas.drawText(fast, 0f, dp(21).toFloat(), paint)
+                paint.textSize = dp(8).toFloat()
+                val legend = "BLOOD RED <0.27×   ·   RED <0.48×   ·   YELLOW <0.63×   ·   BLUE = MAX"
                 canvas.drawText(
-                    medium,
-                    width / 2f - paint.measureText(medium) / 2f,
-                    dp(21).toFloat(),
+                    legend,
+                    (width - paint.measureText(legend)).coerceAtLeast(0f) / 2f,
+                    dp(23).toFloat(),
                     paint
                 )
-                canvas.drawText(slow, width - paint.measureText(slow), dp(21).toFloat(), paint)
             }
         }
         box.addView(speedLegend, wrap(top = 8))
