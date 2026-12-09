@@ -9292,8 +9292,11 @@ class MainActivity : Activity() {
                 card.addView(text(seriesTitle + "  ›  Tier " + tierId, 12, UiPalette.text, bold = true), matchWrap())
                 card.addView(text(tier.optInt("events").toString() + " event configuration(s)", 10, UiPalette.textSecondary), matchWrap(top = 3))
                 if (currentCareerEntry != null) card.addView(compactActionButton("＋  Add event") { showAddCareerEventDialog(seriesId, tierId) }, matchWrap(top = 6))
-                val load = compactActionButton("Load event configurations") { loadCareerTierEvents(seriesId, tierId, card, it) }
-                card.addView(load, matchWrap(top = 5))
+                lateinit var loadButton: TextView
+                loadButton = compactActionButton("Load event configurations") {
+                    loadCareerTierEvents(seriesId, tierId, card, loadButton)
+                }
+                card.addView(loadButton, matchWrap(top = 5))
                 careerDetailsContainer.post { card.requestFocus() }
             }.setNegativeButton("Back", null).show()
     }
