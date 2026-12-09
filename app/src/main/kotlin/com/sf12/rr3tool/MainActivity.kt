@@ -9270,7 +9270,7 @@ class MainActivity : Activity() {
                         tierCard.addView(text(tierSubtitle, 9, UiPalette.textSecondary), matchWrap(top = 1))
                     }
                     tierCard.addView(
-                        text("\${tier.optInt("events")} event configuration(s)", 9, UiPalette.textSubtle),
+                        text("${tier.optInt("events")} event configuration(s)", 9, UiPalette.textSubtle),
                         matchWrap(top = 2)
                     )
                     if (tierId >= 0 && seriesId >= 0) {
