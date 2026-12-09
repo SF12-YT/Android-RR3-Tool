@@ -104,6 +104,17 @@ internal object NativeBridge {
     /** Renders a track-folder minimap M3G into a top-down PNG preview. */
     external fun nativeRenderRr3TrackMinimap(input: ByteArray, width: Int, height: Int): ByteArray?
 
+    /** Inspects a JSR-184 / RR3 M3G vehicle model and reports its mesh/UV structure. */
+    external fun nativeInspectRr3M3g(input: ByteArray): String
+
+    /** Renders a vehicle M3G. A supplied PNG/JPEG is applied as a UV wireframe inspection texture. */
+    external fun nativeRenderRr3M3gPreview(
+        input: ByteArray,
+        uvWireframe: ByteArray?,
+        width: Int,
+        height: Int
+    ): ByteArray?
+
     external fun nativeBuildRr3SeriesPackage(
         assetRoot: String, assetPaths: Array<String>, seriesId: Int, templateId: Int,
         title: String, description: String, outputRoot: String
