@@ -931,7 +931,6 @@ internal class Rr3WorkshopPages(
         init {
             // Transparent overlay: preserve the original depot minimap.
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            isOpaque = false
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         }
 
