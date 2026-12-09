@@ -60,6 +60,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
@@ -449,6 +450,17 @@ class MainActivity : Activity() {
     private val indexedTrackNameCache = mutableMapOf<String, String>()
     private val indexedTrackInfoCache = mutableMapOf<String, JSONObject>()
     private val trackNameLoadsInProgress = mutableSetOf<String>()
+    private var trackMetadataCacheHydrated = false
+    private val rr3LogLock = Any()
+    private val rr3LogBuffer = StringBuilder()
+    private var rr3LogRelativePath: String? = null
+    private val rr3LogExecutor by lazy {
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "rr3-diagnostics-writer").apply { isDaemon = true }
+        }
+    }
+    private var selectedCareerDestinationIds: Pair<Int, Int>? = null
+    private var selectedCareerDestinationLabel: String = ""
     private lateinit var carEditorVehicleSearch: EditText
     private lateinit var trackIndexedSearch: EditText
     private lateinit var saveFieldsContainer: LinearLayout
@@ -535,6 +547,7 @@ class MainActivity : Activity() {
         get() = File(stageDir, "TempSaveGame.dat")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        logRr3("app", "RR3 Tool session started")
         sofachromeRegular = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_regular.otf") }.getOrNull()
         sofachromeItalic = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_italic.otf") }.getOrNull()
         UiPalette.setLightTheme(preferences.getBoolean("light_theme", false))
@@ -2619,6 +2632,7 @@ class MainActivity : Activity() {
                     indexedTrackNameCache.clear()
                     indexedTrackInfoCache.clear()
                     trackNameLoadsInProgress.clear()
+                    trackMetadataCacheHydrated = false
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     carEditorStatus.text = if (rr3IndexedCars.isEmpty()) {
@@ -7143,6 +7157,126 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun logRr3(component: String, message: String, error: Throwable? = null) {
+        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT).format(Date())
+        val line = buildString {
+            append(timestamp).append(" [").append(component).append("] ").append(message)
+            if (error != null) append(" | ").append(error.javaClass.simpleName).append(": ")
+                .append(error.message ?: "(no message)")
+            append('\n')
+        }
+        val snapshot: ByteArray
+        val relativePath: String
+        synchronized(rr3LogLock) {
+            rr3LogBuffer.append(line)
+            if (rr3LogBuffer.length > 256 * 1024) {
+                rr3LogBuffer.delete(0, rr3LogBuffer.length - 256 * 1024)
+            }
+            if (rr3LogRelativePath == null) {
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
+                rr3LogRelativePath = ".rr3tool/logs/rr3tool-$stamp.log"
+            }
+            relativePath = rr3LogRelativePath!!
+            snapshot = rr3LogBuffer.toString().toByteArray(Charsets.UTF_8)
+        }
+        val depotPath = preferences.getString("game_data_root_dir", null) ?: return
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        runCatching {
+            rr3LogExecutor.execute {
+                runCatching { persistRr3LogSnapshot(depotPath, backend, relativePath, snapshot) }
+                    .onFailure { android.util.Log.w("RR3ToolDiagnostics", "Could not write diagnostics into the RR3 game folder", it) }
+            }
+        }.onFailure { android.util.Log.w("RR3ToolDiagnostics", "Diagnostics queue unavailable", it) }
+    }
+
+    private fun persistRr3LogSnapshot(
+        depotPath: String,
+        backend: String,
+        relativePath: String,
+        snapshot: ByteArray
+    ) {
+        val staged = newCacheFile("rr3-diagnostics", ".log")
+        try {
+            staged.writeBytes(snapshot)
+            when (backend) {
+                "saf" -> GameDataBrowser.writeFileFromFile(
+                    contentResolver, Uri.parse(depotPath), relativePath, staged, createOnly = false
+                )
+                "shizuku" -> {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku is not connected; the diagnostics log could not be written.")
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val failure = AtomicReference<Exception?>(null)
+                    val writer = Thread {
+                        try {
+                            service.writeFile(depotPath, relativePath, pipe[0], false)
+                        } catch (exception: Exception) {
+                            failure.set(exception)
+                            runCatching { pipe[0].close() }
+                        }
+                    }
+                    writer.start()
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { destination ->
+                            FileInputStream(staged).use { it.copyTo(destination, 64 * 1024) }
+                            destination.flush()
+                        }
+                    } catch (exception: Exception) {
+                        runCatching { pipe[1].close() }
+                        throw exception
+                    }
+                    writer.join()
+                    failure.get()?.let { throw it }
+                }
+                else -> {
+                    val root = File(depotPath).canonicalFile
+                    val target = File(root, relativePath).canonicalFile
+                    val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                    if (!target.path.startsWith(prefix)) {
+                        throw SecurityException("Diagnostics path escaped the configured RR3 depot.")
+                    }
+                    val parent = target.parentFile ?: throw IllegalStateException("Diagnostics folder has no parent.")
+                    runRootCommand("mkdir -p -- ${shellQuote(parent.path)}")
+                    copyToRootPath(staged, target.path)
+                }
+            }
+        } finally {
+            staged.delete()
+        }
+    }
+
+    private fun hydrateTrackMetadataCache(entries: List<GameDataFile>) {
+        if (trackMetadataCacheHydrated) return
+        trackMetadataCacheHydrated = true
+        val stored = preferences.getString("rr3_track_metadata_cache_v1", null) ?: return
+        val cache = runCatching { JSONObject(stored) }.getOrNull() ?: return
+        for (entry in entries) {
+            if (entry.sizeBytes < 0L) continue
+            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            val cached = cache.optJSONObject(key) ?: continue
+            if (cached.optLong("sizeBytes", Long.MIN_VALUE) != entry.sizeBytes) continue
+            val info = cached.optJSONObject("info") ?: continue
+            indexedTrackInfoCache[key] = JSONObject(info.toString())
+            if (info.optBoolean("ok")) {
+                info.optString("name").takeIf { it.isNotBlank() }?.let { indexedTrackNameCache[key] = it }
+            }
+        }
+    }
+
+    private fun persistTrackMetadataCache(entries: List<GameDataFile>) {
+        val sizes = entries.associate {
+            it.relativePath.replace('\\', '/').lowercase(Locale.ROOT) to it.sizeBytes
+        }
+        val output = JSONObject()
+        indexedTrackInfoCache.entries.toList().takeLast(700).forEach { (key, info) ->
+            val size = sizes[key] ?: return@forEach
+            if (size < 0L) return@forEach
+            output.put(key, JSONObject().put("sizeBytes", size).put("info", info))
+        }
+        preferences.edit().putString("rr3_track_metadata_cache_v1", output.toString()).apply()
+    }
+
     private fun renderTrackIndexedChoices() {
         if (!::trackIndexedFilesContainer.isInitialized) return
         trackIndexedFilesContainer.removeAllViews()
@@ -7150,32 +7284,51 @@ class MainActivity : Activity() {
             val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
             (path.startsWith("tracks/data/") || path.startsWith("track/data/")) && path.endsWith(".bin.nct")
         }
+        hydrateTrackMetadataCache(allEntries)
         val pending = allEntries.filter { entry ->
             val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
             key !in indexedTrackInfoCache && trackNameLoadsInProgress.add(key)
         }
         if (pending.isNotEmpty()) {
-            Thread {
-                val inspected = pending.map { entry ->
-                    val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-                    val info = runCatching {
-                        JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
-                    }.getOrElse { JSONObject().put("ok", false) }
-                    key to info
-                }
-                runOnUiThread {
-                    pending.forEach { entry ->
-                        trackNameLoadsInProgress.remove(entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT))
+            logRr3("tracks", "Started resolving ${pending.size} uncached track records")
+            Thread({
+                val startedAt = System.nanoTime()
+                val pool = Executors.newFixedThreadPool(minOf(4, pending.size))
+                try {
+                    val tasks = pending.map { entry ->
+                        pool.submit(java.util.concurrent.Callable {
+                            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                            val fileStarted = System.nanoTime()
+                            val info = runCatching {
+                                JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
+                            }.getOrElse { error ->
+                                logRr3("tracks", "Failed to inspect ${entry.relativePath}", error)
+                                JSONObject().put("ok", false)
+                            }
+                            Triple(key, info, (System.nanoTime() - fileStarted) / 1_000_000L)
+                        })
                     }
-                    inspected.forEach { (key, info) ->
-                        indexedTrackInfoCache[key] = info
-                        if (info.optBoolean("ok")) {
-                            info.optString("name").takeIf { it.isNotBlank() }?.let { indexedTrackNameCache[key] = it }
+                    val inspected = tasks.mapNotNull { task ->
+                        runCatching { task.get() }.getOrNull()
+                    }
+                    runOnUiThread {
+                        pending.forEach { entry ->
+                            trackNameLoadsInProgress.remove(entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT))
                         }
+                        inspected.forEach { (key, info, _) ->
+                            indexedTrackInfoCache[key] = info
+                            if (info.optBoolean("ok")) {
+                                info.optString("name").takeIf { it.isNotBlank() }?.let { indexedTrackNameCache[key] = it }
+                            }
+                        }
+                        persistTrackMetadataCache(allEntries)
+                        logRr3("tracks", "Resolved ${inspected.count { it.second.optBoolean("ok") }} of ${pending.size} records in ${(System.nanoTime() - startedAt) / 1_000_000L} ms using up to four workers")
+                        renderTrackIndexedChoices()
                     }
-                    renderTrackIndexedChoices()
+                } finally {
+                    pool.shutdown()
                 }
-            }.start()
+            }, "rr3-track-metadata").start()
         }
         val query = if (::trackIndexedSearch.isInitialized) trackIndexedSearch.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty() else ""
         data class TrackRecord(
@@ -10680,6 +10833,8 @@ class MainActivity : Activity() {
         }
         shizukuStorageService = null
         shizukuBound = false
+        logRr3("app", "RR3 Tool session ended")
+        runCatching { rr3LogExecutor.shutdown() }
         super.onDestroy()
     }
     @Suppress("DEPRECATION")
