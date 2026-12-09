@@ -1280,14 +1280,14 @@ internal class Rr3WorkshopPages(
             isEnabled = false
         }
         telemetryCard.addView(playbackSeekBar, wrap(top = 1))
-        val replayRateLabel = label("REPLAY RATE · 1.0×  (adjust while paused)", 9, muted = true)
-        telemetryCard.addView(replayRateLabel, wrap(top = 2))
-        val replayRateSeekBar = SeekBar(activity).apply {
-            max = 150
+        val speedLimitLabel = label("VEHICLE SPEED LIMIT · 100%  (adjust while paused)", 9, muted = true)
+        telemetryCard.addView(speedLimitLabel, wrap(top = 2))
+        val speedLimitSeekBar = SeekBar(activity).apply {
+            max = 50
             progress = 50
             isEnabled = false
         }
-        telemetryCard.addView(replayRateSeekBar, wrap(top = 1))
+        telemetryCard.addView(speedLimitSeekBar, wrap(top = 1))
 
         val transport = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         lateinit var playButton: TextView
@@ -1338,8 +1338,11 @@ internal class Rr3WorkshopPages(
         var variantRequest = 0
         var updatingVariants = false
         var telemetryLap: TrackTelemetryLap? = null
+        var telemetryBaseRoute: TrackRoutePath? = null
+        var telemetryVehicleProfile: VehicleTimeProfile? = null
+        var telemetryBrakingDistanceFeet: Double? = null
+        var speedLimitFraction = 1.0
         var simulationTime = 0.0
-        var replayRate = 1.0
         var playbackRunning = false
         var userSeeking = false
         var lastPlaybackNanos = 0L
@@ -1391,15 +1394,15 @@ internal class Rr3WorkshopPages(
                     playbackRunning = false
                     return
                 }
-                simulationTime += elapsedReal * replayRate
+                simulationTime += elapsedReal
                 if (simulationTime >= lap.totalSeconds) {
                     updateTelemetryAt(lap.totalSeconds)
                     playbackRunning = false
                     playbackHandler.removeCallbacks(this)
                     playButton.text = "Replay lap"
                     playbackSeekBar.isEnabled = true
-                    replayRateSeekBar.isEnabled = true
-                    telemetryStatus.text = "Lap finished · replay or scrub while paused."
+                    speedLimitSeekBar.isEnabled = true
+                    telemetryStatus.text = "Lap finished · adjust the speed limit, scrub, or replay."
                     return
                 }
                 updateTelemetryAt(simulationTime)
@@ -1411,9 +1414,9 @@ internal class Rr3WorkshopPages(
             playbackRunning = false
             playbackHandler.removeCallbacks(replayTicker)
             playbackSeekBar.isEnabled = telemetryLap != null
-            replayRateSeekBar.isEnabled = telemetryLap != null
+            speedLimitSeekBar.isEnabled = telemetryLap != null
             playButton.text = "Resume"
-            telemetryStatus.text = "Paused · scrub the lap or adjust replay rate, then resume."
+            telemetryStatus.text = "Paused · adjust the vehicle speed limit or scrub, then resume."
         }
 
         fun resetReplay() {
@@ -1423,7 +1426,7 @@ internal class Rr3WorkshopPages(
             routeOverlay.activePointIndex = -1
             playbackSeekBar.progress = 0
             playbackSeekBar.isEnabled = telemetryLap != null
-            replayRateSeekBar.isEnabled = telemetryLap != null
+            speedLimitSeekBar.isEnabled = telemetryLap != null
             playButton.text = "Play simulated lap"
             telemetryStatus.text = if (telemetryLap == null) {
                 "Select a track layout to prepare the lap simulation."
@@ -1436,9 +1439,9 @@ internal class Rr3WorkshopPages(
             if (simulationTime >= lap.totalSeconds) resetReplay()
             playbackRunning = true
             playbackSeekBar.isEnabled = false
-            replayRateSeekBar.isEnabled = false
+            speedLimitSeekBar.isEnabled = false
             playButton.text = "Pause"
-            telemetryStatus.text = "Lap replay running · playback controls locked."
+            telemetryStatus.text = "Lap replay running · speed and seek controls locked."
             lastPlaybackNanos = System.nanoTime()
             playbackHandler.post(replayTicker)
         }
@@ -1467,11 +1470,31 @@ internal class Rr3WorkshopPages(
             override fun onStartTrackingTouch(seekBar: SeekBar?) { userSeeking = true }
             override fun onStopTrackingTouch(seekBar: SeekBar?) { userSeeking = false }
         })
-        replayRateSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        speedLimitSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                replayRate = 0.5 + progress / 100.0
-                replayRateLabel.text = "REPLAY RATE · " +
-                    String.format(Locale.ROOT, "%.1f×", replayRate) + "  (adjust while paused)"
+                speedLimitFraction = 0.5 + progress / 100.0
+                speedLimitLabel.text = "VEHICLE SPEED LIMIT · " +
+                    (speedLimitFraction * 100.0).toInt() + "%  (adjust while paused)"
+                if (!fromUser || playbackRunning) return
+
+                val baseRoute = telemetryBaseRoute ?: return
+                val profile = telemetryVehicleProfile ?: return
+                val brakingDistance = telemetryBrakingDistanceFeet ?: return
+                val oldLap = telemetryLap
+                val progressThroughLap = if (oldLap != null && oldLap.totalSeconds > 0.0) {
+                    (simulationTime / oldLap.totalSeconds).coerceIn(0.0, 1.0)
+                } else 0.0
+                val adjustedLap = Rr3TrackRouteParser.simulateLap(
+                    baseRoute,
+                    profile.acceleration,
+                    brakingDistance,
+                    speedLimitFraction
+                ) ?: return
+                telemetryLap = adjustedLap
+                simulationTime = adjustedLap.totalSeconds * progressThroughLap
+                updateTelemetryAt(simulationTime)
+                telemetryStatus.text = "Paused · recalculated at " +
+                    (speedLimitFraction * 100.0).toInt() + "% speed limit. Resume when ready."
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
@@ -1481,6 +1504,12 @@ internal class Rr3WorkshopPages(
             playbackRunning = false
             playbackHandler.removeCallbacks(replayTicker)
             telemetryLap = null
+            telemetryBaseRoute = null
+            telemetryVehicleProfile = null
+            telemetryBrakingDistanceFeet = null
+            speedLimitFraction = 1.0
+            speedLimitSeekBar.progress = 50
+            speedLimitLabel.text = "VEHICLE SPEED LIMIT · 100%  (adjust while paused)"
             simulationTime = 0.0
             routeOverlay.activePointIndex = -1
             telemetryCard.visibility = View.GONE
@@ -1488,7 +1517,7 @@ internal class Rr3WorkshopPages(
             playButton.isEnabled = false
             playButton.alpha = 0.55f
             playbackSeekBar.isEnabled = false
-            replayRateSeekBar.isEnabled = false
+            speedLimitSeekBar.isEnabled = false
         }
 
         fun requestMap(preset: TrackPreset, variant: TrackVariant?) {
@@ -1513,11 +1542,13 @@ internal class Rr3WorkshopPages(
                 val result = runCatching {
                     findTrackMapAssets(preset, variant, vehicleGrip, vehicleTopSpeed)
                 }.getOrNull()
+                val vehicleProfile = vehicleTimeProfile(a)
+                val brakingDistance = fieldNumber(a, "braking_max") ?: fieldNumber(a, "braking")
                 val lap = result?.route?.let { route ->
-                    val profile = vehicleTimeProfile(a)
-                    val brakingDistance = fieldNumber(a, "braking_max") ?: fieldNumber(a, "braking")
-                    if (profile != null && brakingDistance != null) {
-                        Rr3TrackRouteParser.simulateLap(route, profile.acceleration, brakingDistance)
+                    if (vehicleProfile != null && brakingDistance != null) {
+                        Rr3TrackRouteParser.simulateLap(
+                            route, vehicleProfile.acceleration, brakingDistance, speedLimitFraction
+                        )
                     } else null
                 }
                 activity.runOnUiThread {
@@ -1548,12 +1579,15 @@ internal class Rr3WorkshopPages(
 
                     if (route != null) {
                         telemetryCard.visibility = View.VISIBLE
+                        telemetryBaseRoute = route
+                        telemetryVehicleProfile = vehicleProfile
+                        telemetryBrakingDistanceFeet = brakingDistance
                         telemetryLap = lap
                         if (lap != null) {
                             playButton.isEnabled = true
                             playButton.alpha = 1f
                             playbackSeekBar.isEnabled = true
-                            replayRateSeekBar.isEnabled = true
+                            speedLimitSeekBar.isEnabled = true
                             telemetryStatus.text = "Ready · " +
                                 lap.samples.size + " simulated samples · " +
                                 String.format(Locale.ROOT, "%.1f s", lap.totalSeconds) +
