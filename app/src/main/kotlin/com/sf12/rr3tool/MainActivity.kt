@@ -8749,6 +8749,26 @@ class MainActivity : Activity() {
                     item.put("nameResolved", resolvedName != null)
                     item.put("displayResolved", resolvedDisplay != null)
                 }
+                val menuItems = payload.optJSONArray("menu")
+                fun resolveMenuNode(node: JSONObject) {
+                    val nameKey = node.optString("nameKey")
+                    val flavourKey = node.optString("flavourKey")
+                    val resolvedName = Rr3Localization.resolve(nameKey, names)
+                    val resolvedFlavour = Rr3Localization.resolve(flavourKey, names)
+                    node.put("nameText", resolvedName ?: Rr3Localization.fallbackName(nameKey))
+                    node.put("flavourText", resolvedFlavour.orEmpty())
+                    val children = node.optJSONArray("children")
+                    for (childIndex in 0 until (children?.length() ?: 0)) {
+                        children?.optJSONObject(childIndex)?.let(::resolveMenuNode)
+                    }
+                }
+                for (menuIndex in 0 until (menuItems?.length() ?: 0)) {
+                    val group = menuItems?.optJSONObject(menuIndex) ?: continue
+                    val nodes = group.optJSONArray("groups")
+                    for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
+                        nodes?.optJSONObject(nodeIndex)?.let(::resolveMenuNode)
+                    }
+                }
                 runOnUiThread {
                     currentCareerEntry = entry.takeIf {
                         it.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
@@ -9125,6 +9145,37 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+    private fun renderCareerMenuNode(node: JSONObject, depth: Int, target: LinearLayout) {
+        val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
+        val subtitle = node.optString("flavourText")
+        val pages = node.optJSONArray("pages")
+        val seriesRefs = (0 until (pages?.length() ?: 0)).sumOf { pageIndex ->
+            pages?.optJSONArray(pageIndex)?.length() ?: 0
+        }
+        val indent = dp((depth * 12).coerceAtMost(48))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10) + indent, dp(8), dp(10), dp(8))
+            background = rounded(UiPalette.surface, dp(9).toFloat())
+        }
+        target.addView(card, matchWrap(bottom = 6))
+        card.addView(text(title, 12, UiPalette.text, bold = true), matchWrap())
+        if (subtitle.isNotBlank()) {
+            card.addView(text(subtitle, 10, UiPalette.textSecondary), matchWrap(top = 2))
+        }
+        val childCount = node.optJSONArray("children")?.length() ?: 0
+        if (seriesRefs > 0 || childCount > 0) {
+            card.addView(
+                text("$seriesRefs series reference(s) · $childCount nested group(s)", 9, UiPalette.textSubtle),
+                matchWrap(top = 3)
+            )
+        }
+        val children = node.optJSONArray("children")
+        for (index in 0 until (children?.length() ?: 0)) {
+            children?.optJSONObject(index)?.let { renderCareerMenuNode(it, depth + 1, target) }
+        }
+    }
+
     private fun renderCareerDetails(name: String, size: Int, payload: JSONObject) {
         careerDetailsContainer.removeAllViews()
         val summary = text(
@@ -9136,6 +9187,27 @@ class MainActivity : Activity() {
             UiPalette.text
         )
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
+        val menu = payload.optJSONArray("menu")
+        if ((menu?.length() ?: 0) > 0) {
+            careerDetailsContainer.addView(
+                text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
+                matchWrap(bottom = 7)
+            )
+            for (menuIndex in 0 until (menu?.length() ?: 0)) {
+                val group = menu?.optJSONObject(menuIndex) ?: continue
+                val groupCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(11), dp(9), dp(11), dp(9))
+                    background = rounded(UiPalette.surfaceElevated, dp(10).toFloat())
+                }
+                careerDetailsContainer.addView(groupCard, matchWrap(bottom = 8))
+                groupCard.addView(text(group.optString("name"), 14, UiPalette.text, bold = true), matchWrap(bottom = 5))
+                val nodes = group.optJSONArray("groups")
+                for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
+                    nodes?.optJSONObject(nodeIndex)?.let { renderCareerMenuNode(it, 0, groupCard) }
+                }
+            }
+        }
         val series = payload.optJSONArray("series")
         val trackNames = payload.optJSONArray("trackNames")
         careerTrackNames = (0 until (trackNames?.length() ?: 0))
