@@ -4038,22 +4038,22 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3M3g(
         size_t uvMeshCount = 0;
         size_t texturedMeshCount = 0;
         std::ostringstream out;
-        out << "{\\"ok\\":true"
-            << ",\\"format\\":" << jsonString(jsr184 ? "JSR-184" : "M3G")
-            << ",\\"meshes\\":" << model.meshes.size()
-            << ",\\"materials\\":" << model.materials.size()
-            << ",\\"embeddedImages\\":" << model.images.size();
+        out << "{\"ok\":true"
+            << ",\"format\":" << jsonString(jsr184 ? "JSR-184" : "M3G")
+            << ",\"meshes\":" << model.meshes.size()
+            << ",\"materials\":" << model.materials.size()
+            << ",\"embeddedImages\":" << model.images.size();
         for (const nfsnl::Mesh& mesh : model.meshes) {
             vertexCount += mesh.positions.size() / 3;
             triangleCount += mesh.indices.size() / 3;
             if (!mesh.uvs.empty()) ++uvMeshCount;
             if (!mesh.texture.empty()) ++texturedMeshCount;
         }
-        out << ",\\"vertices\\":" << vertexCount
-            << ",\\"triangles\\":" << triangleCount
-            << ",\\"uvMeshes\\":" << uvMeshCount
-            << ",\\"texturedMeshes\\":" << texturedMeshCount
-            << ",\\"meshNames\\":[";
+        out << ",\"vertices\":" << vertexCount
+            << ",\"triangles\":" << triangleCount
+            << ",\"uvMeshes\":" << uvMeshCount
+            << ",\"texturedMeshes\":" << texturedMeshCount
+            << ",\"meshNames\":[";
         for (size_t i = 0; i < model.meshes.size(); ++i) {
             if (i) out << ',';
             out << jsonString(model.meshes[i].name);
