@@ -2161,8 +2161,12 @@ class MainActivity : Activity() {
 
     private fun restoreRr3IndexCache(rootPath: String, backend: String): Boolean {
         return try {
-            if (!rr3IndexCacheFile.isFile) return false
-            val cached = JSONObject(rr3IndexCacheFile.readText(Charsets.UTF_8))
+            val backupFile = File(rr3IndexCacheFile.parentFile, rr3IndexCacheFile.name + ".bak")
+            if (!rr3IndexCacheFile.isFile && !backupFile.isFile) return false
+            // AtomicFile.openRead() recovers a valid backup left by an interrupted cache write.
+            val cachedText = AtomicFile(rr3IndexCacheFile).openRead()
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val cached = JSONObject(cachedText)
             if (cached.optInt("schema") != 1 ||
                 cached.optString("rootPath") != rootPath ||
                 cached.optString("backend", "root") != backend
@@ -2212,40 +2216,47 @@ class MainActivity : Activity() {
                 it.relativePath.replace('\\', '/').equals(
                     "vehicles/data/cardesc.list.nct", ignoreCase = true
                 )
-            } ?: return false
+            }
             val carArray = cached.optJSONArray("cars") ?: org.json.JSONArray()
-            if (cached.optInt("carCount", carArray.length()) != carArray.length()) return false
+            val carCountMatches = cached.optInt("carCount", carArray.length()) == carArray.length()
             val restoredCars = ArrayList<Rr3IndexedCar>(carArray.length())
-            for (index in 0 until carArray.length()) {
-                val item = carArray.optJSONObject(index) ?: continue
-                val dataFolder = item.optString("dataFolder").trim()
-                val modelFolder = item.optString("modelFolder").trim()
-                if (dataFolder.isBlank() || modelFolder.isBlank()) continue
-                restoredCars.add(
-                    Rr3IndexedCar(
-                        item.optInt("id"),
-                        dataFolder,
-                        modelFolder,
-                        item.optString("displayName").ifBlank { formatLiveryCarName(modelFolder) },
-                        item.optString("brand").trim().ifBlank {
-                            inferLegacyCarBrand(item.optString("displayName"), modelFolder)
-                        },
-                        cardesc
+            // The depot file listing is the persistent index. The optional vehicle
+            // catalogue is a dependent cache and must not veto restoring the files.
+            if (cardesc != null && carCountMatches) {
+                for (index in 0 until carArray.length()) {
+                    val item = carArray.optJSONObject(index) ?: continue
+                    val dataFolder = item.optString("dataFolder").trim()
+                    val modelFolder = item.optString("modelFolder").trim()
+                    if (dataFolder.isBlank() || modelFolder.isBlank()) continue
+                    restoredCars.add(
+                        Rr3IndexedCar(
+                            item.optInt("id"),
+                            dataFolder,
+                            modelFolder,
+                            item.optString("displayName").ifBlank { formatLiveryCarName(modelFolder) },
+                            item.optString("brand").trim().ifBlank {
+                                inferLegacyCarBrand(item.optString("displayName"), modelFolder)
+                            },
+                            cardesc
+                        )
                     )
-                )
+                }
             }
             indexedGameFiles = restoredFiles
-            // An empty cached catalogue is not a completed Car Editor index.
-            // Force a fresh depot scan so the first launch cannot silently skip cars.
-            if (restoredCars.isEmpty()) return false
             rr3IndexedCars = restoredCars.sortedWith(
                 compareBy<Rr3IndexedCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
             )
-            rr3CarCatalogStatus = cached.optString(
-                "catalogStatus", "Restored the cached RR3 car catalogue."
-            )
+            rr3CarCatalogStatus = if (rr3IndexedCars.isNotEmpty()) {
+                cached.optString("catalogStatus", "Restored the cached RR3 car catalogue.")
+            } else {
+                "Depot file index restored; the optional vehicle catalogue needs a refresh."
+            }
             if (::carEditorStatus.isInitialized) {
-                carEditorStatus.text = "Loaded ${rr3IndexedCars.size} cached cars. ${rr3CarCatalogStatus}"
+                carEditorStatus.text = if (rr3IndexedCars.isNotEmpty()) {
+                    "Loaded ${rr3IndexedCars.size} cached cars. ${rr3CarCatalogStatus}"
+                } else {
+                    rr3CarCatalogStatus
+                }
             }
             true
         } catch (_: Exception) {
