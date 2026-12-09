@@ -9198,7 +9198,7 @@ class MainActivity : Activity() {
                 val groupCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(11), dp(9), dp(11), dp(9))
-                    background = rounded(UiPalette.surfaceElevated, dp(10).toFloat())
+                    background = rounded(UiPalette.surfaceRaised, dp(10).toFloat())
                 }
                 careerDetailsContainer.addView(groupCard, matchWrap(bottom = 8))
                 groupCard.addView(text(group.optString("name"), 14, UiPalette.text, bold = true), matchWrap(bottom = 5))
