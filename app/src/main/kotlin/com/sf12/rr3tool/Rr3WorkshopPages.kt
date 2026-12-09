@@ -1559,26 +1559,35 @@ internal class Rr3WorkshopPages(
                 val chipHeight = dp(23).toFloat()
                 val chipLeft = (anchorX - chipWidth * 0.5f)
                     .coerceIn(dp(5).toFloat(), (width - dp(5) - chipWidth).coerceAtLeast(dp(5).toFloat()))
-                val chipTop = (anchorY - dp(38).toFloat())
+                // Leave enough vertical room for a recognisable curly brace,
+                // rather than compressing it into a short S-shaped leader.
+                val chipTop = (anchorY - dp(58).toFloat())
                     .coerceIn(dp(5).toFloat(), (height - dp(5) - chipHeight).coerceAtLeast(dp(5).toFloat()))
                 val chipRect = android.graphics.RectF(
                     chipLeft, chipTop, chipLeft + chipWidth, chipTop + chipHeight
                 )
 
-                // A curled brace replaces the old straight leader line.
+                // Draw a true vertical brace: both ends return to the same
+                // side, while the middle pinches inward to a distinct cusp.
+                // The two cubic halves keep the contour smooth at every size.
                 val bracePath = Path().apply {
                     val braceX = chipRect.centerX()
                     val braceTop = chipRect.bottom
-                    val middleY = (braceTop + anchorY) * 0.5f
-                    val braceWidth = dp(6).toFloat()
-                    moveTo(braceX, braceTop)
+                    val braceBottom = anchorY
+                    val braceHeight = (braceBottom - braceTop).coerceAtLeast(dp(12).toFloat())
+                    val middleY = (braceTop + braceBottom) * 0.5f
+                    val braceWidth = dp(10).toFloat()
+                    val lobe = braceHeight * 0.24f
+                    moveTo(braceX + braceWidth, braceTop)
                     cubicTo(
-                        braceX, braceTop + dp(7), braceX - braceWidth,
-                        middleY - dp(8), braceX, middleY
+                        braceX + braceWidth, braceTop + lobe,
+                        braceX - braceWidth, middleY - lobe,
+                        braceX - braceWidth, middleY
                     )
                     cubicTo(
-                        braceX + braceWidth, middleY + dp(8),
-                        anchorX, anchorY - dp(7), anchorX, anchorY
+                        braceX - braceWidth, middleY + lobe,
+                        braceX + braceWidth, braceBottom - lobe,
+                        braceX + braceWidth, braceBottom
                     )
                 }
                 val originalTickAlpha = sectorTickPaint.alpha
