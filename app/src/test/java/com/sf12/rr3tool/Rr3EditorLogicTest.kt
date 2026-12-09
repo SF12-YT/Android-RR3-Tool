@@ -64,13 +64,49 @@ class Rr3EditorLogicTest {
     @Test
     fun careerTierPlaceholdersAreExpandedAndNamesRemainReadable() {
         assertEquals(
-            "Tier Name Numbered • TIER 1",
+            "TIER 1",
             Rr3EditorLogic.formatCareerTierName("Tier Name Numbered", "TIER [tier_num...]", 0)
         )
         assertEquals(
-            "Tier Name Numbered • TIER 3",
+            "TIER 3",
             Rr3EditorLogic.formatCareerTierName("Tier Name Numbered", "TIER [tier_num...]", 2)
         )
+        assertEquals(
+            "TIER 2",
+            Rr3EditorLogic.formatCareerTierName("", "Tier Name Numbered • TIER [tier_num", 1)
+        )
+        assertEquals(
+            "TIER 4",
+            Rr3EditorLogic.formatCareerTierName("Tier Name Numbered • TIER [tier_num", "", 3)
+        )
+    }
+
+    @Test
+    fun careerMenuLabelsHideGenericTemplatePrefixes() {
+        assertEquals("Formula 1", Rr3EditorLogic.cleanCareerMenuLabel("Group Formula 1", "class"))
+        assertEquals("Formula 1", Rr3EditorLogic.cleanCareerMenuLabel("Group Name Numbered • Formula 1", "class"))
+        assertEquals("2026", Rr3EditorLogic.cleanCareerMenuLabel("Season Name Numbered • 2026", "variant"))
+        assertEquals("Night", Rr3EditorLogic.cleanCareerMenuLabel("Season/Variant Night", "variant"))
+        assertEquals("Night", Rr3EditorLogic.cleanCareerMenuLabel("Variant Night", "variant"))
+    }
+
+    @Test
+    fun vehicleMetricComparisonNormalizesHigherAndLowerIsBetterValues() {
+        assertEquals(100.0, Rr3EditorLogic.comparisonScorePercent(200.0, 180.0, true)!!, 1e-9)
+        assertEquals(90.0, Rr3EditorLogic.comparisonScorePercent(180.0, 200.0, true)!!, 1e-9)
+        assertEquals(100.0, Rr3EditorLogic.comparisonScorePercent(3.0, 4.0, false)!!, 1e-9)
+        assertEquals(75.0, Rr3EditorLogic.comparisonScorePercent(4.0, 3.0, false)!!, 1e-9)
+    }
+
+    @Test
+    fun trackLapEstimateUsesAverageSpeedFractionAndRejectsInvalidInputs() {
+        assertEquals(
+            180.0,
+            Rr3EditorLogic.estimateLapSeconds(5.0, 100.0, 0.5)!!,
+            1e-9
+        )
+        assertEquals(null, Rr3EditorLogic.estimateLapSeconds(0.0, 100.0, 0.5))
+        assertEquals(null, Rr3EditorLogic.estimateLapSeconds(5.0, 100.0, 1.0))
     }
 
     @Test
