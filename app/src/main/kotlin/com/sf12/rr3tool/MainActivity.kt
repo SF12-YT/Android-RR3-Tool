@@ -9160,7 +9160,12 @@ class MainActivity : Activity() {
             }
         }.start()
     }
-    private fun renderCareerMenuNode(node: JSONObject, depth: Int, target: LinearLayout) {
+    private fun renderCareerMenuNode(
+        node: JSONObject,
+        depth: Int,
+        target: LinearLayout,
+        seriesByIndex: Map<Int, JSONObject>
+    ) {
         val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
         val subtitle = node.optString("flavourText")
         val pages = node.optJSONArray("pages")
@@ -9173,6 +9178,20 @@ class MainActivity : Activity() {
             hubLists?.optJSONArray(listIndex)?.length() ?: 0
         }
         val hubCards = hub?.optJSONArray("cards")
+        val seriesReferences = mutableListOf<Int>()
+        for (pageIndex in 0 until (pages?.length() ?: 0)) {
+            val page = pages?.optJSONArray(pageIndex)
+            for (referenceIndex in 0 until (page?.length() ?: 0)) {
+                page?.optInt(referenceIndex)?.let(seriesReferences::add)
+            }
+        }
+        for (listIndex in 0 until (hubLists?.length() ?: 0)) {
+            val list = hubLists?.optJSONArray(listIndex)
+            for (referenceIndex in 0 until (list?.length() ?: 0)) {
+                list?.optInt(referenceIndex)?.let(seriesReferences::add)
+            }
+        }
+        val distinctSeriesReferences = seriesReferences.distinct()
         val indent = dp((depth * 12).coerceAtMost(48))
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9200,9 +9219,28 @@ class MainActivity : Activity() {
                 card.addView(text(hubDescription, 10, UiPalette.textSecondary), matchWrap(top = 2))
             }
         }
+        for (seriesIndex in distinctSeriesReferences.take(12)) {
+            val seriesItem = seriesByIndex[seriesIndex] ?: continue
+            val seriesTitle = seriesItem.optString("displayTitle").ifBlank {
+                seriesItem.optString("titleText").ifBlank { seriesItem.optString("titleKey") }
+            }
+            val seriesDescription = seriesItem.optString("displayDescription")
+            card.addView(text(seriesTitle, 10, UiPalette.textMuted), matchWrap(top = 4))
+            if (seriesDescription.isNotBlank()) {
+                card.addView(text(seriesDescription, 9, UiPalette.textSubtle), matchWrap(top = 1))
+            }
+        }
+        if (distinctSeriesReferences.size > 12) {
+            card.addView(
+                text("Showing 12 of ${distinctSeriesReferences.size} linked series", 9, UiPalette.textSubtle),
+                matchWrap(top = 3)
+            )
+        }
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
-            children?.optJSONObject(index)?.let { renderCareerMenuNode(it, depth + 1, target) }
+            children?.optJSONObject(index)?.let {
+                renderCareerMenuNode(it, depth + 1, target, seriesByIndex)
+            }
         }
     }
 
@@ -9218,6 +9256,10 @@ class MainActivity : Activity() {
         )
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         val menu = payload.optJSONArray("menu")
+        val menuSeries = payload.optJSONArray("series")
+        val menuSeriesByIndex = (0 until (menuSeries?.length() ?: 0)).mapNotNull { index ->
+            menuSeries?.optJSONObject(index)?.let { it.optInt("index", -1) to it }
+        }.filter { it.first >= 0 }.toMap()
         if ((menu?.length() ?: 0) > 0) {
             careerDetailsContainer.addView(
                 text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
@@ -9234,7 +9276,7 @@ class MainActivity : Activity() {
                 groupCard.addView(text(group.optString("name"), 14, UiPalette.text, bold = true), matchWrap(bottom = 5))
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
-                    nodes?.optJSONObject(nodeIndex)?.let { renderCareerMenuNode(it, 0, groupCard) }
+                    nodes?.optJSONObject(nodeIndex)?.let { renderCareerMenuNode(it, 0, groupCard, menuSeriesByIndex) }
                 }
             }
         }
