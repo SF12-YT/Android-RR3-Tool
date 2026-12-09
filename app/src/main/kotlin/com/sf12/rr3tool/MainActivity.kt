@@ -411,6 +411,7 @@ class MainActivity : Activity() {
     private var loadingCareerIndexPath: String? = null
     private var loadedCareerAutoLoadKey: String? = null
     private var careerTrackNames: List<String> = emptyList()
+    private val careerTrackDetailsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private var careerAvailableEventTypes: List<Int> = emptyList()
     private var careerPackageWriteInProgress = false
     private lateinit var camTweaksStatus: TextView
@@ -9164,7 +9165,8 @@ class MainActivity : Activity() {
         node: JSONObject,
         depth: Int,
         target: LinearLayout,
-        seriesByIndex: Map<Int, JSONObject>
+        seriesByIndex: Map<Int, JSONObject>,
+        tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
         val subtitle = node.optString("flavourText")
@@ -9221,13 +9223,63 @@ class MainActivity : Activity() {
         }
         for (seriesIndex in distinctSeriesReferences.take(12)) {
             val seriesItem = seriesByIndex[seriesIndex] ?: continue
+            val seriesId = seriesItem.optInt("id", -1)
             val seriesTitle = seriesItem.optString("displayTitle").ifBlank {
                 seriesItem.optString("titleText").ifBlank { seriesItem.optString("titleKey") }
             }
             val seriesDescription = seriesItem.optString("displayDescription")
-            card.addView(text(seriesTitle, 10, UiPalette.textMuted), matchWrap(top = 4))
+            val linkedTiers = tiersBySeriesId[seriesId].orEmpty()
+            val seriesCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                background = rounded(UiPalette.background, dp(8).toFloat())
+            }
+            card.addView(seriesCard, matchWrap(top = 5))
+            seriesCard.addView(text(seriesTitle, 11, UiPalette.text, bold = true), matchWrap())
             if (seriesDescription.isNotBlank()) {
-                card.addView(text(seriesDescription, 9, UiPalette.textSubtle), matchWrap(top = 1))
+                seriesCard.addView(text(seriesDescription, 9, UiPalette.textSecondary), matchWrap(top = 2))
+            }
+            if (linkedTiers.isNotEmpty()) {
+                val tiersContainer = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+                val tiersToggle = actionButton("Show \${linkedTiers.size} tier(s)") {
+                    tiersContainer.visibility =
+                        if (tiersContainer.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                }
+                seriesCard.addView(tiersToggle, matchWrap(top = 5))
+                seriesCard.addView(tiersContainer, matchWrap(top = 3))
+                linkedTiers.sortedBy { it.optInt("index") }.forEach { tier ->
+                    val tierId = tier.optInt("id", -1)
+                    val tierTitle = tier.optString("displayName").ifBlank {
+                        tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                    }
+                    val tierSubtitle = tier.optString("displayTitle").ifBlank {
+                        tier.optString("displayText")
+                    }
+                    val tierCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(8), dp(7), dp(8), dp(7))
+                        background = rounded(UiPalette.surfaceRaised, dp(7).toFloat())
+                    }
+                    tiersContainer.addView(tierCard, matchWrap(top = 4))
+                    tierCard.addView(text(tierTitle, 10, UiPalette.text, bold = true), matchWrap())
+                    if (tierSubtitle.isNotBlank()) {
+                        tierCard.addView(text(tierSubtitle, 9, UiPalette.textSecondary), matchWrap(top = 1))
+                    }
+                    tierCard.addView(
+                        text("\${tier.optInt("events")} event configuration(s)", 9, UiPalette.textSubtle),
+                        matchWrap(top = 2)
+                    )
+                    if (tierId >= 0 && seriesId >= 0) {
+                        lateinit var eventsButton: TextView
+                        eventsButton = compactActionButton("Show event configurations") {
+                            loadCareerTierEvents(seriesId, tierId, tierCard, eventsButton)
+                        }
+                        tierCard.addView(eventsButton, matchWrap(top = 4))
+                    }
+                }
             }
         }
         if (distinctSeriesReferences.size > 12) {
@@ -9239,7 +9291,7 @@ class MainActivity : Activity() {
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
             children?.optJSONObject(index)?.let {
-                renderCareerMenuNode(it, depth + 1, target, seriesByIndex)
+                renderCareerMenuNode(it, depth + 1, target, seriesByIndex, tiersBySeriesId)
             }
         }
     }
@@ -9260,6 +9312,10 @@ class MainActivity : Activity() {
         val menuSeriesByIndex = (0 until (menuSeries?.length() ?: 0)).mapNotNull { index ->
             menuSeries?.optJSONObject(index)?.let { it.optInt("index", -1) to it }
         }.filter { it.first >= 0 }.toMap()
+        val menuTiers = payload.optJSONArray("tiers")
+        val menuTiersBySeriesId = (0 until (menuTiers?.length() ?: 0))
+            .mapNotNull { menuTiers?.optJSONObject(it) }
+            .groupBy { it.optInt("seriesId", -1) }
         if ((menu?.length() ?: 0) > 0) {
             careerDetailsContainer.addView(
                 text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
@@ -9276,7 +9332,9 @@ class MainActivity : Activity() {
                 groupCard.addView(text(group.optString("name"), 14, UiPalette.text, bold = true), matchWrap(bottom = 5))
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
-                    nodes?.optJSONObject(nodeIndex)?.let { renderCareerMenuNode(it, 0, groupCard, menuSeriesByIndex) }
+                    nodes?.optJSONObject(nodeIndex)?.let {
+                    renderCareerMenuNode(it, 0, groupCard, menuSeriesByIndex, menuTiersBySeriesId)
+                }
                 }
             }
         }
