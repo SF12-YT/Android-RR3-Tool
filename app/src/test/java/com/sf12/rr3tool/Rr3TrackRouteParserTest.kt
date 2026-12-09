@@ -53,7 +53,8 @@ class Rr3TrackRouteParserTest {
         val lap = Rr3TrackRouteParser.simulateLap(
             route,
             accelerationProfile = acceleration,
-            brakingDistanceFeet = 120.0
+            brakingDistanceFeet = 120.0,
+            gripG = 1.2
         )
         assertNotNull(lap)
         assertTrue(lap!!.totalSeconds > 0.0)
@@ -62,7 +63,8 @@ class Rr3TrackRouteParserTest {
             route,
             accelerationProfile = acceleration,
             brakingDistanceFeet = 120.0,
-            speedLimitFraction = 0.5
+            speedLimitFraction = 0.5,
+            gripG = 1.2
         )
         assertNotNull(reducedSpeedLap)
         assertTrue(reducedSpeedLap!!.totalSeconds > lap.totalSeconds)
@@ -73,6 +75,60 @@ class Rr3TrackRouteParserTest {
                 it.throttleFraction in 0.0..1.0 &&
                 it.brakeFraction in 0.0..1.0 &&
                 it.longitudinalG.isFinite() && it.lateralG.isFinite()
+        })
+    }
+
+    @Test
+    fun usesUpgradedGripAboveThreeGWithoutClamping() {
+        val radius = 100.0
+        val points = (0 until 16).map { index ->
+            val angle = 2.0 * Math.PI * index / 16.0
+            TrackRoutePoint(
+                xMeters = kotlin.math.cos(angle) * radius,
+                zMeters = kotlin.math.sin(angle) * radius,
+                distanceMeters = 2.0 * Math.PI * radius * index / 16.0,
+                estimatedSpeedKmh = 0.0
+            )
+        }
+        val circularRoute = TrackRoutePath("test", points, 2.0 * Math.PI * radius)
+        val stock = Rr3TrackRouteParser.estimateCorneringSpeeds(circularRoute, 3.0, 700.0)!!
+        val upgraded = Rr3TrackRouteParser.estimateCorneringSpeeds(circularRoute, 3.375, 700.0)!!
+        assertTrue(upgraded.points.zip(stock.points).any { (high, low) ->
+            high.estimatedSpeedKmh > low.estimatedSpeedKmh + 0.1
+        })
+    }
+
+    @Test
+    fun deterministicOptimiserReturnsGripValidLapWithGearAndRpmSamples() {
+        val route = Rr3TrackRouteParser.estimateCorneringSpeeds(
+            Rr3TrackRouteParser.parseSpline(syntheticSpline())!!,
+            lateralGripG = 1.2,
+            maximumSpeedKmh = 280.0
+        )!!
+        val acceleration = listOf(
+            0.0 to 0.0,
+            1.0 to 30.0,
+            2.0 to 60.0,
+            5.0 to 120.0,
+            10.0 to 180.0
+        )
+        val result = Rr3TrackRouteParser.optimiseLap(
+            path = route,
+            accelerationProfile = acceleration,
+            brakingDistanceFeet = 120.0,
+            gripG = 1.2,
+            gearShiftSpeedsMph = listOf(45.0, 80.0, 120.0, 180.0),
+            shiftRpm = 12_000.0,
+            attempts = 9
+        )
+        assertNotNull(result)
+        assertEquals(9, result!!.attempts)
+        assertTrue(result.corneringUtilization in 0.84..1.0)
+        assertTrue(result.lap.totalSeconds > 0.0)
+        assertTrue(result.lap.samples.all { sample ->
+            sample.gear in 1..4 &&
+                sample.rpm.isFinite() && sample.rpm >= 0.0 &&
+                kotlin.math.hypot(sample.longitudinalG, sample.lateralG) <= 1.25
         })
     }
 
