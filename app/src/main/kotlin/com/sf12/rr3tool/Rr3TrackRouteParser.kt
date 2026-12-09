@@ -34,12 +34,20 @@ internal data class TrackTelemetrySample(
     val throttleFraction: Double,
     val brakeFraction: Double,
     val longitudinalG: Double,
-    val lateralG: Double
+    val lateralG: Double,
+    val gear: Int = 1,
+    val rpm: Double = 0.0
 )
 
 internal data class TrackTelemetryLap(
     val samples: List<TrackTelemetrySample>,
     val totalSeconds: Double
+)
+
+internal data class TrackLapOptimisation(
+    val lap: TrackTelemetryLap,
+    val corneringUtilization: Double,
+    val attempts: Int
 )
 
 internal object Rr3TrackRouteParser {
@@ -135,7 +143,9 @@ internal object Rr3TrackRouteParser {
         val source = path.points
         val count = source.size
         val maxSpeedMps = maximumSpeedKmh / 3.6
-        val lateralAcceleration = lateralGripG.coerceIn(0.2, 3.0) * 9.80665
+        // RR3's stored grip field is expressed as a G-like traction limit.
+        // Do not truncate upgraded cars such as the RB20 at 3.0 G.
+        val lateralAcceleration = lateralGripG.coerceIn(0.2, 8.0) * 9.80665
         val rawSpeeds = DoubleArray(count)
 
         for (index in source.indices) {
@@ -167,7 +177,7 @@ internal object Rr3TrackRouteParser {
             for (offset in -2..2) {
                 total += rawSpeeds[(index + offset + count) % count]
             }
-            total / 5.0
+            minOf(total / 5.0, rawSpeeds[index])
         }
         val estimated = source.mapIndexed { index, point ->
             point.copy(estimatedSpeedKmh = smoothed[index] * 3.6)
@@ -188,12 +198,20 @@ internal object Rr3TrackRouteParser {
         path: TrackRoutePath,
         accelerationProfile: List<Pair<Double, Double>>,
         brakingDistanceFeet: Double,
-        speedLimitFraction: Double = 1.0
+        speedLimitFraction: Double = 1.0,
+        gripG: Double = 3.0,
+        gearShiftSpeedsMph: List<Double> = emptyList(),
+        shiftRpm: Double = 0.0,
+        corneringUtilization: Double = 1.0
     ): TrackTelemetryLap? = runCatching {
         val source = path.points
         if (source.size < 5 || accelerationProfile.size < 2 ||
             !brakingDistanceFeet.isFinite() || brakingDistanceFeet <= 0.0 ||
-            !speedLimitFraction.isFinite() || speedLimitFraction !in 0.5..1.0
+            !speedLimitFraction.isFinite() || speedLimitFraction !in 0.5..1.0 ||
+            !gripG.isFinite() || gripG !in 0.2..8.0 ||
+            !corneringUtilization.isFinite() || corneringUtilization !in 0.5..1.0 ||
+            !shiftRpm.isFinite() || shiftRpm < 0.0 ||
+            gearShiftSpeedsMph.any { !it.isFinite() || it <= 0.0 }
         ) return null
 
         val accelerationCurve = accelerationProfile.zipWithNext().mapNotNull { (before, after) ->
@@ -238,18 +256,46 @@ internal object Rr3TrackRouteParser {
             (if (recorded.isFinite() && recorded > 0.05) recorded else geometric)
                 .coerceAtLeast(0.25)
         }
+        val cornerRadii = DoubleArray(count) { index ->
+            val previous = source[(index - 1 + count) % count]
+            val point = source[index]
+            val next = source[(index + 1) % count]
+            val sideA = hypot(point.xMeters - previous.xMeters, point.zMeters - previous.zMeters)
+            val sideB = hypot(next.xMeters - point.xMeters, next.zMeters - point.zMeters)
+            val sideC = hypot(next.xMeters - previous.xMeters, next.zMeters - previous.zMeters)
+            val cross = (point.xMeters - previous.xMeters) * (next.zMeters - previous.zMeters) -
+                (point.zMeters - previous.zMeters) * (next.xMeters - previous.xMeters)
+            if (abs(cross) <= 1e-7) Double.POSITIVE_INFINITY
+            else sideA * sideB * sideC / (2.0 * abs(cross))
+        }
+        val maximumGripAcceleration = gripG * 9.80665
         val speeds = DoubleArray(count) { index ->
-            (source[index].estimatedSpeedKmh * speedLimitFraction / 3.6).coerceIn(0.5, 120.0)
+            (source[index].estimatedSpeedKmh * speedLimitFraction *
+                sqrt(corneringUtilization) / 3.6).coerceIn(0.5, 120.0)
         }
 
-        // Repeated cyclic forward/backward passes make the speed at the start
-        // and finish consistent, rather than treating the spline as a one-way
-        // straight line with an artificial acceleration at the start.
-        repeat(5) {
+        // The friction-circle constraint shares the available tyre force
+        // between cornering and longitudinal acceleration/braking.
+        fun availableLongitudinal(speedMps: Double, index: Int): Double {
+            val radius = cornerRadii[index]
+            val lateral = if (radius.isFinite() && radius > 1e-4) {
+                speedMps * speedMps / radius
+            } else 0.0
+            return sqrt((maximumGripAcceleration * maximumGripAcceleration -
+                lateral * lateral).coerceAtLeast(0.0))
+        }
+        fun maximumAccelerationAt(speedMps: Double, index: Int): Double =
+            minOf(maximumAcceleration(speedMps), availableLongitudinal(speedMps, index))
+        fun maximumBrakingAt(speedMps: Double, index: Int): Double =
+            minOf(maximumBraking, availableLongitudinal(speedMps, index))
+
+        // Cyclic forward/backward passes solve the speed envelope while
+        // keeping combined longitudinal and lateral demand inside RR3 grip.
+        repeat(12) {
             for (index in 0 until count) {
                 val next = (index + 1) % count
-                val acceleration = maximumAcceleration(speeds[index])
-                val reachable = kotlin.math.sqrt(
+                val acceleration = maximumAccelerationAt(speeds[index], index)
+                val reachable = sqrt(
                     (speeds[index] * speeds[index] +
                         2.0 * acceleration * segmentDistances[index]).coerceAtLeast(0.0)
                 )
@@ -257,9 +303,10 @@ internal object Rr3TrackRouteParser {
             }
             for (index in count - 1 downTo 0) {
                 val next = (index + 1) % count
-                val reachable = kotlin.math.sqrt(
+                val braking = maximumBrakingAt(minOf(speeds[index], speeds[next]), index)
+                val reachable = sqrt(
                     (speeds[next] * speeds[next] +
-                        2.0 * maximumBraking * segmentDistances[index]).coerceAtLeast(0.0)
+                        2.0 * braking * segmentDistances[index]).coerceAtLeast(0.0)
                 )
                 if (speeds[index] > reachable) speeds[index] = reachable
             }
@@ -274,13 +321,9 @@ internal object Rr3TrackRouteParser {
             val nextIndex = (index + 1) % count
             val beforeIndex = (index - 1 + count) % count
 
-            val sideA = hypot(point.xMeters - previous.xMeters, point.zMeters - previous.zMeters)
-            val sideB = hypot(next.xMeters - point.xMeters, next.zMeters - point.zMeters)
-            val sideC = hypot(next.xMeters - previous.xMeters, next.zMeters - previous.zMeters)
             val cross = (point.xMeters - previous.xMeters) * (next.zMeters - previous.zMeters) -
                 (point.zMeters - previous.zMeters) * (next.xMeters - previous.xMeters)
-            val radius = if (abs(cross) <= 1e-7) Double.POSITIVE_INFINITY
-                else sideA * sideB * sideC / (2.0 * abs(cross))
+            val radius = cornerRadii[index]
             val lateralG = if (radius.isFinite() && radius > 1e-4) {
                 (if (cross >= 0.0) 1.0 else -1.0) *
                     (speeds[index] * speeds[index] / radius / 9.80665)
@@ -290,14 +333,26 @@ internal object Rr3TrackRouteParser {
             val nextSpeed = speeds[nextIndex]
             val longitudinalAcceleration = (nextSpeed * nextSpeed -
                 speeds[index] * speeds[index]) / (2.0 * distance)
-            val throttle = if (longitudinalAcceleration > 0.15) {
-                (longitudinalAcceleration / maximumAcceleration(speeds[index])).coerceIn(0.0, 1.0)
+            val accelerationLimit = maximumAccelerationAt(speeds[index], index)
+            val brakingLimit = maximumBrakingAt(speeds[index], index)
+            val throttle = if (longitudinalAcceleration > 0.15 && accelerationLimit > 1e-6) {
+                (longitudinalAcceleration / accelerationLimit).coerceIn(0.0, 1.0)
             } else 0.0
-            val brake = if (longitudinalAcceleration < -0.15) {
-                (-longitudinalAcceleration / maximumBraking).coerceIn(0.0, 1.0)
+            val brake = if (longitudinalAcceleration < -0.15 && brakingLimit > 1e-6) {
+                (-longitudinalAcceleration / brakingLimit).coerceIn(0.0, 1.0)
             } else 0.0
             val averageSpeed = ((speeds[index] + nextSpeed) * 0.5).coerceAtLeast(0.5)
             val deltaTime = distance / averageSpeed
+            val speedMph = speeds[index] / 0.44704
+            val validShiftThresholds = gearShiftSpeedsMph.dropLast(1)
+            val gear = if (validShiftThresholds.isEmpty()) 1 else {
+                1 + validShiftThresholds.count { speedMph >= it }
+            }
+            val shiftThreshold = gearShiftSpeedsMph.getOrNull((gear - 1).coerceAtLeast(0))
+                ?: accelerationCurve.last().first
+            val rpm = if (shiftRpm > 0.0 && shiftThreshold > 1e-6) {
+                (shiftRpm * speedMph / shiftThreshold).coerceIn(0.0, shiftRpm * 1.15)
+            } else 0.0
 
             samples += TrackTelemetrySample(
                 distanceMeters = point.distanceMeters,
@@ -306,7 +361,9 @@ internal object Rr3TrackRouteParser {
                 throttleFraction = throttle,
                 brakeFraction = brake,
                 longitudinalG = (longitudinalAcceleration / 9.80665).coerceIn(-8.0, 8.0),
-                lateralG = lateralG.coerceIn(-8.0, 8.0)
+                lateralG = lateralG.coerceIn(-8.0, 8.0),
+                gear = gear,
+                rpm = rpm
             )
             elapsed += deltaTime
         }
@@ -318,6 +375,49 @@ internal object Rr3TrackRouteParser {
         ) return null
         TrackTelemetryLap(samples, elapsed)
     }.getOrNull()
+
+    /**
+     * Deterministic parameter search. Each candidate is a complete closed-lap
+     * simulation; the fastest candidate which respects the combined grip
+     * envelope is retained. This uses no learned model or random policy.
+     */
+    fun optimiseLap(
+        path: TrackRoutePath,
+        accelerationProfile: List<Pair<Double, Double>>,
+        brakingDistanceFeet: Double,
+        gripG: Double,
+        speedLimitFraction: Double = 1.0,
+        gearShiftSpeedsMph: List<Double> = emptyList(),
+        shiftRpm: Double = 0.0,
+        attempts: Int = 16
+    ): TrackLapOptimisation? {
+        if (attempts < 2 || !gripG.isFinite() || gripG <= 0.0) return null
+        var bestLap: TrackTelemetryLap? = null
+        var bestUtilization = 0.0
+        for (index in 0 until attempts) {
+            val utilization = 0.84 + 0.16 * index.toDouble() / (attempts - 1).toDouble()
+            val candidate = simulateLap(
+                path = path,
+                accelerationProfile = accelerationProfile,
+                brakingDistanceFeet = brakingDistanceFeet,
+                speedLimitFraction = speedLimitFraction,
+                gripG = gripG,
+                gearShiftSpeedsMph = gearShiftSpeedsMph,
+                shiftRpm = shiftRpm,
+                corneringUtilization = utilization
+            ) ?: continue
+            val insideGripEnvelope = candidate.samples.all { sample ->
+                hypot(sample.longitudinalG, sample.lateralG) <= gripG + 0.04
+            }
+            if (!insideGripEnvelope) continue
+            if (bestLap == null || candidate.totalSeconds < bestLap.totalSeconds) {
+                bestLap = candidate
+                bestUtilization = utilization
+            }
+        }
+        val selected = bestLap ?: return null
+        return TrackLapOptimisation(selected, bestUtilization, attempts)
+    }
 
     private fun parseSplineDocument(bytes: ByteArray): RawSplineDocument? = runCatching {
         if (bytes.size < 44) return null
