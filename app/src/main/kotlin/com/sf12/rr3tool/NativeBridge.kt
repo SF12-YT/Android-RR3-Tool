@@ -107,7 +107,7 @@ internal object NativeBridge {
     /** Inspects a JSR-184 / RR3 M3G vehicle model and reports its mesh/UV structure. */
     external fun nativeInspectRr3M3g(input: ByteArray): String
 
-    /** Renders a vehicle M3G. A supplied PNG/JPEG is applied as a UV wireframe inspection texture. */
+    /** Renders the textured 3D vehicle view. The nullable image argument remains for legacy callers. */
     external fun nativeRenderRr3M3gPreview(
         input: ByteArray,
         uvWireframe: ByteArray?,
