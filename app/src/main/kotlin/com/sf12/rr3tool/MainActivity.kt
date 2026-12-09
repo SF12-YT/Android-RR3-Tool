@@ -9311,6 +9311,7 @@ class MainActivity : Activity() {
     private fun renderCareerPathSelector(
         menu: org.json.JSONArray?,
         seriesByReference: Map<Int, JSONObject>,
+        seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val categories = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
@@ -9406,12 +9407,12 @@ class MainActivity : Activity() {
 
         fun collectVariantOptions(classNode: JSONObject): List<Pair<String, JSONObject>> {
             val options = mutableListOf<Pair<String, JSONObject>>()
-            if (careerMenuSeriesReferences(classNode).any { seriesByReference.containsKey(it) }) {
+            if (careerMenuSeriesItems(classNode, seriesByReference, seriesById).isNotEmpty()) {
                 options.add("Direct series" to classNode)
             }
             fun visit(node: JSONObject, parentPath: List<String>) {
                 val path = parentPath + nodeLabel(node)
-                if (careerMenuSeriesReferences(node).any { seriesByReference.containsKey(it) }) {
+                if (careerMenuSeriesItems(node, seriesByReference, seriesById).isNotEmpty()) {
                     options.add(path.joinToString("  ›  ") to node)
                 }
                 val children = node.optJSONArray("children")
@@ -9446,13 +9447,9 @@ class MainActivity : Activity() {
                 val variants = collectVariantOptions(selectedClass)
                 setOptions(variantSpinner, variants.map { it.first }) { variantIndex ->
                     val selectedVariant = variants[variantIndex].second
-                    val seriesItems = careerMenuSeriesReferences(selectedVariant)
-                        .mapNotNull { reference ->
-                            seriesByReference[reference]?.let { series ->
-                                series.optInt("id", reference) to series
-                            }
-                        }
-                        .distinctBy { it.first }
+                    val seriesItems = careerMenuSeriesItems(
+                        selectedVariant, seriesByReference, seriesById
+                    )
                     setOptions(seriesSpinner, seriesItems.map { (id, series) ->
                         series.optString("displayTitle")
                             .ifBlank { series.optString("titleText") }
@@ -9547,16 +9544,34 @@ class MainActivity : Activity() {
                 list?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
             }
         }
-        // Hub cards carry their own seriesId and are not always repeated in
-        // pages or seriesLists. Include them so every card-linked series is
-        // available to the cascading selector too.
+        return refs.distinct()
+    }
+
+    /**
+     * Menu page/list references are array indexes, while hub-card seriesId
+     * fields are RR3's internal IDs. Resolve them independently so an ID that
+     * happens to equal another series' array index cannot select the wrong row.
+     */
+    private fun careerMenuSeriesItems(
+        node: JSONObject,
+        seriesByReference: Map<Int, JSONObject>,
+        seriesById: Map<Int, JSONObject>
+    ): List<Pair<Int, JSONObject>> {
+        val found = linkedMapOf<Int, JSONObject>()
+        careerMenuSeriesReferences(node).forEach { reference ->
+            seriesByReference[reference]?.let { series ->
+                val id = series.optInt("id", reference)
+                found.putIfAbsent(id, series)
+            }
+        }
         val cards = node.optJSONObject("hub")?.optJSONArray("cards")
         for (index in 0 until (cards?.length() ?: 0)) {
-            cards?.optJSONObject(index)?.optInt("seriesId", -1)
-                ?.takeIf { it >= 0 }
-                ?.let(refs::add)
+            val seriesId = cards?.optJSONObject(index)?.optInt("seriesId", -1) ?: -1
+            if (seriesId >= 0) {
+                seriesById[seriesId]?.let { found.putIfAbsent(seriesId, it) }
+            }
         }
-        return refs.distinct()
+        return found.entries.map { it.key to it.value }
     }
 
     private fun renderCareerMenuNode(
@@ -9564,6 +9579,7 @@ class MainActivity : Activity() {
         depth: Int,
         target: LinearLayout,
         seriesByReference: Map<Int, JSONObject>,
+        seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
@@ -9578,20 +9594,7 @@ class MainActivity : Activity() {
             hubLists?.optJSONArray(listIndex)?.length() ?: 0
         }
         val hubCards = hub?.optJSONArray("cards")
-        val seriesReferences = mutableListOf<Int>()
-        for (pageIndex in 0 until (pages?.length() ?: 0)) {
-            val page = pages?.optJSONArray(pageIndex)
-            for (referenceIndex in 0 until (page?.length() ?: 0)) {
-                page?.optInt(referenceIndex)?.let(seriesReferences::add)
-            }
-        }
-        for (listIndex in 0 until (hubLists?.length() ?: 0)) {
-            val list = hubLists?.optJSONArray(listIndex)
-            for (referenceIndex in 0 until (list?.length() ?: 0)) {
-                list?.optInt(referenceIndex)?.let(seriesReferences::add)
-            }
-        }
-        val distinctSeriesReferences = seriesReferences.distinct()
+        val linkedSeries = careerMenuSeriesItems(node, seriesByReference, seriesById)
         val indent = dp((depth * 12).coerceAtMost(48))
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9619,9 +9622,7 @@ class MainActivity : Activity() {
                 card.addView(text(hubDescription, 10, UiPalette.textSecondary), matchWrap(top = 2))
             }
         }
-        for (seriesIndex in distinctSeriesReferences.take(12)) {
-            val seriesItem = seriesByReference[seriesIndex] ?: continue
-            val seriesId = seriesItem.optInt("id", -1)
+        for ((seriesId, seriesItem) in linkedSeries.take(12)) {
             val seriesTitle = seriesItem.optString("displayTitle").ifBlank {
                 seriesItem.optString("titleText").ifBlank { seriesItem.optString("titleKey") }
             }
@@ -9680,16 +9681,16 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (distinctSeriesReferences.size > 12) {
+        if (linkedSeries.size > 12) {
             card.addView(
-                text("Showing 12 of ${distinctSeriesReferences.size} linked series", 9, UiPalette.textSubtle),
+                text("Showing 12 of ${linkedSeries.size} linked series", 9, UiPalette.textSubtle),
                 matchWrap(top = 3)
             )
         }
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
             children?.optJSONObject(index)?.let {
-                renderCareerMenuNode(it, depth + 1, target, seriesByReference, tiersBySeriesId)
+                renderCareerMenuNode(it, depth + 1, target, seriesByReference, seriesById, tiersBySeriesId)
             }
         }
     }
@@ -9708,26 +9709,23 @@ class MainActivity : Activity() {
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         val menu = payload.optJSONArray("menu")
         val menuSeries = payload.optJSONArray("series")
-        // Menu page and hub references are zero-based indexes into the series
-        // array, not the series' internal IDs. Keep ID aliases as a fallback for
-        // variants whose menu records store an ID instead of an array index.
+        // Page/list links use the zero-based array index; hub cards use
+        // the RR3 series ID. Keep the two namespaces separate.
         val menuSeriesByReference = linkedMapOf<Int, JSONObject>()
+        val menuSeriesById = linkedMapOf<Int, JSONObject>()
         for (index in 0 until (menuSeries?.length() ?: 0)) {
             val item = menuSeries?.optJSONObject(index) ?: continue
             val reference = item.optInt("index", index)
-            menuSeriesByReference.putIfAbsent(reference, item)
-        }
-        for (index in 0 until (menuSeries?.length() ?: 0)) {
-            val item = menuSeries?.optJSONObject(index) ?: continue
+            menuSeriesByReference[reference] = item
             val id = item.optInt("id", -1)
-            if (id >= 0) menuSeriesByReference.putIfAbsent(id, item)
+            if (id >= 0) menuSeriesById[id] = item
         }
         val menuTiers = payload.optJSONArray("tiers")
         val menuTiersBySeriesId = (0 until (menuTiers?.length() ?: 0))
             .mapNotNull { menuTiers?.optJSONObject(it) }
             .groupBy { it.optInt("seriesId", -1) }
         if ((menu?.length() ?: 0) > 0) {
-            renderCareerPathSelector(menu, menuSeriesByReference, menuTiersBySeriesId)
+            renderCareerPathSelector(menu, menuSeriesByReference, menuSeriesById, menuTiersBySeriesId)
             careerDetailsContainer.addView(
                 text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
                 matchWrap(bottom = 7)
@@ -9744,7 +9742,7 @@ class MainActivity : Activity() {
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
                     nodes?.optJSONObject(nodeIndex)?.let {
-                    renderCareerMenuNode(it, 0, groupCard, menuSeriesByReference, menuTiersBySeriesId)
+                    renderCareerMenuNode(it, 0, groupCard, menuSeriesByReference, menuSeriesById, menuTiersBySeriesId)
                 }
                 }
             }
