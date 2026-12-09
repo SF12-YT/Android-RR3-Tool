@@ -60,8 +60,10 @@ internal object Rr3EditorLogic {
     }
 
     fun trackBaseName(name: String, folder: String, time: String): String {
+        val folderName = folder.replace('\\', '/').substringAfterLast('/').replace('_', ' ').trim()
         var result = name.trim().ifBlank {
-            folder.replace('\\', '/').substringAfterLast('/').replace('_', ' ')
+            folderName.split(Regex("\\s+")).filter { it.isNotBlank() }
+                .joinToString(" ") { part -> part.replaceFirstChar { it.titlecase(Locale.ROOT) } }
         }
         val variant = time.trim()
         if (variant.isNotBlank()) {
