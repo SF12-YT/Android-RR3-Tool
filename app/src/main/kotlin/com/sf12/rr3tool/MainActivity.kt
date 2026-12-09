@@ -9572,7 +9572,13 @@ class MainActivity : Activity() {
                             val eventType = event.optInt("type")
                             val eventTrack = event.optString("track")
                             val trackInfo = eventTrackDetails[eventTrack]
-                            val circuitName = trackInfo?.optString("name")?.takeIf { it.isNotBlank() } ?: eventTrack
+                            val trackFolder = trackInfo?.optString("folder").orEmpty()
+                            val circuitBaseName = trackFolder.substringAfterLast('/').replace('_', ' ')
+                                .takeIf { it.isNotBlank() } ?: eventTrack
+                            val timeVariant = trackInfo?.optString("time").orEmpty().takeIf {
+                                it.isNotBlank() && !it.equals("Noon", true) && !it.equals("Day", true)
+                            }
+                            val circuitName = if (timeVariant != null) "$circuitBaseName ($timeVariant)" else circuitBaseName
                             val circuitLayout = trackInfo?.optString("layout").orEmpty()
                             val eventPathLabel = buildList {
                                 add(careerEventTypeLabel(eventType).uppercase(Locale.ROOT).replace("-", " "))
