@@ -303,7 +303,9 @@ internal object Rr3TrackRouteParser {
             }
             for (index in count - 1 downTo 0) {
                 val next = (index + 1) % count
-                val braking = maximumBrakingAt(minOf(speeds[index], speeds[next]), index)
+                // Evaluate braking against entry speed, not the lower exit speed.
+                // Using min(entry, exit) overstates remaining lateral grip while braking.
+                val braking = maximumBrakingAt(speeds[index], index)
                 val reachable = sqrt(
                     (speeds[next] * speeds[next] +
                         2.0 * braking * segmentDistances[index]).coerceAtLeast(0.0)
