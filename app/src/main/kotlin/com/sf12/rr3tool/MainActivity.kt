@@ -9267,15 +9267,6 @@ class MainActivity : Activity() {
             return
         }
 
-        careerPathSelectorContainer.addView(
-            text("CAREER PATH SELECTOR", 11, UiPalette.accent, bold = true),
-            matchWrap(top = 12, bottom = 5)
-        )
-        careerPathSelectorContainer.addView(
-            text("Choose a category, class, season or variant, series and tier. Each choice filters the next list.", 10, UiPalette.textSubtle),
-            matchWrap(bottom = 9)
-        )
-
         fun addDropdown(label: String): Spinner {
             careerPathSelectorContainer.addView(
                 text(label.uppercase(Locale.ROOT), 10, UiPalette.textMuted, bold = true),
