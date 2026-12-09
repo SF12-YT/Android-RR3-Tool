@@ -1063,11 +1063,11 @@ internal class Rr3WorkshopPages(
 
             // Smooth speed scale relative to this vehicle's maximum KPH.
             // Below 0.27× is blood red; 0.27–0.48× transitions to red;
-            // 0.48–0.63× transitions to yellow; then transitions to blue at max speed.
+            // 0.48–0.63× transitions to yellow; then transitions to green at max speed.
             val bloodRed = android.graphics.Color.rgb(112, 0, 18)
             val red = android.graphics.Color.rgb(235, 45, 45)
             val yellow = android.graphics.Color.rgb(255, 220, 0)
-            val blue = android.graphics.Color.rgb(35, 105, 255)
+            val green = android.graphics.Color.rgb(35, 190, 85)
             fun blend(from: Int, to: Int, fraction: Double): Int {
                 val t = fraction.coerceIn(0.0, 1.0).toFloat()
                 return android.graphics.Color.rgb(
@@ -1085,7 +1085,7 @@ internal class Rr3WorkshopPages(
                     relativeSpeed < 0.27 -> bloodRed
                     relativeSpeed < 0.48 -> blend(bloodRed, red, (relativeSpeed - 0.27) / (0.48 - 0.27))
                     relativeSpeed < 0.63 -> blend(red, yellow, (relativeSpeed - 0.48) / (0.63 - 0.48))
-                    else -> blend(yellow, blue, (relativeSpeed - 0.63) / (1.0 - 0.63))
+                    else -> blend(yellow, green, (relativeSpeed - 0.63) / (1.0 - 0.63))
                 }
             }
 
@@ -1452,18 +1452,18 @@ internal class Rr3WorkshopPages(
                 val bloodRed = android.graphics.Color.rgb(112, 0, 18)
                 val red = android.graphics.Color.rgb(235, 45, 45)
                 val yellow = android.graphics.Color.rgb(255, 220, 0)
-                val blue = android.graphics.Color.rgb(35, 105, 255)
+                val green = android.graphics.Color.rgb(35, 190, 85)
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), 0f,
-                    intArrayOf(bloodRed, bloodRed, red, yellow, blue),
-                    floatArrayOf(0f, 0.27f, 0.48f, 0.63f, 1f),
+                    intArrayOf(green, yellow, red, bloodRed, bloodRed),
+                    floatArrayOf(0f, 0.37f, 0.52f, 0.73f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawRoundRect(0f, 0f, width.toFloat(), dp(10).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
                 paint.shader = null
                 paint.color = UiPalette.textMuted
                 paint.textSize = dp(8).toFloat()
-                val legend = "BLOOD RED <0.27×   ·   RED <0.48×   ·   YELLOW <0.63×   ·   BLUE = MAX"
+                val legend = "GREEN = MAX   ·   YELLOW <0.63×   ·   RED <0.48×   ·   BLOOD RED <0.27×"
                 canvas.drawText(
                     legend,
                     (width - paint.measureText(legend)).coerceAtLeast(0f) / 2f,
