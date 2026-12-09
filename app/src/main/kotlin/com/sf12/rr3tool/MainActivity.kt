@@ -8765,6 +8765,12 @@ class MainActivity : Activity() {
             return
         }
         careerPackageWriteInProgress = true
+        logRr3(
+            "events",
+            "Applying " + (if (eventId >= 0 && track.isBlank()) "remove" else if (eventId >= 0) "modify" else "add") +
+                " event · series=$seriesId tier=$tierId event=$eventId type=$eventType track=" +
+                track.ifBlank { "(removed)" }
+        )
         careerInspectorStatus.text = when {
             eventId >= 0 && track.isBlank() -> "Preparing to remove event $eventId…"
             eventId >= 0 -> "Preparing changes to event $eventId…"
@@ -8802,6 +8808,8 @@ class MainActivity : Activity() {
                     "Career Event Editor",
                     expected
                 )
+                logRr3("events", result.optString("report").ifBlank { "Career event package written" } +
+                    " · verified " + written.size + " depot file(s)")
                 runOnUiThread {
                     careerInspectorStatus.text =
                         result.optString("report").ifBlank { "Career event updated." } +
@@ -8810,6 +8818,7 @@ class MainActivity : Activity() {
                         ?.let { inspectCareerGameFile(it, forceReload = true) }
                 }
             } catch (error: Exception) {
+                logRr3("events", "Career event edit failed", error)
                 runOnUiThread {
                     careerInspectorStatus.text = error.message ?: "Could not update the Career event."
                 }
