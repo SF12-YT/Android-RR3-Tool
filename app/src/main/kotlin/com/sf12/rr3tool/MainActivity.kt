@@ -572,7 +572,7 @@ class MainActivity : Activity() {
         editorToolbar.addView(actionButton("‹ Back") {
             closeDataEditorAction?.invoke() ?: closeDataEditorScreen()
         })
-        editorScreenTitle = text("Editor", 18, UiPalette.text, bold = true).apply { sofachromeItalic?.let { typeface = it } }
+        editorScreenTitle = text("Editor", 18, UiPalette.text, bold = true)
         editorToolbar.addView(editorScreenTitle, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
         ).apply { marginStart = dp(14) })
@@ -589,18 +589,18 @@ class MainActivity : Activity() {
         ))
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         page.addView(
-            text("ANDROID EDITION  •  REAL RACING 3", 11, UiPalette.accent).apply {
+            text("ANDROID EDITION", 11, UiPalette.accent).apply {
                 letterSpacing = 0.10f
             },
             matchWrap()
         )
         page.addView(
-            text("RR3 Tool", 32, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
+            text("REAL RACING 3", 27, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
             matchWrap(top = 7)
         )
         page.addView(
             text(
-                "A native Android port of the Monkey Tool RR3 workflows.",
+                "Toolkit",
                 14,
                 UiPalette.textMuted
             ),
@@ -711,11 +711,14 @@ class MainActivity : Activity() {
                 setColorFilter(UiPalette.textMuted)
                 contentDescription = category
             }
-            val label = text(category.uppercase(Locale.ROOT), 8, UiPalette.textMuted, bold = true).apply {
+            val label = text(category.uppercase(Locale.ROOT), 7, UiPalette.textMuted, bold = true).apply {
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
-                letterSpacing = 0.045f
+                letterSpacing = 0.005f
+                includeFontPadding = false
                 maxLines = 1
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
             }
             val button = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -743,7 +746,7 @@ class MainActivity : Activity() {
                 Gravity.BOTTOM
             )
         )
-        rootScrollView.setPadding(0, 0, 0, dp(70))
+        rootScrollView.setPadding(0, 0, 0, dp(90))
         rootScrollView.clipToPadding = false
         appRoot.removeView(editorScreen)
         appRoot.addView(editorScreen, FrameLayout.LayoutParams(
@@ -1763,7 +1766,7 @@ class MainActivity : Activity() {
         setupScroll.addView(setupPage)
         setupScreen.addView(setupScroll, matchWrap())
         setupPage.addView(
-            text("ANDROID EDITION  •  REAL RACING 3", 11, UiPalette.accent).apply {
+            text("ANDROID EDITION", 11, UiPalette.accent).apply {
                 letterSpacing = 0.10f
             },
             matchWrap()
@@ -1854,6 +1857,29 @@ class MainActivity : Activity() {
             setupIndexButton.isEnabled = !savedRootGameData.isNullOrBlank()
         }
         setContentView(appRoot)
+        // Keep the floating bottom navigation above Android's system navigation
+        // area, and reserve enough scroll space so page controls are never hidden.
+        fun updateBottomNavigationInset(bottomInset: Int) {
+            val safeBottom = maxOf(dp(8), bottomInset)
+            (bottomNavigation.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.bottomMargin = safeBottom
+                bottomNavigation.layoutParams = params
+            }
+            rootScrollView.setPadding(0, 0, 0, dp(80) + safeBottom)
+            rootScrollView.clipToPadding = false
+        }
+        updateBottomNavigationInset(0)
+        appRoot.setOnApplyWindowInsetsListener { _, insets ->
+            val bottomInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            updateBottomNavigationInset(bottomInset)
+            insets
+        }
+        appRoot.post { appRoot.requestApplyInsets() }
         // If a depot has already been detected but its index is absent or
         // incomplete, build the full file + Car Editor catalogue on startup.
         if (!setupCompleted && !savedRootGameData.isNullOrBlank()) {
@@ -9276,7 +9302,7 @@ class MainActivity : Activity() {
     }
     private fun renderCareerPathSelector(
         menu: org.json.JSONArray?,
-        seriesById: Map<Int, JSONObject>,
+        seriesByReference: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val categories = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
@@ -9295,7 +9321,16 @@ class MainActivity : Activity() {
                 matchWrap(top = 7, bottom = 3)
             )
             return Spinner(this).also { spinner ->
-                careerPathSelectorContainer.addView(spinner, matchWrap(bottom = 3))
+                spinner.background = rounded(UiPalette.surfaceRaised, dp(11).toFloat()).apply {
+                    setStroke(dp(1), UiPalette.outline)
+                }
+                spinner.popupBackground = rounded(UiPalette.surfaceRaised, dp(12).toFloat()).apply {
+                    setStroke(dp(1), UiPalette.outline)
+                }
+                spinner.dropDownVerticalOffset = dp(5)
+                spinner.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
+                spinner.minimumHeight = dp(48)
+                careerPathSelectorContainer.addView(spinner, matchWrap(bottom = 5))
             }
         }
 
@@ -9304,11 +9339,39 @@ class MainActivity : Activity() {
             labels: List<String>,
             onSelected: (Int) -> Unit
         ) {
-            spinner.adapter = ArrayAdapter(
+            spinner.adapter = object : ArrayAdapter<String>(
                 this,
                 android.R.layout.simple_spinner_item,
                 labels
-            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            ) {
+                private fun styledRow(position: Int, recycled: View?, parent: ViewGroup, dropDown: Boolean): View {
+                    val row = (recycled as? TextView) ?: TextView(this@MainActivity)
+                    row.text = if (dropDown) labels[position] else labels[position] + "   ▾"
+                    row.textSize = if (dropDown) 13f else 12f
+                    row.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                    row.setTextColor(
+                        if (dropDown && position == spinner.selectedItemPosition) UiPalette.primary
+                        else UiPalette.text
+                    )
+                    row.gravity = Gravity.CENTER_VERTICAL
+                    row.includeFontPadding = false
+                    row.maxLines = if (dropDown) 2 else 1
+                    row.ellipsize = android.text.TextUtils.TruncateAt.END
+                    row.setPadding(dp(13), dp(if (dropDown) 12 else 13), dp(13), dp(if (dropDown) 12 else 13))
+                    row.minimumHeight = dp(46)
+                    row.setBackgroundColor(
+                        if (dropDown && position == spinner.selectedItemPosition) UiPalette.burgundy
+                        else Color.TRANSPARENT
+                    )
+                    return row
+                }
+
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    styledRow(position, convertView, parent, false)
+
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    styledRow(position, convertView, parent, true)
+            }
             spinner.isEnabled = labels.isNotEmpty()
             var ignoreFirstCallback = true
             spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -9333,17 +9396,26 @@ class MainActivity : Activity() {
             node.optString("nameText").ifBlank { node.optString("nameKey") }
                 .ifBlank { "Unnamed selection" }
 
-        fun collectSeriesIds(node: JSONObject): List<Int> {
-            val ids = linkedSetOf<Int>()
-            fun visit(current: JSONObject) {
-                careerMenuSeriesReferences(current).forEach { if (seriesById.containsKey(it)) ids.add(it) }
-                val children = current.optJSONArray("children")
-                for (i in 0 until (children?.length() ?: 0)) {
-                    children?.optJSONObject(i)?.let(::visit)
+        fun collectVariantOptions(classNode: JSONObject): List<Pair<String, JSONObject>> {
+            val options = mutableListOf<Pair<String, JSONObject>>()
+            if (careerMenuSeriesReferences(classNode).any { seriesByReference.containsKey(it) }) {
+                options.add("Direct series" to classNode)
+            }
+            fun visit(node: JSONObject, parentPath: List<String>) {
+                val path = parentPath + nodeLabel(node)
+                if (careerMenuSeriesReferences(node).any { seriesByReference.containsKey(it) }) {
+                    options.add(path.joinToString("  ›  ") to node)
+                }
+                val children = node.optJSONArray("children")
+                for (index in 0 until (children?.length() ?: 0)) {
+                    children?.optJSONObject(index)?.let { visit(it, path) }
                 }
             }
-            visit(node)
-            return ids.toList()
+            val children = classNode.optJSONArray("children")
+            for (index in 0 until (children?.length() ?: 0)) {
+                children?.optJSONObject(index)?.let { visit(it, emptyList()) }
+            }
+            return options
         }
 
         val categorySpinner = addDropdown("Category")
@@ -9363,18 +9435,16 @@ class MainActivity : Activity() {
             val classes = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optJSONObject(it) }
             setOptions(classSpinner, classes.map(::nodeLabel)) { classIndex ->
                 val selectedClass = classes[classIndex]
-                val children = selectedClass.optJSONArray("children")
-                val childVariants = (0 until (children?.length() ?: 0))
-                    .mapNotNull { children?.optJSONObject(it) }
-                val variants = if (childVariants.isNotEmpty()) childVariants else listOf(selectedClass)
-                setOptions(variantSpinner, variants.map { node ->
-                    if (node === selectedClass) "Direct series" else nodeLabel(node)
-                }) { variantIndex ->
-                    val selectedVariant = variants[variantIndex]
-                    val seriesIds = collectSeriesIds(selectedVariant)
-                    val seriesItems = seriesIds.mapNotNull { id ->
-                        seriesById[id]?.let { series -> id to series }
-                    }
+                val variants = collectVariantOptions(selectedClass)
+                setOptions(variantSpinner, variants.map { it.first }) { variantIndex ->
+                    val selectedVariant = variants[variantIndex].second
+                    val seriesItems = careerMenuSeriesReferences(selectedVariant)
+                        .mapNotNull { reference ->
+                            seriesByReference[reference]?.let { series ->
+                                series.optInt("id", reference) to series
+                            }
+                        }
+                        .distinctBy { it.first }
                     setOptions(seriesSpinner, seriesItems.map { (id, series) ->
                         series.optString("displayTitle")
                             .ifBlank { series.optString("titleText") }
@@ -9436,7 +9506,9 @@ class MainActivity : Activity() {
                         careerInspectorStatus.text = "No series are linked to this season or variant."
                     }
                 }
-                if (childVariants.isEmpty() && collectSeriesIds(selectedClass).isEmpty()) {
+                if (variants.isEmpty()) {
+                    setOptions(seriesSpinner, emptyList()) {}
+                    setOptions(tierSpinner, emptyList()) {}
                     selectedTierContainer.removeAllViews()
                     careerInspectorStatus.text = "No season, variant or series entries were found under this class."
                 }
@@ -9474,7 +9546,7 @@ class MainActivity : Activity() {
         node: JSONObject,
         depth: Int,
         target: LinearLayout,
-        seriesById: Map<Int, JSONObject>,
+        seriesByReference: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
@@ -9531,7 +9603,7 @@ class MainActivity : Activity() {
             }
         }
         for (seriesIndex in distinctSeriesReferences.take(12)) {
-            val seriesItem = seriesById[seriesIndex] ?: continue
+            val seriesItem = seriesByReference[seriesIndex] ?: continue
             val seriesId = seriesItem.optInt("id", -1)
             val seriesTitle = seriesItem.optString("displayTitle").ifBlank {
                 seriesItem.optString("titleText").ifBlank { seriesItem.optString("titleKey") }
@@ -9600,7 +9672,7 @@ class MainActivity : Activity() {
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
             children?.optJSONObject(index)?.let {
-                renderCareerMenuNode(it, depth + 1, target, seriesById, tiersBySeriesId)
+                renderCareerMenuNode(it, depth + 1, target, seriesByReference, tiersBySeriesId)
             }
         }
     }
@@ -9619,15 +9691,26 @@ class MainActivity : Activity() {
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         val menu = payload.optJSONArray("menu")
         val menuSeries = payload.optJSONArray("series")
-        val menuSeriesById = (0 until (menuSeries?.length() ?: 0)).mapNotNull { index ->
-            menuSeries?.optJSONObject(index)?.let { it.optInt("id", -1) to it }
-        }.filter { it.first >= 0 }.toMap()
+        // Menu page and hub references are zero-based indexes into the series
+        // array, not the series' internal IDs. Keep ID aliases as a fallback for
+        // variants whose menu records store an ID instead of an array index.
+        val menuSeriesByReference = linkedMapOf<Int, JSONObject>()
+        for (index in 0 until (menuSeries?.length() ?: 0)) {
+            val item = menuSeries?.optJSONObject(index) ?: continue
+            val reference = item.optInt("index", index)
+            menuSeriesByReference.putIfAbsent(reference, item)
+        }
+        for (index in 0 until (menuSeries?.length() ?: 0)) {
+            val item = menuSeries?.optJSONObject(index) ?: continue
+            val id = item.optInt("id", -1)
+            if (id >= 0) menuSeriesByReference.putIfAbsent(id, item)
+        }
         val menuTiers = payload.optJSONArray("tiers")
         val menuTiersBySeriesId = (0 until (menuTiers?.length() ?: 0))
             .mapNotNull { menuTiers?.optJSONObject(it) }
             .groupBy { it.optInt("seriesId", -1) }
         if ((menu?.length() ?: 0) > 0) {
-            renderCareerPathSelector(menu, menuSeriesById, menuTiersBySeriesId)
+            renderCareerPathSelector(menu, menuSeriesByReference, menuTiersBySeriesId)
             careerDetailsContainer.addView(
                 text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
                 matchWrap(bottom = 7)
@@ -9644,7 +9727,7 @@ class MainActivity : Activity() {
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
                     nodes?.optJSONObject(nodeIndex)?.let {
-                    renderCareerMenuNode(it, 0, groupCard, menuSeriesById, menuTiersBySeriesId)
+                    renderCareerMenuNode(it, 0, groupCard, menuSeriesByReference, menuTiersBySeriesId)
                 }
                 }
             }

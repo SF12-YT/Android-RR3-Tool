@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:allowBackup="false"
-        android:label="RR3 Tool"
+        android:label="REAL RACING 3"
         android:theme="@style/AppTheme"
         android:supportsRtl="true">
         <provider
