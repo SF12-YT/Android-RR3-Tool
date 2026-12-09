@@ -9191,6 +9191,113 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+    private fun renderCareerPathSelector(menu: org.json.JSONArray?, seriesById: Map<Int, JSONObject>, tiersBySeriesId: Map<Int, List<JSONObject>>) {
+        val roots = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
+        if (roots.isEmpty()) return
+        careerDetailsContainer.addView(text("SELECT BY IN-GAME MENU PATH", 11, UiPalette.accent, bold = true), matchWrap(top = 12, bottom = 5))
+        careerDetailsContainer.addView(text("Choose the collection, nested class/season groups, series and tier in order.", 10, UiPalette.textSubtle), matchWrap(bottom = 7))
+        careerDetailsContainer.addView(actionButton("Choose career path") {
+            AlertDialog.Builder(this).setTitle("Choose collection")
+                .setItems(roots.map { it.optString("name").ifBlank { "Career" } }.toTypedArray()) { _, which ->
+                    val root = roots.getOrNull(which) ?: return@setItems
+                    val groups = root.optJSONArray("groups")
+                    val children = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optJSONObject(it) }
+                    if (children.isEmpty()) showCareerPathNode(root, root.optString("name"), seriesById, tiersBySeriesId)
+                    else showCareerPathNodePicker(children, root.optString("name"), seriesById, tiersBySeriesId)
+                }.setNegativeButton("Cancel", null).show()
+        }, matchWrap(bottom = 10))
+    }
+
+    private fun careerMenuSeriesReferences(node: JSONObject): List<Int> {
+        val refs = mutableListOf<Int>()
+        val pages = node.optJSONArray("pages")
+        for (p in 0 until (pages?.length() ?: 0)) {
+            val page = pages?.optJSONArray(p)
+            for (i in 0 until (page?.length() ?: 0)) page?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
+        }
+        val lists = node.optJSONObject("hub")?.optJSONArray("seriesLists")
+        for (p in 0 until (lists?.length() ?: 0)) {
+            val list = lists?.optJSONArray(p)
+            for (i in 0 until (list?.length() ?: 0)) list?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
+        }
+        return refs.distinct()
+    }
+
+    private fun showCareerPathNodePicker(nodes: List<JSONObject>, path: String, seriesById: Map<Int, JSONObject>, tiersBySeriesId: Map<Int, List<JSONObject>>) {
+        AlertDialog.Builder(this).setTitle(path)
+            .setItems(nodes.map { it.optString("nameText").ifBlank { it.optString("nameKey") }.ifBlank { "Unnamed group" } }.toTypedArray()) { _, which ->
+                val node = nodes.getOrNull(which) ?: return@setItems
+                val title = node.optString("nameText").ifBlank { node.optString("nameKey") }.ifBlank { "Group" }
+                showCareerPathNode(node, path + "  ›  " + title, seriesById, tiersBySeriesId)
+            }.setNegativeButton("Back", null).show()
+    }
+
+    private fun showCareerPathNode(node: JSONObject, path: String, seriesById: Map<Int, JSONObject>, tiersBySeriesId: Map<Int, List<JSONObject>>) {
+        val children = node.optJSONArray("children")
+        val childNodes = (0 until (children?.length() ?: 0)).mapNotNull { children?.optJSONObject(it) }
+        val refs = mutableListOf<Int>()
+        val pages = node.optJSONArray("pages")
+        for (p in 0 until (pages?.length() ?: 0)) {
+            val page = pages?.optJSONArray(p)
+            for (i in 0 until (page?.length() ?: 0)) page?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
+        }
+        val lists = node.optJSONObject("hub")?.optJSONArray("seriesLists")
+        for (p in 0 until (lists?.length() ?: 0)) {
+            val list = lists?.optJSONArray(p)
+            for (i in 0 until (list?.length() ?: 0)) list?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
+        }
+        val labels = mutableListOf<String>()
+        val targets = mutableListOf<Pair<Boolean, Int>>()
+        childNodes.forEachIndexed { index, child ->
+            labels.add(child.optString("nameText").ifBlank { child.optString("nameKey") }.ifBlank { "Unnamed group" })
+            targets.add(false to index)
+        }
+        refs.distinct().filter { seriesById.containsKey(it) }.forEach { id ->
+            val item = seriesById[id] ?: return@forEach
+            labels.add(item.optString("displayTitle").ifBlank { item.optString("titleText") }.ifBlank { "Series " + id })
+            targets.add(true to id)
+        }
+        if (labels.isEmpty()) { careerInspectorStatus.text = "No linked groups or series were found under this menu item."; return }
+        AlertDialog.Builder(this).setTitle(path).setItems(labels.toTypedArray()) { _, which ->
+            val target = targets.getOrNull(which) ?: return@setItems
+            if (target.first) {
+                val series = seriesById[target.second] ?: return@setItems
+                showCareerPathTierPicker(series, path + "  ›  " + labels[which], tiersBySeriesId)
+            } else {
+                val child = childNodes.getOrNull(target.second) ?: return@setItems
+                val title = child.optString("nameText").ifBlank { child.optString("nameKey") }.ifBlank { "Group" }
+                showCareerPathNode(child, path + "  ›  " + title, seriesById, tiersBySeriesId)
+            }
+        }.setNegativeButton("Back", null).show()
+    }
+
+    private fun showCareerPathTierPicker(series: JSONObject, path: String, tiersBySeriesId: Map<Int, List<JSONObject>>) {
+        val seriesId = series.optInt("id", -1)
+        val seriesTitle = series.optString("displayTitle").ifBlank { series.optString("titleText") }.ifBlank { "Series " + seriesId }
+        val tiers = tiersBySeriesId[seriesId].orEmpty().sortedBy { it.optInt("index") }
+        if (tiers.isEmpty()) { careerInspectorStatus.text = seriesTitle + " has no tier records."; return }
+        AlertDialog.Builder(this).setTitle(path + "  ›  " + seriesTitle)
+            .setItems(tiers.map { tier ->
+                tier.optString("displayName").ifBlank { tier.optString("nameText") }.ifBlank { "Tier " + tier.optInt("id") } +
+                    tier.optString("displayTitle").ifBlank { tier.optString("displayText") }.takeIf { it.isNotBlank() }?.let { "  ·  " + it }.orEmpty()
+            }.toTypedArray()) { _, which ->
+                val tier = tiers.getOrNull(which) ?: return@setItems
+                val tierId = tier.optInt("id", -1)
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(UiPalette.surface, dp(9).toFloat())
+                }
+                careerDetailsContainer.addView(card, matchWrap(top = 7, bottom = 8))
+                card.addView(text(seriesTitle + "  ›  Tier " + tierId, 12, UiPalette.text, bold = true), matchWrap())
+                card.addView(text(tier.optInt("events").toString() + " event configuration(s)", 10, UiPalette.textSecondary), matchWrap(top = 3))
+                if (currentCareerEntry != null) card.addView(compactActionButton("＋  Add event") { showAddCareerEventDialog(seriesId, tierId) }, matchWrap(top = 6))
+                val load = compactActionButton("Load event configurations") { loadCareerTierEvents(seriesId, tierId, card, it) }
+                card.addView(load, matchWrap(top = 5))
+                careerDetailsContainer.post { card.requestFocus() }
+            }.setNegativeButton("Back", null).show()
+    }
+
     private fun renderCareerMenuNode(
         node: JSONObject,
         depth: Int,
@@ -9347,6 +9454,7 @@ class MainActivity : Activity() {
             .mapNotNull { menuTiers?.optJSONObject(it) }
             .groupBy { it.optInt("seriesId", -1) }
         if ((menu?.length() ?: 0) > 0) {
+            renderCareerPathSelector(menu, menuSeriesById, menuTiersBySeriesId)
             careerDetailsContainer.addView(
                 text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
                 matchWrap(bottom = 7)
