@@ -436,7 +436,7 @@ internal class Rr3WorkshopPages(
     private data class TrackPreset(
         val name: String,
         val distanceKm: Double,
-        val averageSpeedFraction: Int
+        val aliases: List<String>
     )
 
     /**
@@ -794,72 +794,214 @@ in = Paint.Join.ROUND
         }
     }
 
+    private fun findTrackMinimap(preset: TrackPreset): Pair<String, ByteArray>? {
+        if (preset.aliases.isEmpty()) return null
+        val allFiles = indexedFiles()
+        val trackData = allFiles.filter { entry ->
+            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            path.startsWith("tracks/data/") && path.endsWith(".bin.nct") &&
+                preset.aliases.any { alias -> path.contains(alias.lowercase(Locale.ROOT)) }
+        }
+        var resolvedFolder = ""
+        var resolvedName = ""
+        for (entry in trackData) {
+            val info = runCatching {
+                JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
+            }.getOrNull() ?: continue
+            if (!info.optBoolean("ok")) continue
+            val name = info.optString("name")
+            val nameKey = name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+            val matched = preset.aliases.any { alias ->
+                nameKey.contains(alias.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), ""))
+            }
+            val folder = info.optString("folder").replace('\\', '/').trimEnd('/')
+            if (matched && folder.isNotBlank()) {
+                resolvedFolder = folder
+                resolvedName = name
+                break
+            }
+        }
+
+        val minimaps = allFiles.filter { entry ->
+            val path = entry.relativePath.replace('\\', '/')
+            val lower = path.lowercase(Locale.ROOT)
+            val leaf = lower.substringAfterLast('/')
+            val insideTrackFolder = resolvedFolder.isNotBlank() &&
+                lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
+            val directAlias = preset.aliases.any { lower.contains(it.lowercase(Locale.ROOT)) }
+            val isMinimap = leaf.contains("minimap")
+            val isM3g = leaf.endsWith(".m3g") || leaf.endsWith(".m3g.z") || leaf.endsWith(".m3g.bin")
+            isMinimap && isM3g && (insideTrackFolder || directAlias)
+        }
+        for (entry in minimaps) {
+            var bytes = readFile(entry)
+            if (entry.name.lowercase(Locale.ROOT).endsWith(".z")) {
+                bytes = NativeBridge.nativeUnwrapRr3Asset(entry.name, bytes) ?: bytes
+            }
+            val png = NativeBridge.nativeRenderRr3TrackMinimap(bytes, 640, 360) ?: continue
+            return (resolvedName.ifBlank { preset.name } + " · " + entry.relativePath) to png
+        }
+        return null
+    }
+
     private fun renderTrackTimeSimulator(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
         val presets = listOf(
-            TrackPreset("Mount Panorama", 6.213, 65),
-            TrackPreset("Spa-Francorchamps", 7.004, 70),
-            TrackPreset("Suzuka", 5.807, 66),
-            TrackPreset("Silverstone GP", 5.891, 70),
-            TrackPreset("Monza", 5.793, 74),
-            TrackPreset("Monaco", 3.337, 50),
-            TrackPreset("Melbourne GP", 5.278, 67),
-            TrackPreset("Le Mans", 13.626, 73),
-            TrackPreset("Custom distance", 5.000, 65)
+            TrackPreset("Mount Panorama", 6.213, listOf("bathurst", "mount_panorama")),
+            TrackPreset("Spa-Francorchamps", 7.004, listOf("spa")),
+            TrackPreset("Suzuka", 5.807, listOf("suzuka")),
+            TrackPreset("Silverstone GP", 5.891, listOf("silverstone")),
+            TrackPreset("Monza", 5.793, listOf("monza")),
+            TrackPreset("Monaco", 3.337, listOf("monaco")),
+            TrackPreset("Melbourne GP", 5.278, listOf("melbourne", "albert_park")),
+            TrackPreset("Le Mans", 13.626, listOf("lemans", "le_mans")),
+            TrackPreset("Custom distance", 5.000, emptyList())
         )
         val box = card(
             parent,
             "Track-time simulator",
-            "A baseline estimate using track length and a selectable average-speed percentage of each car's stored maximum speed. This is not RR3 physics or measured telemetry."
+            "An idealised acceleration → braking → cruise integral. It uses each car's calibrated power/weight/grip curve and stored 60–0 distance. The effective corner-speed percentage is an explicit assumption, not track telemetry."
         )
         val trackSpinner = Spinner(activity)
-        val adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, presets.map { it.name })
-            .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        val adapter = ArrayAdapter(
+            activity,
+            android.R.layout.simple_spinner_item,
+            presets.map { it.name }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         trackSpinner.adapter = adapter
-        box.addView(label("TRACK PRESET", 10, muted = true, bold = true), wrap(top = 9))
+        box.addView(label("TRACK", 10, muted = true, bold = true), wrap(top = 9))
         box.addView(trackSpinner, wrap(top = 3))
-        val distanceInput = input("Track length in kilometres", presets.first().distanceKm.toString())
+        val distanceInput = input("Track length in kilometres", "6.213")
         distanceInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER or
             android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
         box.addView(label("TRACK LENGTH (KM)", 10, muted = true, bold = true), wrap(top = 8))
         box.addView(distanceInput, wrap(top = 3))
-        val averageLabel = label("Assumed average speed: 65% of maximum", 11, muted = true)
-        box.addView(averageLabel, wrap(top = 8))
-        val averageSeek = SeekBar(activity).apply { max = 55; progress = 25 }
-        box.addView(averageSeek, wrap(top = 2))
-        val output = label("Select a track and adjust the assumptions to calculate an estimate.", 12)
-        box.addView(output, wrap(top = 8))
+        val cornerLabel = label("Effective corner speed: 65% of maximum", 11, muted = true)
+        box.addView(cornerLabel, wrap(top = 8))
+        val cornerSeek = SeekBar(activity).apply {
+            max = 60
+            progress = 40
+        }
+        box.addView(cornerSeek, wrap(top = 2))
 
-        fun displayTime(seconds: Double?): String {
-            if (seconds == null || !seconds.isFinite()) return "Unavailable"
+        box.addView(label("TRACK MAP CARD", 10, muted = true, bold = true), wrap(top = 11))
+        val mapImage = ImageView(activity).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            minimumHeight = dp(145)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.background)
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), UiPalette.outline)
+            }
+        }
+        box.addView(mapImage, wrap(top = 5))
+        val mapStatus = label("Choose a circuit to look for its minimap M3G inside the installed depot.", 10, muted = true)
+        box.addView(mapStatus, wrap(top = 5))
+
+        val speedLegend = object : View(activity) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            init { minimumHeight = dp(23) }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                paint.shader = LinearGradient(
+                    0f, 0f, width.toFloat(), 0f,
+                    intArrayOf(
+                        android.graphics.Color.rgb(35, 170, 90),
+                        android.graphics.Color.rgb(235, 205, 55),
+                        android.graphics.Color.rgb(205, 55, 55)
+                    ),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRoundRect(0f, dp(2).toFloat(), width.toFloat(), dp(12).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
+                paint.shader = null
+                paint.color = UiPalette.textMuted
+                paint.textSize = dp(9).toFloat()
+                canvas.drawText("FAST", 0f, dp(21).toFloat(), paint)
+                val medium = "MEDIUM"
+                canvas.drawText(medium, width / 2f - paint.measureText(medium) / 2f, dp(21).toFloat(), paint)
+                val slow = "SLOW"
+                canvas.drawText(slow, width - paint.measureText(slow), dp(21).toFloat(), paint)
+            }
+        }
+        box.addView(speedLegend, wrap(top = 8))
+        box.addView(
+            label(
+                "RR3 stores the AI driving line separately in .rr_ai/.spline. The depot minimap can be displayed, but this build does not decode that route format yet, so the gradient remains a legend instead of inventing section-speed colors.",
+                10, muted = true
+            ),
+            wrap(top = 3)
+        )
+
+        val output = label("Select a track and adjust the corner-speed assumption to calculate an estimate.", 12)
+        box.addView(output, wrap(top = 9))
+
+        fun formatTime(seconds: Double): String {
             val minutes = (seconds / 60.0).toInt()
             return String.format(Locale.ROOT, "%d:%05.2f (%.1f s)", minutes, seconds - minutes * 60.0, seconds)
         }
+        fun estimate(snapshot: CarSnapshot, distanceKm: Double, cornerFraction: Double): Rr3EditorLogic.LapTimeEstimate? {
+            val acceleration = vehicleTimeProfile(snapshot)?.acceleration ?: return null
+            val brakingDistance = fieldNumber(snapshot, "braking_max") ?: fieldNumber(snapshot, "braking") ?: return null
+            return Rr3EditorLogic.estimateLapTimeByIntegration(distanceKm, acceleration, brakingDistance, cornerFraction)
+        }
         fun updateEstimate() {
             val distance = distanceInput.text.toString().trim().toDoubleOrNull()
-            val fraction = (40 + averageSeek.progress) / 100.0
-            averageLabel.text = "Assumed average speed: ${(fraction * 100).toInt()}% of maximum"
+            val cornerFraction = 0.25 + cornerSeek.progress / 100.0
+            cornerLabel.text = "Effective corner speed: " + (cornerFraction * 100.0).toInt() + "% of maximum"
             if (distance == null || distance <= 0.0) {
                 output.text = "Enter a valid track distance greater than zero."
                 return
             }
-            fun estimate(snapshot: CarSnapshot): String {
-                val maximum = fieldNumber(snapshot, "top_speed_max") ?: fieldNumber(snapshot, "top_speed")
-                return displayTime(maximum?.let { Rr3EditorLogic.estimateLapSeconds(distance, it, fraction) })
+            fun describe(snapshot: CarSnapshot): String {
+                val value = estimate(snapshot, distance, cornerFraction)
+                    ?: return "Unavailable · insufficient vehicle data or the distance is too short for this model"
+                return formatTime(value.totalSeconds) +
+                    "\n  Acceleration: " + String.format(Locale.ROOT, "%.2f s", value.accelerationSeconds) +
+                    " / " + String.format(Locale.ROOT, "%.2f km", value.accelerationDistanceMeters / 1000.0) +
+                    "\n  Braking: " + String.format(Locale.ROOT, "%.2f s", value.brakingSeconds) +
+                    " / " + String.format(Locale.ROOT, "%.2f km", value.brakingDistanceMeters / 1000.0) +
+                    "\n  Cruise: " + String.format(Locale.ROOT, "%.2f s", value.cruiseSeconds) +
+                    " at " + String.format(Locale.ROOT, "%.1f mph", value.cruiseSpeedMph)
             }
-            output.text = buildString {
-                append("Vehicle A · ").append(estimate(a))
-                if (b != null) append("\nVehicle B · ").append(estimate(b))
-                append("\nTrack length: ").append(String.format(Locale.ROOT, "%.3f km", distance))
-                append("  ·  assumed average: ").append((fraction * 100).toInt()).append("% of max speed")
-            }
+            output.text = "Vehicle A · " + describe(a) +
+                (b?.let { "\n\nVehicle B · " + describe(it) } ?: "") +
+                "\n\nTrack distance: " + String.format(Locale.ROOT, "%.3f km", distance) +
+                " · effective corner speed: " + (cornerFraction * 100.0).toInt() + "%"
         }
+
+        var mapRequest = 0
+        fun requestMap(preset: TrackPreset) {
+            val token = ++mapRequest
+            mapImage.setImageDrawable(null)
+            mapStatus.text = "Searching the indexed depot for the track's minimap…"
+            if (preset.aliases.isEmpty()) {
+                mapStatus.text = "Custom distance has no linked RR3 circuit, so no minimap can be selected."
+                return
+            }
+            Thread {
+                val result = runCatching { findTrackMinimap(preset) }.getOrNull()
+                val bitmap = result?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                activity.runOnUiThread {
+                    if (token != mapRequest) return@runOnUiThread
+                    if (bitmap == null) {
+                        mapStatus.text = "No renderable minimap M3G was found for this circuit in the indexed depot."
+                    } else {
+                        mapImage.setImageBitmap(bitmap)
+                        mapStatus.text = result.first
+                    }
+                }
+            }.start()
+        }
+
         trackSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parentView: android.widget.AdapterView<*>?) = Unit
             override fun onItemSelected(parentView: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val preset = presets.getOrNull(position) ?: return
                 distanceInput.setText(String.format(Locale.ROOT, "%.3f", preset.distanceKm))
-                averageSeek.progress = preset.averageSpeedFraction - 40
+                cornerSeek.progress = 40
                 updateEstimate()
+                requestMap(preset)
             }
         }
         distanceInput.addTextChangedListener(object : TextWatcher {
@@ -867,7 +1009,7 @@ in = Paint.Join.ROUND
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateEstimate()
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        averageSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        cornerSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateEstimate()
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
