@@ -911,12 +911,9 @@ internal class Rr3WorkshopPages(
                 invalidate()
             }
 
-        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.argb(225, 8, 12, 18)
-            style = Paint.Style.STROKE
-            strokeWidth = dp(8).toFloat()
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+        private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(238, 241, 244)
+            style = Paint.Style.FILL
         }
         private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -924,20 +921,40 @@ internal class Rr3WorkshopPages(
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(45, 54, 64)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(7).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
         private val startPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
+            color = android.graphics.Color.rgb(25, 145, 82)
             style = Paint.Style.FILL
         }
-        private val startRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(35, 190, 100)
-            style = Paint.Style.STROKE
-            strokeWidth = dp(3).toFloat()
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(55, 65, 75)
+            textSize = dp(10).toFloat()
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
+        init {
+            // This is deliberately an independent, light-backed speed map.
+            // Never composite it over the game's already-rendered minimap:
+            // the minimap contains its own circuit outline and causes a
+            // visibly doubled track when the AI spline is drawn on top.
+            setBackgroundColor(android.graphics.Color.rgb(238, 241, 244))
+            isOpaque = true
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            canvas.drawColor(android.graphics.Color.rgb(238, 241, 244))
             val points = routePoints
-            if (points.size < 2 || width <= 0 || height <= 0) return
+            if (points.size < 2 || width <= 0 || height <= 0) {
+                canvas.drawText("AI route unavailable", dp(12).toFloat(), dp(22).toFloat(), labelPaint)
+                return
+            }
 
             val minX = points.minOf { it.xMeters }
             val maxX = points.maxOf { it.xMeters }
@@ -945,43 +962,35 @@ internal class Rr3WorkshopPages(
             val maxZ = points.maxOf { it.zMeters }
             val spanX = (maxX - minX).coerceAtLeast(1.0).toFloat()
             val spanZ = (maxZ - minZ).coerceAtLeast(1.0).toFloat()
-            val minXFloat = minX.toFloat()
-            val maxZFloat = maxZ.toFloat()
-            val padding = dp(14).toFloat()
+            val padding = dp(18).toFloat()
             val scale = minOf(
                 (width - padding * 2f) / spanX,
                 (height - padding * 2f) / spanZ
             )
-            val offsetX = (width - spanX * scale) * 0.5f - minXFloat * scale
-            val offsetY = (height - spanZ * scale) * 0.5f + maxZFloat * scale
-
-            fun screenX(point: TrackRoutePoint) = offsetX + point.xMeters.toFloat() * scale
-            fun screenY(point: TrackRoutePoint) = offsetY - point.zMeters.toFloat() * scale
-            fun colourFor(speedKmh: Double): Int = when {
-                speedKmh >= 180.0 -> android.graphics.Color.rgb(35, 190, 100)
-                speedKmh >= 110.0 -> android.graphics.Color.rgb(242, 198, 55)
-                else -> android.graphics.Color.rgb(222, 68, 67)
+            val offsetX = (width - spanX * scale) * 0.5f - minX.toFloat() * scale
+            val offsetY = (height - spanZ * scale) * 0.5f + maxZ.toFloat() * scale
+            fun sx(p: TrackRoutePoint) = offsetX + p.xMeters.toFloat() * scale
+            fun sy(p: TrackRoutePoint) = offsetY - p.zMeters.toFloat() * scale
+            fun colour(speed: Double): Int = when {
+                speed >= 180.0 -> android.graphics.Color.rgb(20, 145, 75)
+                speed >= 110.0 -> android.graphics.Color.rgb(205, 145, 0)
+                else -> android.graphics.Color.rgb(195, 48, 48)
             }
 
-            for (index in points.indices) {
-                val current = points[index]
-                val next = points[(index + 1) % points.size]
-                val x1 = screenX(current)
-                val y1 = screenY(current)
-                val x2 = screenX(next)
-                val y2 = screenY(next)
-                canvas.drawLine(x1, y1, x2, y2, haloPaint)
-                routePaint.color = colourFor(
-                    (current.estimatedSpeedKmh + next.estimatedSpeedKmh) * 0.5
-                )
+            for (index in 0 until points.lastIndex) {
+                val a = points[index]
+                val b = points[index + 1]
+                val x1 = sx(a)
+                val y1 = sy(a)
+                val x2 = sx(b)
+                val y2 = sy(b)
+                canvas.drawLine(x1, y1, x2, y2, outlinePaint)
+                routePaint.color = colour((a.estimatedSpeedKmh + b.estimatedSpeedKmh) * 0.5)
                 canvas.drawLine(x1, y1, x2, y2, routePaint)
             }
-
-            val start = points.first()
-            val startX = screenX(start)
-            val startY = screenY(start)
-            canvas.drawCircle(startX, startY, dp(6).toFloat(), startPaint)
-            canvas.drawCircle(startX, startY, dp(6).toFloat(), startRingPaint)
+            val first = points.first()
+            canvas.drawCircle(sx(first), sy(first), dp(5).toFloat(), startPaint)
+            canvas.drawText("START", sx(first) + dp(7), sy(first) - dp(7), labelPaint)
         }
     }
 
@@ -1057,6 +1066,7 @@ internal class Rr3WorkshopPages(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        routeOverlay.visibility = View.GONE
         box.addView(mapFrame, wrap(top = 5).apply { height = dp(190) })
         val mapStatus = label("Choose a circuit to look for its minimap M3G inside the installed depot.", 10, muted = true)
         box.addView(mapStatus, wrap(top = 5))
@@ -1138,6 +1148,8 @@ internal class Rr3WorkshopPages(
         fun requestMap(preset: TrackPreset) {
             val token = ++mapRequest
             mapImage.setImageDrawable(null)
+            mapImage.visibility = View.VISIBLE
+            routeOverlay.visibility = View.GONE
             routeOverlay.routePoints = emptyList()
             mapStatus.text = "Searching the indexed depot for minimap and AI route data…"
             if (preset.aliases.isEmpty()) {
@@ -1157,9 +1169,12 @@ internal class Rr3WorkshopPages(
                 }
                 activity.runOnUiThread {
                     if (token != mapRequest) return@runOnUiThread
-                    routeOverlay.routePoints = result?.route?.points.orEmpty()
-                    if (bitmap != null) mapImage.setImageBitmap(bitmap)
                     val route = result?.route
+                    routeOverlay.routePoints = route?.points.orEmpty()
+                    val showRouteMap = route != null
+                    routeOverlay.visibility = if (showRouteMap) View.VISIBLE else View.GONE
+                    mapImage.visibility = if (showRouteMap) View.GONE else View.VISIBLE
+                    if (bitmap != null) mapImage.setImageBitmap(bitmap)
                     val ai = result?.aiMetadata
                     when {
                         bitmap == null && route == null -> {
