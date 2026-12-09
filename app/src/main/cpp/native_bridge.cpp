@@ -3885,3 +3885,59 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Track(
         << ",\"country\":" << jsonString(track.country) << '}';
     return toJava(env, out.str());
 }
+
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3TrackMinimap(
+    JNIEnv* env, jobject /* thiz */, jbyteArray input, jint width, jint height) {
+    if (!input || width < 96 || height < 96 || width > 1024 || height > 1024) return nullptr;
+    const jsize length = env->GetArrayLength(input);
+    if (length <= 0 || length > 64 * 1024 * 1024) return nullptr;
+    jbyte* bytes = env->GetByteArrayElements(input, nullptr);
+    if (!bytes) return nullptr;
+
+    try {
+        const auto* begin = reinterpret_cast<const uint8_t*>(bytes);
+        nfsnl::Model model = nfsnl::loadM3g(begin, static_cast<size_t>(length));
+        env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
+        bytes = nullptr;
+        if (!model.valid || model.meshes.empty()) return nullptr;
+
+        nfsnl::RenderView view;
+        nfsnl::frameModel(model, view);
+        // The minimap is a track model, so a near-vertical camera reveals its
+        // plan view. The preview intentionally omits materials and lighting:
+        // it is a legible layout reference, not a photorealistic track render.
+        view.yaw = 0.0f;
+        view.pitch = 1.52f;
+        view.textured = false;
+        view.twoSided = true;
+        view.hideGlow = true;
+        view.sky = false;
+        view.floor = false;
+        view.shadow = false;
+        view.background[0] = 18.0f;
+        view.background[1] = 22.0f;
+        view.background[2] = 28.0f;
+
+        nfsnl::Image rendered;
+        nfsnl::renderModel(model, view, nullptr, width, height, rendered);
+        if (!rendered.ok()) return nullptr;
+        nfsnl::Bytes png = nfsnl::encodePng(rendered);
+        if (png.empty() || png.size() > static_cast<size_t>(std::numeric_limits<jsize>::max()))
+            return nullptr;
+        jbyteArray output = env->NewByteArray(static_cast<jsize>(png.size()));
+        if (!output) return nullptr;
+        env->SetByteArrayRegion(
+            output, 0, static_cast<jsize>(png.size()),
+            reinterpret_cast<const jbyte*>(png.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        return output;
+    } catch (const std::bad_alloc&) {
+        if (bytes) env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
+        return nullptr;
+    } catch (...) {
+        if (bytes) env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
+        return nullptr;
+    }
+}
