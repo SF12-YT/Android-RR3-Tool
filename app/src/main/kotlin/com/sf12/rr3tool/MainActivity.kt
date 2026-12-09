@@ -8329,7 +8329,11 @@ class MainActivity : Activity() {
         else -> "Event type $type"
     }
 
-    private fun showAddCareerEventDialog(seriesId: Int, tierId: Int) {
+    private fun showAddCareerEventDialog(
+        seriesId: Int, tierId: Int, eventId: Int = -1,
+        initialType: Int? = null, initialTrack: String? = null,
+        initialLaps: Int = 0, initialFame: Int = -1, initialReward: Int = -1
+    ) {
         val entry = currentCareerEntry ?: run {
             careerInspectorStatus.text = "The indexed events.dat file is not available for editing."
             return
@@ -8349,6 +8353,7 @@ class MainActivity : Activity() {
             careerAvailableEventTypes.map { "${careerEventTypeLabel(it)} · $it" }
         ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         typeSpinner.adapter = typeAdapter
+        if (initialType != null) typeSpinner.setSelection(careerAvailableEventTypes.indexOf(initialType).coerceAtLeast(0))
         body.addView(text("EVENT TYPE", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
         body.addView(typeSpinner, matchWrap(bottom = 10))
 
@@ -8359,6 +8364,7 @@ class MainActivity : Activity() {
             careerTrackNames
         ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         trackSpinner.adapter = trackAdapter
+        if (initialTrack != null) trackSpinner.setSelection(careerTrackNames.indexOf(initialTrack).coerceAtLeast(0))
         body.addView(text("TRACK", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
         body.addView(trackSpinner, matchWrap(bottom = 10))
 
@@ -8367,20 +8373,20 @@ class MainActivity : Activity() {
             matchWrap(bottom = 8)
         )
         body.addView(text("LAPS", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
-        val lapsInput = editBox("0 = keep template", "0", numeric = true)
+        val lapsInput = editBox("0 = keep template", initialLaps.toString(), numeric = true)
         body.addView(lapsInput, matchWrap(bottom = 8))
         body.addView(text("FAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
-        val fameInput = editBox("-1 = keep template", "-1", numeric = true)
+        val fameInput = editBox("-1 = keep template", initialFame.toString(), numeric = true)
         body.addView(fameInput, matchWrap(bottom = 8))
         body.addView(text("REWARD", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
-        val rewardInput = editBox("-1 = keep template", "-1", numeric = true)
+        val rewardInput = editBox("-1 = keep template", initialReward.toString(), numeric = true)
         body.addView(rewardInput, matchWrap(bottom = 8))
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Add event to tier $tierId")
+            .setTitle(if (eventId >= 0) "Modify event $eventId" else "Add event to tier $tierId")
             .setView(ScrollView(this).apply { addView(body) })
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Add event", null)
+            .setPositiveButton(if (eventId >= 0) "Save changes" else "Add event", null)
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -8398,7 +8404,7 @@ class MainActivity : Activity() {
                     else -> {
                         dialog.dismiss()
                         runCareerEventPackage(
-                            entry, seriesId, tierId, eventId = -1,
+                            entry, seriesId, tierId, eventId = eventId,
                             eventType = type, track = track,
                             laps = laps, fame = fame, reward = reward
                         )
@@ -8418,13 +8424,33 @@ class MainActivity : Activity() {
                     "Only this event record will be removed. The series and its other events will remain."
             )
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove event") { _, _ ->
-                runCareerEventPackage(
-                    entry, seriesId, tierId, eventId = eventId,
-                    eventType = 0, track = "", laps = 0, fame = -1, reward = -1
-                )
+            .setPositiveButton("Continue") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Confirm event deletion")
+                    .setMessage("This permanently removes this event record from the rebuilt events.dat. This cannot be undone from the editor. Continue?")
+                    .setNegativeButton("Keep event", null)
+                    .setPositiveButton("Delete permanently") { _, _ ->
+                        runCareerEventPackage(
+                            entry, seriesId, tierId, eventId = eventId,
+                            eventType = 0, track = "", laps = 0, fame = -1, reward = -1
+                        )
+                    }
+                    .show()
             }
             .show()
+    }
+
+    private fun showModifyCareerEventDialog(seriesId: Int, tierId: Int, event: JSONObject) {
+        showAddCareerEventDialog(
+            seriesId = seriesId,
+            tierId = tierId,
+            eventId = event.optInt("id", -1),
+            initialType = event.optInt("type"),
+            initialTrack = event.optString("track"),
+            initialLaps = event.optInt("laps"),
+            initialFame = event.optInt("fame", -1),
+            initialReward = event.optInt("reward", -1)
+        )
     }
 
     private fun runCareerEventPackage(
@@ -8448,8 +8474,11 @@ class MainActivity : Activity() {
             return
         }
         careerPackageWriteInProgress = true
-        careerInspectorStatus.text = if (eventId >= 0) "Preparing to remove event $eventId…" else
-            "Preparing the new event for tier $tierId…"
+        careerInspectorStatus.text = when {
+            eventId >= 0 && track.isBlank() -> "Preparing to remove event $eventId…"
+            eventId >= 0 -> "Preparing changes to event $eventId…"
+            else -> "Preparing the new event for tier $tierId…"
+        }
         Thread {
             var workspace: File? = null
             val output = newCacheFile("rr3-career-event-output")
@@ -9597,6 +9626,12 @@ class MainActivity : Activity() {
                                 matchWrap(top = 3)
                             )
                             if (currentCareerEntry != null && eventId >= 0) {
+                                eventRow.addView(
+                                    compactActionButton("Modify event") {
+                                        showModifyCareerEventDialog(seriesId, tierId, event)
+                                    },
+                                    matchWrap(top = 6)
+                                )
                                 eventRow.addView(
                                     compactActionButton("Remove event") {
                                         confirmRemoveCareerEvent(seriesId, tierId, eventId, eventTrack)
