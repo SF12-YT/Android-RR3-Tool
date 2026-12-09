@@ -599,9 +599,34 @@ internal class Rr3WorkshopPages(
         return VehicleTimeProfile(acceleration, braking, gearChanges)
     }
 
+    private fun nextVehicleAGraphColor(): Int {
+        // Keep Vehicle A vivid and clearly separate from Vehicle B's blue.
+        // Avoid repeating the previous selection so a fresh graph gets a new colour.
+        val palette = intArrayOf(
+            android.graphics.Color.rgb(255, 112, 67),  // coral
+            android.graphics.Color.rgb(0, 150, 136),   // teal
+            android.graphics.Color.rgb(171, 71, 188),  // violet
+            android.graphics.Color.rgb(236, 64, 122),  // pink
+            android.graphics.Color.rgb(124, 179, 66),  // green
+            android.graphics.Color.rgb(251, 140, 0),   // orange
+            android.graphics.Color.rgb(198, 40, 40),   // red
+            android.graphics.Color.rgb(121, 85, 72),   // brown
+            android.graphics.Color.rgb(173, 20, 87),   // magenta
+            android.graphics.Color.rgb(0, 137, 123)    // deep teal
+        )
+        val preferences = activity.getSharedPreferences("rr3_tool", 0)
+        val previous = preferences.getInt("vehicle_a_graph_color", 0)
+        val candidates = palette.filter { it != previous && it != UiPalette.accent }
+        val chosen = candidates.random()
+        preferences.edit().putInt("vehicle_a_graph_color", chosen).apply()
+        return chosen
+    }
+
     private fun renderPerformanceGraph(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
         val profileA = vehicleTimeProfile(a)
         val profileB = b?.let(::vehicleTimeProfile)
+        val vehicleAColor = nextVehicleAGraphColor()
+        val vehicleBColor = UiPalette.accent
         val graphCard = card(
             parent,
             "Performance graph · speed vs time",
@@ -631,7 +656,7 @@ internal class Rr3WorkshopPages(
                     wrap(top = 6)
                 )
             } else {
-                graphContainer.addView(speedTimeGraph(curves), wrap())
+                graphContainer.addView(speedTimeGraph(curves, vehicleAColor, vehicleBColor), wrap())
             }
         }
 
@@ -674,7 +699,11 @@ internal class Rr3WorkshopPages(
         render()
     }
 
-    private fun speedTimeGraph(curves: List<SpeedTimeCurve>): View = object : View(activity) {
+    private fun speedTimeGraph(
+        curves: List<SpeedTimeCurve>,
+        vehicleAColor: Int,
+        vehicleBColor: Int
+    ): View = object : View(activity) {
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = UiPalette.outline
             strokeWidth = dp(1).toFloat()
@@ -684,21 +713,21 @@ internal class Rr3WorkshopPages(
             textSize = dp(9).toFloat()
         }
         private val lineA = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiPalette.primary
+            color = vehicleAColor
             style = Paint.Style.STROKE
             strokeWidth = dp(3).toFloat()
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         private val lineB = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiPalette.accent
+            color = vehicleBColor
             style = Paint.Style.STROKE
             strokeWidth = dp(3).toFloat()
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.primary }
-        private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.accent }
+        private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vehicleAColor }
+        private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vehicleBColor }
 
         init {
             minimumHeight = dp(265)
