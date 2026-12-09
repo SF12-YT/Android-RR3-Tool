@@ -9251,7 +9251,7 @@ class MainActivity : Activity() {
             }
         }
 
-        fun <T> setOptions(
+        fun setOptions(
             spinner: Spinner,
             labels: List<String>,
             onSelected: (Int) -> Unit
@@ -9377,8 +9377,13 @@ class MainActivity : Activity() {
                             }
                             card.addView(loadButton, matchWrap(top = 5))
                         }
+                        if (tiers.isEmpty()) {
+                            selectedTierContainer.removeAllViews()
+                            careerInspectorStatus.text = "This series has no tier records."
+                        }
                     }
                     if (seriesItems.isEmpty()) {
+                        setOptions(tierSpinner, emptyList()) {}
                         selectedTierContainer.removeAllViews()
                         careerInspectorStatus.text = "No series are linked to this season or variant."
                     }
