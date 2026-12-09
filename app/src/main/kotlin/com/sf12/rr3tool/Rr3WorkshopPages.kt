@@ -1606,20 +1606,25 @@ internal class Rr3WorkshopPages(
         }
         val speedColumn = column()
         speedColumn.addView(label("CURRENT SPEED", 9, muted = true, bold = true), wrap(bottom = 1))
-        val speedValue = label("—", 28, bold = true)
+        val speedValue = label("—", 21, bold = true)
         speedColumn.addView(speedValue, wrap())
         speedColumn.addView(label("km/h", 10, muted = true), wrap())
-        speedAndGs.addView(speedColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f))
-        val gColumn = column().apply { gravity = Gravity.END }
-        val longitudinalGValue = label("LONGITUDINAL  — G", 11, bold = true)
-        val lateralGValue = label("LATERAL  — G", 11, bold = true)
-        gColumn.addView(longitudinalGValue, wrap(bottom = 5))
-        gColumn.addView(lateralGValue, wrap())
-        speedAndGs.addView(gColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
-        telemetryCard.addView(speedAndGs, wrap(top = 10))
+        speedAndGs.addView(speedColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f))
+        val gColumn = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        gColumn.addView(label("G-FORCE", 9, muted = true, bold = true), wrap(bottom = 1))
+        val gForceMeter = TrackGForceMeterView()
+        gColumn.addView(gForceMeter, wrap())
+        val gForceReadout = label("LONG +0.00 G   LAT +0.00 G", 9, muted = true)
+        gColumn.addView(gForceReadout, wrap(top = 1))
+        speedAndGs.addView(gColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+        telemetryCard.addView(speedAndGs, wrap(top = 8))
 
         val lapTimeLabel = label("LAP TIME  — / —", 10, muted = true)
         telemetryCard.addView(lapTimeLabel, wrap(top = 8))
+        val deltaLabel = label("A  +0.00 s   ·   B  —", 11, bold = true).apply {
+            setTextColor(android.graphics.Color.rgb(190, 115, 255))
+        }
+        telemetryCard.addView(deltaLabel, wrap(top = 3))
         val playbackSeekBar = SeekBar(activity).apply {
             max = 1000
             progress = 0
