@@ -24,6 +24,6 @@ internal object Rr3BackgroundExecutor {
     )
 
     fun execute(task: () -> Unit) {
-        executor.execute(task)
+        executor.execute { task() }
     }
 }
