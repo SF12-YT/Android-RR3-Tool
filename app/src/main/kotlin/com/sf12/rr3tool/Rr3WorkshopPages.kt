@@ -1257,7 +1257,7 @@ internal class Rr3WorkshopPages(
             }
             val plotLeft = dp(43).toFloat()
             val plotRight = (width - dp(8)).toFloat()
-            val plotTop = dp(35).toFloat()
+            val plotTop = dp(49).toFloat()
             val plotBottom = height - dp(23).toFloat()
             val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
             val plotHeight = (plotBottom - plotTop).coerceAtLeast(1f)
@@ -1448,9 +1448,9 @@ internal class Rr3WorkshopPages(
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), 0f,
                     intArrayOf(
-                        android.graphics.Color.rgb(235, 45, 45),
+                        android.graphics.Color.rgb(0, 210, 95),
                         android.graphics.Color.rgb(255, 220, 0),
-                        android.graphics.Color.rgb(0, 210, 95)
+                        android.graphics.Color.rgb(235, 45, 45)
                     ),
                     null,
                     Shader.TileMode.CLAMP
@@ -1797,6 +1797,11 @@ internal class Rr3WorkshopPages(
                 deltaLabel.text = "DELTA  —"
                 deltaLabel.setTextColor(UiPalette.textMuted)
             }
+            graphView.currentTimeSeconds = if (graphVehicleSpinner.selectedItemPosition == 1 &&
+                comparisonLap != null
+            ) {
+                timeAtDistance(comparisonLap, distanceAtTime(lap, simulationTime))
+            } else simulationTime
             if (!userSeeking) {
                 playbackSeekBar.progress = (simulationTime / lap.totalSeconds * playbackSeekBar.max)
                     .toInt().coerceIn(0, playbackSeekBar.max)
