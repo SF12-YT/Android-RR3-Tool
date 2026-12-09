@@ -9343,7 +9343,6 @@ class MainActivity : Activity() {
     }
     private fun renderCareerPathSelector(
         menu: org.json.JSONArray?,
-        seriesByReference: Map<Int, JSONObject>,
         seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
@@ -9608,7 +9607,6 @@ class MainActivity : Activity() {
         node: JSONObject,
         depth: Int,
         target: LinearLayout,
-        seriesByReference: Map<Int, JSONObject>,
         seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
@@ -9739,14 +9737,11 @@ class MainActivity : Activity() {
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         val menu = payload.optJSONArray("menu")
         val menuSeries = payload.optJSONArray("series")
-        // Page/list links use the zero-based array index; hub cards use
-        // the RR3 series ID. Keep the two namespaces separate.
-        val menuSeriesByReference = linkedMapOf<Int, JSONObject>()
+        // Every career menu page, hub list and card points to the series'
+        // internal RR3 ID. Never use the series array position as a fallback.
         val menuSeriesById = linkedMapOf<Int, JSONObject>()
         for (index in 0 until (menuSeries?.length() ?: 0)) {
             val item = menuSeries?.optJSONObject(index) ?: continue
-            val reference = item.optInt("index", index)
-            menuSeriesByReference[reference] = item
             val id = item.optInt("id", -1)
             if (id >= 0) menuSeriesById[id] = item
         }
@@ -9755,7 +9750,7 @@ class MainActivity : Activity() {
             .mapNotNull { menuTiers?.optJSONObject(it) }
             .groupBy { it.optInt("seriesId", -1) }
         if ((menu?.length() ?: 0) > 0) {
-            renderCareerPathSelector(menu, menuSeriesByReference, menuSeriesById, menuTiersBySeriesId)
+            renderCareerPathSelector(menu, menuSeriesById, menuTiersBySeriesId)
             careerDetailsContainer.addView(
                 text("IN-GAME MENU HIERARCHY", 11, UiPalette.accent, bold = true),
                 matchWrap(bottom = 7)
@@ -9772,7 +9767,7 @@ class MainActivity : Activity() {
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
                     nodes?.optJSONObject(nodeIndex)?.let {
-                    renderCareerMenuNode(it, 0, groupCard, menuSeriesByReference, menuSeriesById, menuTiersBySeriesId)
+                    renderCareerMenuNode(it, 0, groupCard, menuSeriesById, menuTiersBySeriesId)
                 }
                 }
             }
