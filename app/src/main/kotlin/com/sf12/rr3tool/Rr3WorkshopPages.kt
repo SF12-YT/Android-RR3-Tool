@@ -1702,7 +1702,10 @@ internal class Rr3WorkshopPages(
         var telemetryGearShiftSpeedsMphB: List<Double> = emptyList()
         var telemetryShiftRpm: Double = 0.0
         var telemetryShiftRpmB: Double = 0.0
-        var corneringUtilization = 1.0
+        // Normal replay keeps a small tyre-load reserve. The optimiser can
+        // progressively use that reserve up to the validated grip envelope.
+        val baselineCorneringUtilization = 0.90
+        var corneringUtilization = baselineCorneringUtilization
         var speedLimitFraction = 1.0
         var simulationTime = 0.0
         var playbackRunning = false
@@ -1998,7 +2001,8 @@ internal class Rr3WorkshopPages(
                         speedLimitFraction = speedLimitFraction,
                         gripG = gripB,
                         gearShiftSpeedsMph = telemetryGearShiftSpeedsMphB,
-                        shiftRpm = telemetryShiftRpmB
+                        shiftRpm = telemetryShiftRpmB,
+                        corneringUtilization = baselineCorneringUtilization
                     )
                 } else null
                 refreshGraphSamples()
@@ -2026,7 +2030,7 @@ internal class Rr3WorkshopPages(
             telemetryGearShiftSpeedsMphB = emptyList()
             telemetryShiftRpm = 0.0
             telemetryShiftRpmB = 0.0
-            corneringUtilization = 1.0
+            corneringUtilization = baselineCorneringUtilization
             speedLimitFraction = 1.0
             speedLimitSeekBar.progress = 50
             speedLimitLabel.text = "VEHICLE SPEED LIMIT · 100%  (adjust while paused)"
@@ -2104,7 +2108,8 @@ internal class Rr3WorkshopPages(
                             speedLimitFraction = speedLimitFraction,
                             gripG = vehicleGrip,
                             gearShiftSpeedsMph = gearShifts,
-                            shiftRpm = shiftRpm
+                            shiftRpm = shiftRpm,
+                            corneringUtilization = baselineCorneringUtilization
                         )
                     } else null
                 }
@@ -2117,7 +2122,8 @@ internal class Rr3WorkshopPages(
                             speedLimitFraction = speedLimitFraction,
                             gripG = vehicleGripB,
                             gearShiftSpeedsMph = gearShiftsB,
-                            shiftRpm = shiftRpmB
+                            shiftRpm = shiftRpmB,
+                            corneringUtilization = baselineCorneringUtilization
                         )
                     } else null
                 }
@@ -2166,7 +2172,7 @@ internal class Rr3WorkshopPages(
                         telemetryShiftRpmB = shiftRpmB
                         telemetryLap = lap
                         telemetryLapB = lapB
-                        corneringUtilization = 1.0
+                        corneringUtilization = baselineCorneringUtilization
                         refreshGraphSamples()
                         if (lap != null) {
                             playButton.isEnabled = true
