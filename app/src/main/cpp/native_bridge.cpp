@@ -2819,6 +2819,98 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
     std::sort(eventTypes.begin(), eventTypes.end());
     eventTypes.erase(std::unique(eventTypes.begin(), eventTypes.end()), eventTypes.end());
     out << "],\"menu\":[";
+    auto appendHub = [&](const nfsnl::Bytes& bytes) {
+        size_t offset = 0;
+        bool valid = true;
+        auto readU32 = [&]() -> uint32_t {
+            if (!valid || offset + 4 > bytes.size()) { valid = false; return 0; }
+            uint32_t value = (uint32_t)bytes[offset] |
+                ((uint32_t)bytes[offset + 1] << 8) |
+                ((uint32_t)bytes[offset + 2] << 16) |
+                ((uint32_t)bytes[offset + 3] << 24);
+            offset += 4;
+            return value;
+        };
+        auto readI32 = [&]() -> int32_t { return (int32_t)readU32(); };
+        auto readU8 = [&]() -> uint8_t {
+            if (!valid || offset >= bytes.size()) { valid = false; return 0; }
+            return bytes[offset++];
+        };
+        auto readCount = [&]() -> uint32_t {
+            int32_t value = readI32();
+            if (!valid || value < 0 || value > 1000000) { valid = false; return 0; }
+            return (uint32_t)value;
+        };
+        auto readString = [&]() -> std::string {
+            uint32_t length = readU32();
+            if (!valid || length > 0x800 || length > bytes.size() - offset) {
+                valid = false;
+                return {};
+            }
+            std::string value(reinterpret_cast<const char*>(bytes.data() + offset), length);
+            offset += length;
+            return value;
+        };
+
+        int32_t hubSeriesId = readI32();
+        std::vector<std::vector<int32_t>> lists(3);
+        for (auto& list : lists) {
+            uint32_t count = readCount();
+            for (uint32_t i = 0; i < count && valid; ++i) list.push_back(readI32());
+        }
+        readI32();
+        for (int i = 0; i < 5 && valid; ++i) readString();
+        readU8();
+        readI32();
+        for (int i = 0; i < 14 && valid; ++i) readString();
+
+        struct HubCard {
+            int32_t seriesId;
+            std::string image;
+            std::string titleKey;
+            std::string descriptionKey;
+        };
+        std::vector<HubCard> cards;
+        uint32_t cardCount = readCount();
+        for (uint32_t i = 0; i < cardCount && valid; ++i) {
+            HubCard card{};
+            card.seriesId = readI32();
+            std::vector<std::string> fields;
+            for (int k = 0; k < 5 && valid; ++k) fields.push_back(readString());
+            readI32();
+            readString();
+            if (fields.size() == 5) {
+                card.image = fields[0];
+                card.titleKey = fields[1];
+                card.descriptionKey = fields[2];
+                cards.push_back(std::move(card));
+            }
+        }
+        if (!valid) {
+            out << "{\"parseError\":true}";
+            return;
+        }
+        out << "{\"seriesId\":" << hubSeriesId << ",\"seriesLists\":[";
+        for (size_t i = 0; i < lists.size(); ++i) {
+            if (i) out << ',';
+            out << '[';
+            for (size_t j = 0; j < lists[i].size(); ++j) {
+                if (j) out << ',';
+                out << lists[i][j];
+            }
+            out << ']';
+        }
+        out << "],\"cards\":[";
+        for (size_t i = 0; i < cards.size(); ++i) {
+            if (i) out << ',';
+            const auto& card = cards[i];
+            out << "{\"seriesId\":" << card.seriesId
+                << ",\"image\":" << jsonString(card.image)
+                << ",\"titleKey\":" << jsonString(card.titleKey)
+                << ",\"descriptionKey\":" << jsonString(card.descriptionKey) << '}';
+        }
+        out << "]}";
+    };
     std::function<void(const nfsnl::Rr3GroupNode&)> appendNode;
     appendNode = [&](const nfsnl::Rr3GroupNode& node) {
         out << "{\"type\":" << node.type
@@ -2835,7 +2927,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
             }
             out << ']';
         }
-        out << "],\"children\":[";
+        out << "],\"hub\":";
+        if (node.type == 2 && !node.type2.empty()) appendHub(node.type2);
+        else out << "null";
+        out << ",\"children\":[";
         for (size_t c = 0; c < node.children.size(); ++c) {
             if (c) out << ',';
             appendNode(node.children[c]);
