@@ -2154,26 +2154,33 @@ internal class Rr3WorkshopPages(
             sectorLastEvaluatedTime = 0.0
             sectorCalloutGeneration++
             routeOverlay.clearSectorCallout()
-            if (lap == null || lap.samples.size < 2) {
-                routeOverlay.sectorBoundaryDistances = emptyList()
-                return
-            }
-            val startDistance = lap.samples.first().distanceMeters
-            val endDistance = lap.samples.last().distanceMeters
+
+            // Sector map cuts come from the route itself, so they remain visible
+            // even when this vehicle lacks enough data to simulate a timed lap.
+            val routePoints = telemetryBaseRoute?.points.orEmpty()
+            val startDistance = lap?.samples?.firstOrNull()?.distanceMeters
+                ?: routePoints.firstOrNull()?.distanceMeters
+                ?: run {
+                    routeOverlay.sectorBoundaryDistances = emptyList()
+                    return
+                }
+            val endDistance = lap?.samples?.lastOrNull()?.distanceMeters
+                ?: routePoints.lastOrNull()?.distanceMeters
+                ?: run {
+                    routeOverlay.sectorBoundaryDistances = emptyList()
+                    return
+                }
             val span = endDistance - startDistance
             if (!span.isFinite() || span <= 1.0) {
                 routeOverlay.sectorBoundaryDistances = emptyList()
                 return
             }
-            sectorSplitDistances = listOf(
-                startDistance + span / 3.0,
-                startDistance + span * 2.0 / 3.0,
-                endDistance
-            )
+            val mapCuts = listOf(startDistance + span / 3.0, startDistance + span * 2.0 / 3.0)
+            routeOverlay.sectorBoundaryDistances = mapCuts
+            if (lap == null || lap.samples.size < 2) return
+
+            sectorSplitDistances = mapCuts + endDistance
             sectorSplitTimes = sectorSplitDistances.map { timeAtDistance(lap, it) }
-            // Only the first two boundaries need their own map ticks; the
-            // finish line is already identified by START.
-            routeOverlay.sectorBoundaryDistances = sectorSplitDistances.take(2)
         }
 
         fun refreshGraphSamples() {
@@ -2641,7 +2648,7 @@ internal class Rr3WorkshopPages(
                         append(route.points.size)
                         append(" AI points · ")
                         append(String.format(Locale.ROOT, "%.3f km", route.lengthMeters / 1000.0))
-                        append(" · S1–S3 equal-distance sectors")
+                        append(" · provisional equal-distance S1–S3 splits")
                         append(" · A grip ")
                         append(String.format(Locale.ROOT, "%.3f G", vehicleGrip))
                         if (ai != null) {
