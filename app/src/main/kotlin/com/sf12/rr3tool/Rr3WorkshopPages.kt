@@ -2037,6 +2037,9 @@ internal class Rr3WorkshopPages(
             playButton.text = "Play simulated lap"
             playButton.isEnabled = false
             playButton.alpha = 0.55f
+            optimiseButton.isEnabled = false
+            optimiseButton.alpha = 0.55f
+            optimisationStatus.text = "Deterministic grip-envelope search · no neural networks."
             playbackSeekBar.isEnabled = false
             speedLimitSeekBar.isEnabled = false
         }
@@ -2167,12 +2170,16 @@ internal class Rr3WorkshopPages(
                         if (lap != null) {
                             playButton.isEnabled = true
                             playButton.alpha = 1f
+                            optimiseButton.isEnabled = true
+                            optimiseButton.alpha = 1f
                             playbackSeekBar.isEnabled = true
                             speedLimitSeekBar.isEnabled = true
                             updateTelemetryAt(0.0)
                         } else {
                             playButton.isEnabled = false
                             playButton.alpha = 0.55f
+                            optimiseButton.isEnabled = false
+                            optimiseButton.alpha = 0.55f
                             playbackSeekBar.isEnabled = false
                             speedLimitSeekBar.isEnabled = false
                         }
