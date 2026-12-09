@@ -421,7 +421,8 @@ internal class Rr3WorkshopPages(
     private data class TrackPreset(
         val name: String,
         val distanceKm: Double,
-        val aliases: List<String>
+        val aliases: List<String>,
+        val variants: List<TrackVariant> = emptyList()
     )
 
     private data class TrackVariant(
@@ -443,42 +444,57 @@ internal class Rr3WorkshopPages(
     private fun normalizedTrackKey(value: String): String =
         value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
 
+    private fun inspectTrackVariant(entry: GameDataFile): TrackVariant? = runCatching {
+        val info = JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
+        if (!info.optBoolean("ok")) return@runCatching null
+
+        val name = info.optString("name").ifBlank {
+            entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
+        }
+        val folder = info.optString("folder").replace('\\\\', '/').trim('/')
+        if (folder.isBlank()) return@runCatching null
+        val assetFile = info.optString("file")
+        val time = info.optString("time").ifBlank {
+            entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
+        }
+        val layout = info.optString("layout")
+        val display = listOf(name, time, layout)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+        TrackVariant(display, entry.relativePath, name, folder, assetFile, time, layout)
+    }.getOrNull()
+
+    private fun discoverTrackCatalog(): List<TrackVariant> =
+        indexedFiles()
+            .filter { Rr3TrackAssetPathRules.isTrackDataCatalogAsset(it.relativePath) }
+            .mapNotNull(::inspectTrackVariant)
+            .distinctBy { it.trackDataPath.lowercase(Locale.ROOT) }
+            .sortedWith(compareBy<TrackVariant>(
+                { it.trackName.lowercase(Locale.ROOT) },
+                { it.time.lowercase(Locale.ROOT) },
+                { it.layout.lowercase(Locale.ROOT) },
+                { it.trackDataPath.lowercase(Locale.ROOT) }
+            ))
+
     private fun discoverTrackVariants(preset: TrackPreset): List<TrackVariant> {
         if (preset.aliases.isEmpty()) return emptyList()
+        if (preset.variants.isNotEmpty()) return preset.variants
+
         val aliases = preset.aliases.map(::normalizedTrackKey).filter { it.length >= 3 }
-        val entries = indexedFiles().filter { entry ->
-            val path = entry.relativePath.replace('\\', '/')
-            path.startsWith("tracks/data/", ignoreCase = true) &&
-                path.endsWith(".bin.nct", ignoreCase = true)
-        }
-        return entries.mapNotNull { entry ->
-            val info = runCatching {
-                JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
-            }.getOrNull() ?: return@mapNotNull null
-            if (!info.optBoolean("ok")) return@mapNotNull null
-
-            val name = info.optString("name").ifBlank { preset.name }
-            val folder = info.optString("folder").replace('\\', '/').trim('/')
-            if (folder.isBlank()) return@mapNotNull null
-            val assetFile = info.optString("file")
-            val time = info.optString("time").ifBlank {
-                entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
+        return indexedFiles()
+            .filter { Rr3TrackAssetPathRules.isTrackDataCatalogAsset(it.relativePath) }
+            .mapNotNull(::inspectTrackVariant)
+            .filter { variant ->
+                val identity = normalizedTrackKey(
+                    listOf(
+                        variant.trackDataPath, variant.trackName, variant.folder,
+                        variant.assetFile, variant.time, variant.layout
+                    ).joinToString(" ")
+                )
+                aliases.any { identity.contains(it) }
             }
-            val layout = info.optString("layout")
-            // RR3's native metadata is authoritative; don't assume the circuit
-            // name must also appear in the depot filename.
-            val identity = normalizedTrackKey(
-                listOf(entry.relativePath, name, folder, assetFile, time, layout)
-                    .joinToString(" ")
-            )
-            if (aliases.none { identity.contains(it) }) return@mapNotNull null
-
-            val display = listOf(name, time, layout)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(" · ")
-            TrackVariant(display, entry.relativePath, name, folder, assetFile, time, layout)
-        }.distinctBy { it.trackDataPath.lowercase(Locale.ROOT) }
+            .distinctBy { it.trackDataPath.lowercase(Locale.ROOT) }
             .sortedWith(compareBy<TrackVariant>(
                 { it.trackName.lowercase(Locale.ROOT) },
                 { it.time.lowercase(Locale.ROOT) },
@@ -1403,7 +1419,7 @@ internal class Rr3WorkshopPages(
     }
 
     private fun renderTrackTimeSimulator(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
-        val presets = listOf(
+        var presets = mutableListOf(
             TrackPreset("Mount Panorama", 6.213, listOf("bathurst", "mount_panorama")),
             TrackPreset("Spa-Francorchamps", 7.004, listOf("spa")),
             TrackPreset("Suzuka", 5.807, listOf("suzuka")),
@@ -1420,14 +1436,27 @@ internal class Rr3WorkshopPages(
             "An idealised acceleration → braking → cruise integral. It uses each car's calibrated power/weight/grip curve and stored 60–0 distance. Corner speed and telemetry are modelled estimates, not recorded RR3 telemetry."
         )
         val trackSpinner = Spinner(activity)
-        val adapter = ArrayAdapter(
+        val trackAdapter = ArrayAdapter(
             activity,
             android.R.layout.simple_spinner_item,
             presets.map { it.name }
         ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        trackSpinner.adapter = adapter
+        trackSpinner.adapter = trackAdapter
+        var refreshTrackCatalogAction: (() -> Unit)? = null
         box.addView(label("TRACK", 10, muted = true, bold = true), wrap(top = 9))
-        box.addView(trackSpinner, wrap(top = 3))
+        val trackControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        trackControls.addView(trackSpinner, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { marginEnd = dp(6) })
+        trackControls.addView(compactButton("Scan tracks") {
+            refreshTrackCatalogAction?.invoke()
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        box.addView(trackControls, wrap(top = 3))
         val distanceInput = input("Track length in kilometres", "6.213")
         distanceInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER or
             android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -2290,6 +2319,72 @@ internal class Rr3WorkshopPages(
             }.start()
         }
 
+        refreshTrackCatalogAction = {
+            val previousName = presets.getOrNull(trackSpinner.selectedItemPosition)?.name
+            mapStatus.text = "Scanning Tracks/data for all RR3 circuits…"
+            Thread {
+                val catalog = runCatching { discoverTrackCatalog() }.getOrDefault(emptyList())
+                activity.runOnUiThread {
+                    val knownPresets = presets.filter { it.aliases.isNotEmpty() }
+                    val customPreset = presets.firstOrNull { it.aliases.isEmpty() }
+                        ?: TrackPreset("Custom distance", 5.000, emptyList())
+                    fun matches(preset: TrackPreset, variant: TrackVariant): Boolean {
+                        val identity = normalizedTrackKey(
+                            listOf(
+                                variant.trackDataPath, variant.trackName, variant.folder,
+                                variant.assetFile, variant.time, variant.layout
+                            ).joinToString(" ")
+                        )
+                        return preset.aliases.map(::normalizedTrackKey)
+                            .filter { it.length >= 3 }
+                            .any { identity.contains(it) }
+                    }
+                    val refreshedKnown = knownPresets.map { preset ->
+                        preset.copy(variants = catalog.filter { matches(preset, it) })
+                    }
+                    val dynamicPresets = catalog
+                        .groupBy { normalizedTrackKey(it.trackName) }
+                        .values
+                        .mapNotNull { variants ->
+                            val firstVariant = variants.firstOrNull() ?: return@mapNotNull null
+                            if (refreshedKnown.any { known -> variants.any { matches(known, it) } }) {
+                                return@mapNotNull null
+                            }
+                            val folderAlias = firstVariant.folder.substringAfterLast('/')
+                            val aliases = listOf(firstVariant.trackName, folderAlias)
+                                .filter { normalizedTrackKey(it).length >= 3 }
+                                .distinct()
+                            TrackPreset(
+                                name = firstVariant.trackName,
+                                distanceKm = 5.000,
+                                aliases = aliases,
+                                variants = variants
+                            )
+                        }
+                        .distinctBy { normalizedTrackKey(it.name) }
+                        .sortedBy { it.name.lowercase(Locale.ROOT) }
+
+                    presets = (refreshedKnown + dynamicPresets + customPreset).toMutableList()
+                    trackAdapter.clear()
+                    trackAdapter.addAll(presets.map { it.name })
+                    trackAdapter.notifyDataSetChanged()
+
+                    val selectedIndex = presets.indexOfFirst { it.name == previousName }
+                        .takeIf { it >= 0 } ?: 0
+                    trackSpinner.setSelection(selectedIndex, false)
+                    if (catalog.isEmpty()) {
+                        mapStatus.text = "No readable Tracks/data/*.bin.nct records found. Re-index the depot, then scan again."
+                    } else {
+                        mapStatus.text = "Found ${catalog.size} track records across ${presets.size - 1} circuits."
+                        val selectedPreset = presets.getOrNull(selectedIndex)
+                        if (selectedPreset != null) {
+                            distanceInput.setText(String.format(Locale.ROOT, "%.3f", selectedPreset.distanceKm))
+                            loadVariants(selectedPreset)
+                        }
+                    }
+                }
+            }.start()
+        }
         refreshLayoutsAction = {
             val preset = presets.getOrNull(trackSpinner.selectedItemPosition)
             if (preset != null) loadVariants(preset)
@@ -2334,6 +2429,7 @@ internal class Rr3WorkshopPages(
             }
         })
         updateEstimate()
+        refreshTrackCatalogAction?.invoke()
     }
 
     private fun liveryStudio(): View {
