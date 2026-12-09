@@ -24,6 +24,7 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.AtomicFile
 import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
@@ -2113,6 +2114,7 @@ class MainActivity : Activity() {
             fileArray.put(item)
         }
         root.put("files", fileArray)
+            .put("fileCount", files.size)
         val carArray = org.json.JSONArray()
         for (car in cars) {
             carArray.put(
@@ -2125,15 +2127,16 @@ class MainActivity : Activity() {
             )
         }
         root.put("cars", carArray)
-        val temporary = File(filesDir, "rr3_depot_index.json.tmp")
-        temporary.writeText(root.toString(), Charsets.UTF_8)
-        if (rr3IndexCacheFile.exists() && !rr3IndexCacheFile.delete()) {
-            temporary.delete()
-            throw IllegalStateException("Could not replace the previous depot index cache.")
-        }
-        if (!temporary.renameTo(rr3IndexCacheFile)) {
-            temporary.delete()
-            throw IllegalStateException("Could not save the depot index cache.")
+            .put("carCount", cars.size)
+        val atomicFile = AtomicFile(rr3IndexCacheFile)
+        val output = atomicFile.startWrite()
+        try {
+            output.write(root.toString().toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+            atomicFile.finishWrite(output)
+        } catch (error: Throwable) {
+            runCatching { atomicFile.failWrite(output) }
+            throw error
         }
     }
 
@@ -2154,6 +2157,9 @@ class MainActivity : Activity() {
             }
 
             val fileArray = cached.optJSONArray("files") ?: return false
+            if (fileArray.length() == 0 ||
+                cached.optInt("fileCount", fileArray.length()) != fileArray.length()
+            ) return false
             val restoredFiles = ArrayList<GameDataFile>(fileArray.length())
             for (index in 0 until fileArray.length()) {
                 val item = fileArray.optJSONObject(index) ?: continue
@@ -2173,20 +2179,23 @@ class MainActivity : Activity() {
                         name = name,
                         relativePath = relativePath,
                         uri = documentUri,
-                        sizeBytes = if (isSaf) item.optLong("sizeBytes", -1L) else -1L,
+                        // File size is required by Quick Re-index for every backend.
+                        // Dropping root/Shizuku sizes made every restored file look changed.
+                        sizeBytes = item.optLong("sizeBytes", -1L),
                         rootPath = absolutePath,
                         depotRootPath = if (isSaf) null else rootPath,
                         isShizuku = backend == "shizuku"
                     )
                 )
             }
-            if (restoredFiles.isEmpty()) return false
+            if (restoredFiles.isEmpty() || restoredFiles.size != fileArray.length()) return false
             val cardesc = restoredFiles.firstOrNull {
                 it.relativePath.replace('\\', '/').equals(
                     "vehicles/data/cardesc.list.nct", ignoreCase = true
                 )
             } ?: return false
             val carArray = cached.optJSONArray("cars") ?: org.json.JSONArray()
+            if (cached.optInt("carCount", carArray.length()) != carArray.length()) return false
             val restoredCars = ArrayList<Rr3IndexedCar>(carArray.length())
             for (index in 0 until carArray.length()) {
                 val item = carArray.optJSONObject(index) ?: continue
@@ -7585,15 +7594,39 @@ class MainActivity : Activity() {
             )
         }
         val listExpanded = preferences.getBoolean("car_editor_vehicle_list_expanded", true)
-        carEditorIndexedCarsContainer.addView(
-            actionButton(
-                (if (listExpanded) "▾  " else "▸  ") + "ALL VEHICLES · ${visibleCars.size}" +
-                    if (query.isNotBlank()) " / ${rr3IndexedCars.size} cars" else " cars"
-            ) {
+        val vehicleSectionHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(5), dp(3), dp(5))
+            minimumHeight = dp(32)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
                 preferences.edit().putBoolean("car_editor_vehicle_list_expanded", !listExpanded).apply()
                 renderCarEditorIndexedChoices()
+            }
+        }
+        vehicleSectionHeader.addView(
+            text("ALL VEHICLES", 11, UiPalette.textMuted, bold = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        vehicleSectionHeader.addView(
+            text(
+                if (query.isNotBlank()) "${visibleCars.size} / ${rr3IndexedCars.size}" else "${visibleCars.size} cars",
+                10, UiPalette.textSubtle
+            ),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        vehicleSectionHeader.addView(
+            text(if (listExpanded) "⌄" else "›", 17, UiPalette.textSecondary, bold = true).apply {
+                setPadding(dp(9), 0, dp(2), 0)
             },
-            matchWrap(bottom = 7)
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        carEditorIndexedCarsContainer.addView(vehicleSectionHeader, matchWrap())
+        carEditorIndexedCarsContainer.addView(
+            View(this).apply { setBackgroundColor(UiPalette.outline) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
         )
         if (!listExpanded) return
         if (visibleCars.isEmpty()) {
@@ -9407,12 +9440,12 @@ class MainActivity : Activity() {
 
         fun collectVariantOptions(classNode: JSONObject): List<Pair<String, JSONObject>> {
             val options = mutableListOf<Pair<String, JSONObject>>()
-            if (careerMenuSeriesItems(classNode, seriesByReference, seriesById).isNotEmpty()) {
+            if (careerMenuSeriesItems(classNode, seriesById).isNotEmpty()) {
                 options.add("Direct series" to classNode)
             }
             fun visit(node: JSONObject, parentPath: List<String>) {
                 val path = parentPath + nodeLabel(node)
-                if (careerMenuSeriesItems(node, seriesByReference, seriesById).isNotEmpty()) {
+                if (careerMenuSeriesItems(node, seriesById).isNotEmpty()) {
                     options.add(path.joinToString("  ›  ") to node)
                 }
                 val children = node.optJSONArray("children")
@@ -9447,9 +9480,7 @@ class MainActivity : Activity() {
                 val variants = collectVariantOptions(selectedClass)
                 setOptions(variantSpinner, variants.map { it.first }) { variantIndex ->
                     val selectedVariant = variants[variantIndex].second
-                    val seriesItems = careerMenuSeriesItems(
-                        selectedVariant, seriesByReference, seriesById
-                    )
+                    val seriesItems = careerMenuSeriesItems(selectedVariant, seriesById)
                     setOptions(seriesSpinner, seriesItems.map { (id, series) ->
                         series.optString("displayTitle")
                             .ifBlank { series.optString("titleText") }
@@ -9548,20 +9579,19 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Menu page/list references are array indexes, while hub-card seriesId
-     * fields are RR3's internal IDs. Resolve them independently so an ID that
-     * happens to equal another series' array index cannot select the wrong row.
+     * Career menu page/list entries and hub-card seriesId fields are RR3's
+     * internal series IDs, not positions in the series array. Resolve every
+     * link through the ID map so one season cannot pick an unrelated series
+     * whose array index happens to equal that ID.
      */
     private fun careerMenuSeriesItems(
         node: JSONObject,
-        seriesByReference: Map<Int, JSONObject>,
         seriesById: Map<Int, JSONObject>
     ): List<Pair<Int, JSONObject>> {
         val found = linkedMapOf<Int, JSONObject>()
-        careerMenuSeriesReferences(node).forEach { reference ->
-            seriesByReference[reference]?.let { series ->
-                val id = series.optInt("id", reference)
-                found.putIfAbsent(id, series)
+        careerMenuSeriesReferences(node).forEach { seriesId ->
+            seriesById[seriesId]?.let { series ->
+                found.putIfAbsent(seriesId, series)
             }
         }
         val cards = node.optJSONObject("hub")?.optJSONArray("cards")
@@ -9594,7 +9624,7 @@ class MainActivity : Activity() {
             hubLists?.optJSONArray(listIndex)?.length() ?: 0
         }
         val hubCards = hub?.optJSONArray("cards")
-        val linkedSeries = careerMenuSeriesItems(node, seriesByReference, seriesById)
+        val linkedSeries = careerMenuSeriesItems(node, seriesById)
         val indent = dp((depth * 12).coerceAtMost(48))
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9690,7 +9720,7 @@ class MainActivity : Activity() {
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
             children?.optJSONObject(index)?.let {
-                renderCareerMenuNode(it, depth + 1, target, seriesByReference, seriesById, tiersBySeriesId)
+                renderCareerMenuNode(it, depth + 1, target, seriesById, tiersBySeriesId)
             }
         }
     }
