@@ -4216,15 +4216,27 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
                 bestLod = mesh.lod;
         }
 
+        // An atlas must contain the paintable body at one LOD only. The M3G
+        // reader also exposes collision/decal-placement shells and camera or
+        // damaged-state meshes; their UVs overlap the normal body and create
+        // the dense, full-canvas web seen when they are included.
+        auto includeAtlasMesh = [&](const nfsnl::Mesh& mesh) {
+            if (mesh.lod == "HELPERS" || mesh.lod == "BONNETCAM" ||
+                mesh.lod == "INTCAM" || mesh.lod == "DAMAGE")
+                return false;
+            if (!bestLod.empty() && mesh.lod.compare(0, 3, "LOD") == 0 &&
+                mesh.lod != bestLod)
+                return false;
+            return true;
+        };
+
         struct UvTriangle { float u[3]; float v[3]; };
         struct UvSegment { float u0, v0, u1, v1; };
         std::vector<UvTriangle> triangles;
         std::vector<UvSegment> segments;
         size_t estimatedEntries = 0;
         for (const nfsnl::Mesh& mesh : model.meshes) {
-            if (!bestLod.empty() && mesh.lod.compare(0, 3, "LOD") == 0 &&
-                mesh.lod != bestLod)
-                continue;
+            if (!includeAtlasMesh(mesh)) continue;
             const std::vector<float>& uv = mesh.uvs.empty() ? mesh.uvs2 : mesh.uvs;
             estimatedEntries += mesh.indices.empty()
                 ? uv.size() / 2
@@ -4239,9 +4251,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         double maxV = std::numeric_limits<double>::lowest();
 
         for (const nfsnl::Mesh& mesh : model.meshes) {
-            if (!bestLod.empty() && mesh.lod.compare(0, 3, "LOD") == 0 &&
-                mesh.lod != bestLod)
-                continue;
+            if (!includeAtlasMesh(mesh)) continue;
 
             const std::vector<float>& uv = mesh.uvs.empty() ? mesh.uvs2 : mesh.uvs;
             const size_t vertexCount = uv.size() / 2;
