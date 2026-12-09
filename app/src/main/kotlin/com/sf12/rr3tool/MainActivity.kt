@@ -6438,7 +6438,7 @@ class MainActivity : Activity() {
                             careerTextFile.delete()
                         }
                     }
-                    return@Thread
+                    return@execute
                 }
                 // Plain UTF-8 .txt assets can be copied directly to disk. Avoid
                 // readGameFile() + another full ByteArray just to create the
@@ -6475,7 +6475,7 @@ class MainActivity : Activity() {
                             sourceEntry = entry
                         )
                     }
-                    return@Thread
+                    return@execute
                 }
                 val source = readGameFile(entry)
                 val (name, bytes) = unwrappedGameFile(entry, source)
@@ -6507,7 +6507,7 @@ class MainActivity : Activity() {
                             sourceEntry = entry
                         )
                     }
-                    return@Thread
+                    return@execute
                 }
                 val prepared = prepareBinaryDataEditorFile(name, bytes)
                 runOnUiThread {
@@ -10499,7 +10499,7 @@ class MainActivity : Activity() {
                             summary.optInt("events") + " events."
                         showCareerEditableEditor(name, careerFile, careerTextFile, pager, firstPage, summary)
                     }
-                    return@Thread
+                    return@execute
                 }
                 val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 if (extension == "txt") {
@@ -10531,7 +10531,7 @@ class MainActivity : Activity() {
                             encodeGameText = needsGameTextEncoding
                         )
                     }
-                    return@Thread
+                    return@execute
                 }
                 if (extension == "gui") {
                     throw IllegalArgumentException("Use the RR3 File Conversion card in Data Editor for this .gui file.")
@@ -12384,7 +12384,7 @@ class MainActivity : Activity() {
                     } finally {
                         sourceFile.delete()
                     }
-                    return@Thread
+                    return@execute
                 }
                 val extension = name.substringAfterLast('.', "").lowercase()
                 val isGameText = extension == "txt" &&
@@ -12398,7 +12398,7 @@ class MainActivity : Activity() {
                     // paged editor as files opened from the Index browser.
                     // Do not materialise the full gametext file in a ByteArray.
                     runOnUiThread { openEditableDataFile(uri) }
-                    return@Thread
+                    return@execute
                 }
                 if (extension == "nct") {
                     val outputFile = newCacheFile("rr3-decoded")
@@ -12420,7 +12420,7 @@ class MainActivity : Activity() {
                         outputFile.delete()
                         throw e
                     }
-                    return@Thread
+                    return@execute
                 }
                 val input = contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open the selected file.")
