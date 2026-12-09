@@ -4046,7 +4046,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3M3g(
         for (const nfsnl::Mesh& mesh : model.meshes) {
             vertexCount += mesh.positions.size() / 3;
             triangleCount += mesh.indices.size() / 3;
-            if (!mesh.uvs.empty()) ++uvMeshCount;
+            if (!mesh.uvs.empty() || !mesh.uvs2.empty()) ++uvMeshCount;
             if (!mesh.texture.empty()) ++texturedMeshCount;
         }
         out << ",\"vertices\":" << vertexCount
