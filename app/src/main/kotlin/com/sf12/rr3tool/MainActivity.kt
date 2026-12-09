@@ -1868,10 +1868,10 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
         val savedBackend = preferences.getString("game_data_backend", "root") ?: "root"
-        val setupCompleted = preferences.getBoolean("setup_complete", false) &&
-            !savedRootGameData.isNullOrBlank() &&
+        val setupCompleted = !savedRootGameData.isNullOrBlank() &&
             restoreRr3IndexCache(savedRootGameData, savedBackend)
         if (setupCompleted) {
+            preferences.edit().putBoolean("setup_complete", true).apply()
             setupScreen.visibility = View.GONE
             rootScrollView.visibility = View.VISIBLE
             gameFilesStatus.text =
