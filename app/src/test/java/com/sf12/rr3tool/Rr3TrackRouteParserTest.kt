@@ -87,8 +87,8 @@ class Rr3TrackRouteParserTest {
         writeIntLe(name.size)
         bytes.write(name)
         val raw = listOf(
-            -32 to 0, -16 to 0, 0 to 0, 16 to 0,
-            32 to 0, 32 to 16, 16 to 16, 0 to 16
+            -2 to 0, -1 to 0, 0 to 0, 1 to 0,
+            2 to 0, 2 to 1, 1 to 1, 0 to 1
         )
         writeShortLe(raw.size)
         raw.forEachIndexed { index, (x, z) ->
