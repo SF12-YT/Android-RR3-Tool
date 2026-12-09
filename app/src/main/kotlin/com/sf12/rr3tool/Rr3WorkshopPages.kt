@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
@@ -986,6 +987,11 @@ internal class Rr3WorkshopPages(
                 field = value
                 invalidate()
             }
+        var vehicleBPointIndex: Int = -1
+            set(value) {
+                field = value
+                invalidate()
+            }
 
         private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -1004,6 +1010,15 @@ internal class Rr3WorkshopPages(
         }
         private val playbackRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.rgb(0, 165, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
+        private val vehicleBPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(255, 55, 65)
+            style = Paint.Style.FILL
+        }
+        private val vehicleBOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
             style = Paint.Style.STROKE
             strokeWidth = dp(2).toFloat()
         }
@@ -1046,15 +1061,28 @@ internal class Rr3WorkshopPages(
             fun sx(p: TrackRoutePoint) = left + (maxX - p.xMeters).toFloat() * scale
             fun sy(p: TrackRoutePoint) = top + (p.zMeters - minZ).toFloat() * scale
 
-            // The caution colours now occupy 70% of the vehicle speed range:
-            // green is reserved for the fastest 30%, with yellow/red shifted
-            // noticeably farther into what was previously green.
-            val greenFloor = speedTopSpeedKmh * 0.70
-            val yellowFloor = speedTopSpeedKmh * 0.40
-            fun colour(speed: Double): Int = when {
-                speed >= greenFloor -> android.graphics.Color.rgb(0, 235, 125)
-                speed >= yellowFloor -> android.graphics.Color.rgb(255, 205, 0)
-                else -> android.graphics.Color.rgb(255, 55, 65)
+            // Smooth high-to-low speed scale: green (fast) → red (medium) → blue (slow).
+            val fastColor = android.graphics.Color.rgb(0, 220, 120)
+            val middleColor = android.graphics.Color.rgb(245, 55, 65)
+            val slowColor = android.graphics.Color.rgb(45, 125, 255)
+            fun blend(from: Int, to: Int, fraction: Double): Int {
+                val t = fraction.coerceIn(0.0, 1.0).toFloat()
+                return android.graphics.Color.rgb(
+                    (android.graphics.Color.red(from) +
+                        (android.graphics.Color.red(to) - android.graphics.Color.red(from)) * t).toInt(),
+                    (android.graphics.Color.green(from) +
+                        (android.graphics.Color.green(to) - android.graphics.Color.green(from)) * t).toInt(),
+                    (android.graphics.Color.blue(from) +
+                        (android.graphics.Color.blue(to) - android.graphics.Color.blue(from)) * t).toInt()
+                )
+            }
+            fun colour(speed: Double): Int {
+                val slowToFast = (speed / speedTopSpeedKmh.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+                return if (slowToFast >= 0.5) {
+                    blend(middleColor, fastColor, (slowToFast - 0.5) * 2.0)
+                } else {
+                    blend(slowColor, middleColor, slowToFast * 2.0)
+                }
             }
 
             for (index in 0 until points.lastIndex) {
@@ -1074,6 +1102,240 @@ internal class Rr3WorkshopPages(
                 canvas.drawCircle(sx(active), sy(active), dp(8).toFloat(), playbackRingPaint)
                 canvas.drawCircle(sx(active), sy(active), dp(4).toFloat(), playbackPaint)
             }
+            val vehicleB = points.getOrNull(vehicleBPointIndex)
+            if (vehicleB != null) {
+                canvas.drawCircle(sx(vehicleB), sy(vehicleB), dp(7).toFloat(), vehicleBOutlinePaint)
+                canvas.drawCircle(sx(vehicleB), sy(vehicleB), dp(5).toFloat(), vehicleBPaint)
+            }
+        }
+    }
+
+    private inner class TrackGForceMeterView : View(activity) {
+        var longitudinalG: Double = 0.0
+            set(value) {
+                field = value.takeIf { it.isFinite() } ?: 0.0
+                invalidate()
+            }
+        var lateralG: Double = 0.0
+            set(value) {
+                field = value.takeIf { it.isFinite() } ?: 0.0
+                invalidate()
+            }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.outline
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+        private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.textMuted
+            alpha = 150
+            strokeWidth = dp(1).toFloat()
+        }
+        private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(0, 180, 255)
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.textMuted
+            textSize = dp(8).toFloat()
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        init {
+            minimumWidth = dp(136)
+            minimumHeight = dp(136)
+        }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val desired = dp(148)
+            val width = resolveSize(desired, widthMeasureSpec)
+            val height = resolveSize(desired, heightMeasureSpec)
+            setMeasuredDimension(width, height)
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f + dp(1)
+            val radius = minOf(width, height) * 0.30f
+            canvas.drawCircle(cx, cy, radius, ringPaint)
+            canvas.drawCircle(cx, cy, radius * 0.5f, ringPaint)
+            canvas.drawLine(cx - radius, cy, cx + radius, cy, axisPaint)
+            canvas.drawLine(cx, cy - radius, cx, cy + radius, axisPaint)
+            canvas.drawCircle(cx, cy, dp(2).toFloat(), axisPaint)
+            canvas.drawText("FORWARD +G", cx - textPaint.measureText("FORWARD +G") / 2f, dp(10).toFloat(), textPaint)
+            canvas.drawText("BACK −G", cx - textPaint.measureText("BACK −G") / 2f, height - dp(3).toFloat(), textPaint)
+            canvas.drawText("LEFT", dp(2).toFloat(), cy + dp(3).toFloat(), textPaint)
+            canvas.drawText("RIGHT", width - dp(30).toFloat(), cy + dp(3).toFloat(), textPaint)
+            val x = cx + (lateralG / 2.0).coerceIn(-1.0, 1.0).toFloat() * radius
+            val y = cy - (longitudinalG / 2.0).coerceIn(-1.0, 1.0).toFloat() * radius
+            canvas.drawCircle(x, y, dp(5).toFloat(), markerPaint)
+            canvas.drawCircle(x, y, dp(5).toFloat(), ringPaint)
+        }
+    }
+
+    private inner class TrackTelemetryGraphView : View(activity) {
+        var samples: List<TrackTelemetrySample> = emptyList()
+            set(value) {
+                field = value
+                invalidate()
+                requestLayout()
+            }
+        var metrics: List<String> = listOf("Speed")
+            set(value) {
+                field = value.distinct().ifEmpty { listOf("Speed") }
+                invalidate()
+                requestLayout()
+            }
+        private var zoom = 1.0
+        private var windowStart = 0.0
+        private var lastTouchX = 0f
+        private val lineColors = listOf(
+            android.graphics.Color.rgb(0, 190, 255),
+            android.graphics.Color.rgb(255, 153, 45),
+            android.graphics.Color.rgb(0, 225, 120),
+            android.graphics.Color.rgb(190, 110, 255),
+            android.graphics.Color.rgb(255, 90, 150)
+        )
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.outline
+            strokeWidth = dp(1).toFloat()
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.textMuted
+            textSize = dp(9).toFloat()
+        }
+        fun zoomIn() {
+            val oldWindow = 1.0 / zoom
+            val center = windowStart + oldWindow * 0.5
+            zoom = (zoom * 1.35).coerceAtMost(12.0)
+            val newWindow = 1.0 / zoom
+            windowStart = (center - newWindow * 0.5).coerceIn(0.0, 1.0 - newWindow)
+            invalidate()
+        }
+        fun zoomOut() {
+            val oldWindow = 1.0 / zoom
+            val center = windowStart + oldWindow * 0.5
+            zoom = (zoom / 1.35).coerceAtLeast(1.0)
+            val newWindow = 1.0 / zoom
+            windowStart = (center - newWindow * 0.5).coerceIn(0.0, 1.0 - newWindow)
+            invalidate()
+        }
+        fun resetZoom() {
+            zoom = 1.0
+            windowStart = 0.0
+            invalidate()
+        }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val desiredHeight = dp((metrics.size.coerceAtLeast(1) * 58) + 25)
+            setMeasuredDimension(
+                resolveSize(suggestedMinimumWidth, widthMeasureSpec),
+                resolveSize(desiredHeight, heightMeasureSpec)
+            )
+        }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val plotWidth = (width - dp(46) - dp(8)).coerceAtLeast(1).toFloat()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = event.x
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (zoom > 1.001) {
+                        val delta = event.x - lastTouchX
+                        val visibleWindow = 1.0 / zoom
+                        windowStart = (windowStart - delta.toDouble() / plotWidth.toDouble() * visibleWindow)
+                            .coerceIn(0.0, 1.0 - visibleWindow)
+                        invalidate()
+                    }
+                    lastTouchX = event.x
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
+            }
+            return true
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val data = samples
+            if (data.size < 2) {
+                canvas.drawText("No telemetry graph available.", dp(8).toFloat(), dp(20).toFloat(), textPaint)
+                return
+            }
+            val plotLeft = dp(45).toFloat()
+            val plotRight = (width - dp(8)).toFloat()
+            val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
+            val visibleWindow = 1.0 / zoom
+            val windowEnd = windowStart + visibleWindow
+            val rowHeight = (height - dp(18).toFloat()) / metrics.size.coerceAtLeast(1)
+            val maxDistance = data.last().distanceMeters
+            val minDistance = data.first().distanceMeters
+            val distanceSpan = (maxDistance - minDistance).coerceAtLeast(1e-6)
+            metrics.forEachIndexed { metricIndex, metric ->
+                val top = dp(8).toFloat() + rowHeight * metricIndex
+                val bottom = top + rowHeight - dp(6)
+                val chartTop = top + dp(14)
+                val chartBottom = bottom - dp(3)
+                canvas.drawLine(plotLeft, chartTop, plotRight, chartTop, gridPaint)
+                canvas.drawLine(plotLeft, chartBottom, plotRight, chartBottom, gridPaint)
+                val values = data.map { sample ->
+                    when (metric) {
+                        "Speed" -> sample.speedKmh
+                        "Brake" -> sample.brakeFraction * 100.0
+                        "Throttle" -> sample.throttleFraction * 100.0
+                        "Gear" -> sample.gear.toDouble()
+                        "RPM" -> sample.rpm
+                        else -> 0.0
+                    }
+                }
+                val valueMax = when (metric) {
+                    "Brake", "Throttle" -> 100.0
+                    "Gear" -> values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+                    "RPM" -> values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+                    else -> values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+                }
+                val unit = when (metric) {
+                    "Speed" -> "km/h"
+                    "Brake", "Throttle" -> "%"
+                    "Gear" -> "gear"
+                    else -> "rpm"
+                }
+                val title = "$metric · ${String.format(Locale.ROOT, "%.0f", valueMax)} $unit"
+                canvas.drawText(title, dp(5).toFloat(), top + dp(10).toFloat(), textPaint)
+                val path = Path()
+                var started = false
+                data.forEachIndexed { index, sample ->
+                    val distanceFraction = ((sample.distanceMeters - minDistance) / distanceSpan)
+                        .coerceIn(0.0, 1.0)
+                    if (distanceFraction < windowStart || distanceFraction > windowEnd) return@forEachIndexed
+                    val xFraction = ((distanceFraction - windowStart) / visibleWindow).coerceIn(0.0, 1.0)
+                    val value = values[index]
+                    val yFraction = (value / valueMax).coerceIn(0.0, 1.0)
+                    val x = plotLeft + plotWidth * xFraction.toFloat()
+                    val y = chartBottom - (chartBottom - chartTop) * yFraction.toFloat()
+                    if (!started) {
+                        path.moveTo(x, y)
+                        started = true
+                    } else path.lineTo(x, y)
+                }
+                linePaint.color = lineColors[metricIndex % lineColors.size]
+                canvas.drawPath(path, linePaint)
+            }
+            canvas.drawText(
+                "${(windowStart * 100).toInt()}% lap",
+                plotLeft,
+                height - dp(2).toFloat(),
+                textPaint
+            )
+            canvas.drawText(
+                "${(windowEnd * 100).toInt()}%",
+                plotRight - textPaint.measureText("${(windowEnd * 100).toInt()}%"),
+                height - dp(2).toFloat(),
+                textPaint
+            )
         }
     }
 
