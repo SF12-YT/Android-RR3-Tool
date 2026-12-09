@@ -532,54 +532,17 @@ internal class Rr3WorkshopPages(
     ) {
         parent.removeAllViews()
         val summary = card(parent, a.car.displayName, "Vehicle ID " + a.car.id + "  ·  " + a.car.brand)
-        val numeric = a.fields.mapNotNull { (key, pair) -> pair.second.toDoubleOrNull()?.let { key to it } }.toMap()
-        val power = numeric.entries.firstOrNull {
-            val key = it.key.lowercase(Locale.ROOT)
-            key.contains("horse") || key.contains("power") || key == "hp" || key.contains("engine_hp")
-        }
-        val mass = numeric.entries.firstOrNull {
-            val key = it.key.lowercase(Locale.ROOT)
-            key.contains("weight") || key.contains("mass")
-        }
-        if (power != null && mass != null && mass.value != 0.0) {
-            summary.addView(label(
-                "Raw power / weight: " + String.format(Locale.ROOT, "%.5f", power.value / mass.value) +
-                    "  (" + power.key + " ÷ " + mass.key + ")",
-                12
-            ), wrap(top = 8))
-        } else {
-            summary.addView(label("Power-to-weight not calculated: a numeric power and weight/mass field were not both identified.", 11, muted = true), wrap(top = 7))
-        }
-        val gear = a.fields.entries.firstOrNull { it.key.contains("gear", true) }
-        if (gear != null) summary.addView(label(gear.key + ": " + gear.value.second, 11, muted = true), wrap(top = 5))
-
-        if (b == null) {
-            parent.addView(
-                label("Choose Vehicle B to compare the speed profile and metric overlays. Track-time estimates can still be calculated for Vehicle A.", 11, muted = true),
-                wrap(top = 8, bottom = 10)
+        val weight = fieldNumber(a, "weight_lb")
+        val power = fieldNumber(a, "power_hp")
+        if (power != null && weight != null && weight > 0.0) {
+            summary.addView(
+                label("Power-to-weight: " + String.format(Locale.ROOT, "%.4f hp/lb", power / weight), 12),
+                wrap(top = 8)
             )
         } else {
-            val profileA = speedProfile(a)
-            val profileB = speedProfile(b)
-            val graphCard = card(
-                parent,
-                "0 → maximum-speed gearing profile",
-                "Estimated speed at each gear change, derived from the stored ratios and shift RPM. This is not measured acceleration telemetry."
-            )
-            if (profileA != null && profileB != null) {
-                val maximumSpeed = maxOf(profileA.last(), profileB.last()).coerceAtLeast(1.0)
-                graphCard.addView(
-                    speedComparisonGraph(profileA, profileB, maximumSpeed, a.car.displayName, b.car.displayName),
-                    wrap(top = 8)
-                )
-            } else {
-                graphCard.addView(
-                    label("The overlay needs top speed, limiter, shift RPM and at least one valid gear ratio for both vehicles.", 11, muted = true),
-                    wrap(top = 8)
-                )
-            }
-            renderPerformanceComparison(parent, a, b)
+            summary.addView(label("Power-to-weight unavailable: RR3 did not expose both numeric fields.", 11, muted = true), wrap(top = 7))
         }
+        renderPerformanceGraph(parent, a, b)
         renderTrackTimeSimulator(parent, a, b)
 
         val all = card(parent, "Stored vehicle fields", "Exact keys and values returned by the RR3 native reader.")
@@ -606,51 +569,7 @@ internal class Rr3WorkshopPages(
         }
     }
 
-    private fun fieldNumber(snapshot: CarSnapshot, key: String, fallback: String? = null): Double? =
-        (snapshot.fields[key]?.second ?: fallback?.let { snapshot.fields[it]?.second })
-            ?.toDoubleOrNull()
-            ?.takeIf { it.isFinite() }
-
-    private fun speedProfile(snapshot: CarSnapshot): List<Double>? {
-        val topSpeed = fieldNumber(snapshot, "top_speed_max") ?: fieldNumber(snapshot, "top_speed") ?: return null
-        val limiter = fieldNumber(snapshot, "limiter") ?: fieldNumber(snapshot, "redline") ?: return null
-        val shift = fieldNumber(snapshot, "shift_up") ?: limiter
-        val ratios = snapshot.fields["gear_ratios"]?.second
-            ?.split(',')
-            ?.mapNotNull { it.trim().toDoubleOrNull()?.takeIf { value -> value.isFinite() && value > 0.0 } }
-            .orEmpty()
-        if (ratios.isEmpty()) return null
-        return Rr3EditorLogic.speedAtGearChanges(topSpeed, limiter, shift, ratios)
-    }
-
-    private fun speedComparisonGraph(
-        a: List<Double>,
-        b: List<Double>,
-        maximumSpeed: Double,
-        labelA: String,
-        labelB: String
-    ): View = object : View(activity) {
-        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiPalette.outline
-            strokeWidth = dp(1).toFloat()
-        }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiPalette.textMuted
-            textSize = dp(10).toFloat()
-        }
-        private val lineA = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiPalette.primary
-            style = Paint.Style.STROKE
-            strokeWidth = dp(3).toFloat()
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val lineB = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiPalette.accent
-            style = Paint.Style.STROKE
-            strokeWidth = dp(3).toFloat()
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+in = Paint.Join.ROUND
         }
         private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.primary }
         private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.accent }
