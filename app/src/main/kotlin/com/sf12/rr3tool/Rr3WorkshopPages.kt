@@ -572,160 +572,128 @@ internal class Rr3WorkshopPages(
         }
     }
 
-in = Paint.Join.ROUND
-        }
-        private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.primary }
-        private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.accent }
+    private fun fieldNumber(snapshot: CarSnapshot, key: String, fallback: String? = null): Double? =
+        (snapshot.fields[key]?.second ?: fallback?.let { snapshot.fields[it]?.second })
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() }
 
-        init {
-            minimumHeight = dp(230)
-            contentDescription = "Vehicle A and Vehicle B estimated gear progression by speed."
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val left = dp(42).toFloat()
-            val right = (width - dp(12)).toFloat()
-            val top = dp(36).toFloat()
-            val bottom = (height - dp(32)).toFloat()
-            val plotWidth = (right - left).coerceAtLeast(1f)
-            val plotHeight = (bottom - top).coerceAtLeast(1f)
-            val maxGear = maxOf(a.size, b.size).coerceAtLeast(1)
-            val maxSpeed = maximumSpeed.coerceAtLeast(1.0)
-            fun x(speed: Double): Float = left + (speed / maxSpeed).toFloat().coerceIn(0f, 1f) * plotWidth
-            fun y(gear: Int): Float = bottom - gear.toFloat() / maxGear.toFloat() * plotHeight
-
-            for (step in 0..4) {
-                val speed = maxSpeed * step / 4.0
-                val px = x(speed)
-                canvas.drawLine(px, top, px, bottom, gridPaint)
-                canvas.drawText(String.format(Locale.ROOT, "%.0f", speed), px - dp(9), bottom + dp(15), textPaint)
-            }
-            for (gear in 0..maxGear) {
-                val py = y(gear)
-                canvas.drawLine(left, py, right, py, gridPaint)
-                canvas.drawText(gear.toString(), dp(8).toFloat(), py + dp(4), textPaint)
-            }
-            canvas.drawText("GEAR", dp(8).toFloat(), dp(17).toFloat(), textPaint)
-            canvas.drawText("SPEED (MPH)", left, height - dp(7).toFloat(), textPaint)
-
-            fun drawProfile(values: List<Double>, pathPaint: Paint, pointPaint: Paint) {
-                val points = mutableListOf(x(0.0) to y(0))
-                values.forEachIndexed { index, speed -> points += x(speed) to y(index + 1) }
-                canvas.drawPath(smoothPath(points), pathPaint)
-                values.forEachIndexed { index, speed ->
-                    canvas.drawCircle(x(speed), y(index + 1), dp(4).toFloat(), pointPaint)
-                }
-            }
-            drawProfile(a, lineA, markerA)
-            drawProfile(b, lineB, markerB)
-
-            val legendY = dp(18).toFloat()
-            canvas.drawLine(left + dp(64), legendY, left + dp(82), legendY, lineA)
-            canvas.drawText("A · " + labelA.take(18), left + dp(87), legendY + dp(4), textPaint)
-            val secondStart = left + dp(190)
-            canvas.drawLine(secondStart, legendY, secondStart + dp(18), legendY, lineB)
-            canvas.drawText("B · " + labelB.take(18), secondStart + dp(23), legendY + dp(4), textPaint)
-        }
+    private fun speedProfile(snapshot: CarSnapshot): List<Double>? {
+        val topSpeed = fieldNumber(snapshot, "top_speed_max") ?: fieldNumber(snapshot, "top_speed") ?: return null
+        val limiter = fieldNumber(snapshot, "limiter") ?: fieldNumber(snapshot, "redline") ?: return null
+        val shift = fieldNumber(snapshot, "shift_up") ?: limiter
+        val ratios = snapshot.fields["gear_ratios"]?.second
+            ?.split(',')
+            ?.mapNotNull { it.trim().toDoubleOrNull()?.takeIf { value -> value.isFinite() && value > 0.0 } }
+            .orEmpty()
+        if (ratios.isEmpty()) return null
+        return Rr3EditorLogic.speedAtGearChanges(topSpeed, limiter, shift, ratios)
     }
 
-    private fun renderPerformanceComparison(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot) {
-        val metrics = listOf(
-            VehicleMetric("top_speed_max", "Maximum speed", "mph", true, listOf("top_speed")),
-            VehicleMetric("accel_max", "0–60 mph", "s", false, listOf("acceleration_max", "accel_0_60", "zero_to_sixty")),
-            VehicleMetric("braking_max", "60–0 braking", "ft", false, listOf("brake_max", "braking_distance", "brake_60_0")),
-            VehicleMetric("grip_max", "Maximum grip", "g", true, listOf("max_grip", "grip")),
-            VehicleMetric("power_hp", "Engine power", "hp", true, listOf("engine_hp", "horsepower", "hp")),
-            VehicleMetric("pr_max", "Maximum PR", "PR", true, listOf("max_pr", "performance_rating", "pr"))
-        )
-        fun metricValue(snapshot: CarSnapshot, metric: VehicleMetric): Double? {
-            val candidates = listOf(metric.key) + metric.aliases
-            val field = snapshot.fields.entries.firstOrNull { entry ->
-                candidates.any { it.equals(entry.key, ignoreCase = true) }
-            } ?: return null
-            return field.value.second.toDoubleOrNull()?.takeIf { it.isFinite() }
+    private data class VehicleTimeProfile(
+        val acceleration: List<Pair<Double, Double>>,
+        val braking: List<Pair<Double, Double>>,
+        val gearChanges: List<Pair<Double, Double>>
+    )
+
+    private data class SpeedTimeCurve(
+        val points: List<Pair<Double, Double>>,
+        val vehicleB: Boolean,
+        val braking: Boolean = false,
+        val markersOnly: Boolean = false
+    )
+
+    private fun vehicleTimeProfile(snapshot: CarSnapshot): VehicleTimeProfile? {
+        val topSpeed = fieldNumber(snapshot, "top_speed_max") ?: fieldNumber(snapshot, "top_speed") ?: return null
+        val zeroToSixty = fieldNumber(snapshot, "accel_max") ?: fieldNumber(snapshot, "accel") ?: return null
+        val brakingDistance = fieldNumber(snapshot, "braking_max") ?: fieldNumber(snapshot, "braking") ?: return null
+        val weight = fieldNumber(snapshot, "weight_lb") ?: return null
+        val power = fieldNumber(snapshot, "power_hp") ?: return null
+        val grip = fieldNumber(snapshot, "grip_max") ?: fieldNumber(snapshot, "grip") ?: return null
+        val acceleration = Rr3EditorLogic.longitudinalSpeedProfile(weight, power, grip, zeroToSixty, topSpeed)
+            ?: return null
+        val braking = Rr3EditorLogic.brakingSpeedProfile(brakingDistance) ?: return null
+        val gearChanges = speedProfile(snapshot).orEmpty().mapNotNull { speed ->
+            Rr3EditorLogic.timeAtSpeed(acceleration, speed)?.let { it to speed }
         }
-        val available = metrics.mapNotNull { metric ->
-            val av = metricValue(a, metric) ?: return@mapNotNull null
-            val bv = metricValue(b, metric) ?: return@mapNotNull null
-            Triple(metric, av, bv)
-        }
-        val metricCard = card(
+        return VehicleTimeProfile(acceleration, braking, gearChanges)
+    }
+
+    private fun renderPerformanceGraph(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
+        val profileA = vehicleTimeProfile(a)
+        val profileB = b?.let(::vehicleTimeProfile)
+        val graphCard = card(
             parent,
-            "Performance graph",
-            "Choose which stored RR3 performance dimensions to plot. Lines show a relative score where 100 is the better value between A and B; raw values remain visible below."
+            "Performance graph · speed vs time",
+            "Acceleration is calibrated to RR3's stored 0–60 time, power, weight and grip. Braking uses the stored 60–0 distance. Gear changes are overlaid on the acceleration curve."
         )
-        if (available.isEmpty()) {
-            metricCard.addView(
-                label("No recognised comparable performance fields were present in both vehicle records.", 11, muted = true),
-                wrap(top = 6)
-            )
-            return
-        }
-        val toggles = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        metricCard.addView(label("GRAPH DATA", 10, muted = true, bold = true), wrap(top = 9))
-        metricCard.addView(toggles, wrap(top = 4))
+        val toggles = column()
         val graphContainer = column()
-        val valueContainer = column()
-        metricCard.addView(graphContainer, wrap(top = 5))
-        metricCard.addView(valueContainer, wrap(top = 5))
-        val checked = available.map { it.first.key }.toMutableSet()
+        graphCard.addView(label("PLOT DATA", 10, muted = true, bold = true), wrap(top = 9))
+        graphCard.addView(toggles, wrap(top = 3))
+        graphCard.addView(graphContainer, wrap(top = 5))
+        val selected = linkedSetOf<String>()
+        if (profileA != null) selected.addAll(listOf("a_accel", "a_brake", "a_gears"))
+        if (profileB != null) selected.addAll(listOf("b_accel", "b_brake", "b_gears"))
 
-        fun renderSelectedMetrics() {
-            val selected = available.filter { it.first.key in checked }
+        fun render() {
             graphContainer.removeAllViews()
-            valueContainer.removeAllViews()
-            if (selected.isEmpty()) {
-                graphContainer.addView(label("Select at least one metric to draw the graph.", 11, muted = true), wrap(top = 6))
-                return
-            }
-            val points = selected.map { (metric, av, bv) ->
-                val scoreA = Rr3EditorLogic.comparisonScorePercent(av, bv, metric.higherIsBetter) ?: 0.0
-                val scoreB = Rr3EditorLogic.comparisonScorePercent(bv, av, metric.higherIsBetter) ?: 0.0
-                VehicleMetricPoint(metric.title, av, bv, metric.unit, scoreA, scoreB)
-            }
-            graphContainer.addView(performanceMetricGraph(points, a.car.displayName, b.car.displayName), wrap())
-            valueContainer.addView(label("SELECTED VALUES", 10, muted = true, bold = true), wrap(top = 7))
-            for (point in points) {
-                val leading = when {
-                    kotlin.math.abs(point.aValue - point.bValue) < 0.0001 -> "Even"
-                    point.scoreA > point.scoreB -> "A leads"
-                    else -> "B leads"
-                }
-                valueContainer.addView(
-                    label(
-                        "${point.title}  ·  A " + String.format(Locale.ROOT, "%.2f", point.aValue) + " ${point.unit}" +
-                            "  |  B " + String.format(Locale.ROOT, "%.2f", point.bValue) + " ${point.unit}  ·  " + leading,
-                        10, muted = true
-                    ),
-                    wrap(top = 5)
+            val curves = mutableListOf<SpeedTimeCurve>()
+            if ("a_accel" in selected) profileA?.let { curves += SpeedTimeCurve(it.acceleration, false) }
+            if ("a_brake" in selected) profileA?.let { curves += SpeedTimeCurve(it.braking, false, braking = true) }
+            if ("a_gears" in selected) profileA?.let { curves += SpeedTimeCurve(it.gearChanges, false, markersOnly = true) }
+            if ("b_accel" in selected) profileB?.let { curves += SpeedTimeCurve(it.acceleration, true) }
+            if ("b_brake" in selected) profileB?.let { curves += SpeedTimeCurve(it.braking, true, braking = true) }
+            if ("b_gears" in selected) profileB?.let { curves += SpeedTimeCurve(it.gearChanges, true, markersOnly = true) }
+            if (curves.isEmpty()) {
+                graphContainer.addView(
+                    label("No complete vehicle time profile is available. Required RR3 fields include 0–60, 60–0, weight, power, grip and top speed.", 11, muted = true),
+                    wrap(top = 6)
                 )
+            } else {
+                graphContainer.addView(speedTimeGraph(curves), wrap())
             }
         }
 
-        available.forEach { (metric, _, _) ->
+        fun addToggle(key: String, title: String, enabled: Boolean) {
             val toggle = CheckBox(activity).apply {
-                text = metric.title
+                text = title
                 textSize = 12f
                 setTextColor(UiPalette.text)
                 buttonTintList = android.content.res.ColorStateList.valueOf(UiPalette.primary)
-                isChecked = true
+                isChecked = key in selected
+                isEnabled = enabled
                 setPadding(dp(3), dp(2), dp(6), dp(2))
-                setOnCheckedChangeListener { _, isChecked ->
-                    if (isChecked) checked.add(metric.key) else checked.remove(metric.key)
-                    renderSelectedMetrics()
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selected.add(key) else selected.remove(key)
+                    render()
                 }
             }
             toggles.addView(toggle, wrap())
         }
-        renderSelectedMetrics()
+        addToggle("a_accel", "Vehicle A · acceleration", profileA != null)
+        addToggle("a_brake", "Vehicle A · braking", profileA != null)
+        addToggle("a_gears", "Vehicle A · gear-change points", profileA?.gearChanges?.isNotEmpty() == true)
+        if (b != null) {
+            addToggle("b_accel", "Vehicle B · acceleration", profileB != null)
+            addToggle("b_brake", "Vehicle B · braking", profileB != null)
+            addToggle("b_gears", "Vehicle B · gear-change points", profileB?.gearChanges?.isNotEmpty() == true)
+        }
+        if (profileA == null) {
+            graphCard.addView(
+                label("Vehicle A is missing numeric data needed to calculate its speed/time curves.", 10, muted = true),
+                wrap(top = 4)
+            )
+        }
+        if (b != null && profileB == null) {
+            graphCard.addView(
+                label("Vehicle B is missing numeric data needed to calculate its speed/time curves.", 10, muted = true),
+                wrap(top = 4)
+            )
+        }
+        render()
     }
 
-    private fun performanceMetricGraph(
-        points: List<VehicleMetricPoint>,
-        labelA: String,
-        labelB: String
-    ): View = object : View(activity) {
+    private fun speedTimeGraph(curves: List<SpeedTimeCurve>): View = object : View(activity) {
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = UiPalette.outline
             strokeWidth = dp(1).toFloat()
@@ -752,45 +720,58 @@ in = Paint.Join.ROUND
         private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.accent }
 
         init {
-            minimumHeight = dp(235)
-            contentDescription = "Smooth comparison graph of selected vehicle performance metrics."
+            minimumHeight = dp(265)
+            contentDescription = "Vehicle speed plotted against time for acceleration, braking and gear changes."
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val left = dp(34).toFloat()
+            val left = dp(42).toFloat()
             val right = (width - dp(12)).toFloat()
-            val top = dp(30).toFloat()
-            val bottom = (height - dp(48)).toFloat()
+            val top = dp(24).toFloat()
+            val bottom = (height - dp(38)).toFloat()
             val plotWidth = (right - left).coerceAtLeast(1f)
-            fun x(index: Int): Float = if (points.size <= 1) left + plotWidth / 2f
-                else left + index.toFloat() / (points.size - 1).toFloat() * plotWidth
-            fun y(score: Double): Float = bottom -
-                (score / 100.0).toFloat().coerceIn(0f, 1f) * (bottom - top)
+            val maxTime = curves.flatMap { it.points }.maxOfOrNull { it.first }?.coerceAtLeast(0.1) ?: 1.0
+            val maxSpeed = curves.flatMap { it.points }.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0
+            fun x(time: Double): Float = left + (time / maxTime).toFloat().coerceIn(0f, 1f) * plotWidth
+            fun y(speed: Double): Float = bottom - (speed / maxSpeed).toFloat().coerceIn(0f, 1f) * (bottom - top)
 
             for (step in 0..4) {
-                val score = step * 25
-                val py = y(score.toDouble())
+                val speed = maxSpeed * step / 4.0
+                val py = y(speed)
                 canvas.drawLine(left, py, right, py, gridPaint)
-                canvas.drawText(score.toString(), dp(5).toFloat(), py + dp(3), textPaint)
+                canvas.drawText(String.format(Locale.ROOT, "%.0f", speed), dp(5).toFloat(), py + dp(3), textPaint)
+                val seconds = maxTime * step / 4.0
+                val px = x(seconds)
+                canvas.drawLine(px, top, px, bottom, gridPaint)
+                canvas.drawText(String.format(Locale.ROOT, "%.1f", seconds), px - dp(8), bottom + dp(15), textPaint)
             }
-            canvas.drawText("RELATIVE SCORE  ·  100 = BETTER", left, dp(15).toFloat(), textPaint)
-            val pointsA = points.mapIndexed { index, point -> x(index) to y(point.scoreA) }
-            val pointsB = points.mapIndexed { index, point -> x(index) to y(point.scoreB) }
-            canvas.drawPath(smoothPath(pointsA), lineA)
-            canvas.drawPath(smoothPath(pointsB), lineB)
-            pointsA.forEach { canvas.drawCircle(it.first, it.second, dp(4).toFloat(), markerA) }
-            pointsB.forEach { canvas.drawCircle(it.first, it.second, dp(4).toFloat(), markerB) }
-            points.forEachIndexed { index, point ->
-                val title = point.title.take(13)
-                canvas.drawText(title, x(index) - textPaint.measureText(title) / 2f, bottom + dp(15), textPaint)
+            canvas.drawText("SPEED (MPH)", dp(5).toFloat(), dp(13).toFloat(), textPaint)
+            canvas.drawText("TIME (SECONDS)", left, height - dp(5).toFloat(), textPaint)
+
+            for (curve in curves) {
+                val line = if (curve.vehicleB) lineB else lineA
+                val marker = if (curve.vehicleB) markerB else markerA
+                if (curve.markersOnly) {
+                    curve.points.forEach { (time, speed) ->
+                        canvas.drawCircle(x(time), y(speed), dp(4).toFloat(), marker)
+                    }
+                } else {
+                    line.pathEffect = if (curve.braking) DashPathEffect(floatArrayOf(dp(7).toFloat(), dp(4).toFloat()), 0f) else null
+                    val points = curve.points.map { x(it.first) to y(it.second) }
+                    canvas.drawPath(smoothPath(points), line)
+                    line.pathEffect = null
+                    curve.points.filterIndexed { index, _ -> index == 0 || index == curve.points.lastIndex }
+                        .forEach { (time, speed) -> canvas.drawCircle(x(time), y(speed), dp(3).toFloat(), marker) }
+                }
             }
-            val legendY = (height - dp(7)).toFloat()
-            canvas.drawLine(left, legendY - dp(3), left + dp(18), legendY - dp(3), lineA)
-            canvas.drawText("A · " + labelA.take(13), left + dp(23), legendY, textPaint)
-            val secondStart = (width / 2f).coerceAtLeast(left + dp(110))
-            canvas.drawLine(secondStart, legendY - dp(3), secondStart + dp(18), legendY - dp(3), lineB)
-            canvas.drawText("B · " + labelB.take(13), secondStart + dp(23), legendY, textPaint)
+            val legendY = dp(18).toFloat()
+            canvas.drawLine(left + dp(70), legendY, left + dp(88), legendY, lineA)
+            canvas.drawText("Vehicle A", left + dp(93), legendY + dp(3), textPaint)
+            val second = left + dp(170)
+            canvas.drawLine(second, legendY, second + dp(18), legendY, lineB)
+            canvas.drawText("Vehicle B", second + dp(23), legendY + dp(3), textPaint)
+            canvas.drawText("Dashed: braking · dots: gear changes", second + dp(100), legendY + dp(3), textPaint)
         }
     }
 
