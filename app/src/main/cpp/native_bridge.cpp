@@ -1693,7 +1693,12 @@ nfsnl::Bytes rr3RemoveAssetListEntries(const nfsnl::Bytes& raw,
     }), list.entries.end());
     for (const auto& changed : changedFiles) {
         const std::string md5 = rr3Md5(changed.second);
-        nfsnl::rr3AssetListSet(list, changed.first, md5, false);
+        // Existing RR3 assets must retain the official server digest. The game
+        // compares asset_list_base against its download manifest; replacing an
+        // existing digest with the locally edited bytes makes RR3 redownload
+        // the stock file and overwrite the user's edit. New paths still get
+        // their local digest because no official manifest entry exists yet.
+        nfsnl::rr3AssetListSet(list, changed.first, md5, true);
     }
     return nfsnl::rr3AssetListWrite(list);
 }
