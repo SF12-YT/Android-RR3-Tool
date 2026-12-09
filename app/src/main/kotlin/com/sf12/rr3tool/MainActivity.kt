@@ -1264,6 +1264,39 @@ class MainActivity : Activity() {
             ),
             matchWrap(top = 6)
         )
+        addSection(aboutPage, "DISCLAIMER")
+        val disclaimerCard = card(aboutPage)
+        disclaimerCard.addView(text("Important information", 17, UiPalette.text, bold = true), matchWrap())
+        disclaimerCard.addView(
+            text(
+                "RR3 Tool is an unofficial, independently developed fan utility. It is not sponsored, endorsed or supported by Electronic Arts or the developers of Real Racing 3.",
+                13, UiPalette.textMuted
+            ), matchWrap(top = 7)
+        )
+        disclaimerCard.addView(
+            text(
+                "Use the app at your own risk. Editing, replacing or importing game data can cause corrupted files, lost progress, unexpected behaviour or incompatibility with future game updates. Always keep a separate backup of original files and verify your changes before using them.",
+                13, UiPalette.textMuted
+            ), matchWrap(top = 10)
+        )
+        disclaimerCard.addView(
+            text(
+                "To the fullest extent permitted by applicable law, the developer is not responsible for loss, damage or disruption arising from use of this app, including indirect or consequential losses. Nothing in this notice excludes rights or remedies that cannot legally be excluded.",
+                13, UiPalette.textMuted
+            ), matchWrap(top = 10)
+        )
+        disclaimerCard.addView(
+            text(
+                "The developer is also not responsible for Acts of God, natural disasters, war, civil unrest, nuclear incidents, extraterrestrial intervention, pregnancy, spontaneous combustion, the collapse of civilisation, or other events beyond reasonable control. (The pregnancy clause is included for completeness, not because this app has anything to do with it.)",
+                12, UiPalette.textSubtle
+            ), matchWrap(top = 10)
+        )
+        disclaimerCard.addView(
+            text(
+                "Real Racing 3, its cars, tracks and related assets remain the property of their respective owners. This tool does not grant rights to redistribute copyrighted game content.",
+                12, UiPalette.textSubtle
+            ), matchWrap(top = 10)
+        )
         aboutPage.addView(
             text(
                 "Unofficial fan project  •  Not affiliated with EA",
