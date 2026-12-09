@@ -4026,10 +4026,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3M3g(
             input, 0, length, reinterpret_cast<jbyte*>(source.data()));
         if (env->ExceptionCheck()) return toJava(env, errorJson("Could not read the M3G buffer."));
 
-        nfsnl::Model model;
         const bool jsr184 = nfsnl::isJsr184(source.data(), source.size());
-        if (jsr184) model = nfsnl::loadJsr184Scene(source.data(), source.size());
-        if (!model.valid) model = nfsnl::loadM3g(source.data(), source.size());
+        nfsnl::Model model = nfsnl::loadM3g(source.data(), source.size());
+        if (!model.valid && jsr184)
+            model = nfsnl::loadJsr184Scene(source.data(), source.size());
         if (!model.valid || model.meshes.empty())
             return toJava(env, errorJson("Monkey Tool could not decode this M3G scene."));
 
@@ -4082,10 +4082,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gPreview(
             input, 0, length, reinterpret_cast<jbyte*>(source.data()));
         if (env->ExceptionCheck()) return nullptr;
 
-        nfsnl::Model model;
-        if (nfsnl::isJsr184(source.data(), source.size()))
+        nfsnl::Model model = nfsnl::loadM3g(source.data(), source.size());
+        if (!model.valid && nfsnl::isJsr184(source.data(), source.size()))
             model = nfsnl::loadJsr184Scene(source.data(), source.size());
-        if (!model.valid) model = nfsnl::loadM3g(source.data(), source.size());
         if (!model.valid || model.meshes.empty()) return nullptr;
 
         nfsnl::Image wireframe;
