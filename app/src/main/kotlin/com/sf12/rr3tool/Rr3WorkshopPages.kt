@@ -1187,6 +1187,8 @@ internal class Rr3WorkshopPages(
         private var zoom = 1.0
         private var windowStart = 0.0
         private var lastTouchX = 0f
+        private var lastTouchY = 0f
+        private var horizontalDrag = false
         private val lineColors = listOf(
             android.graphics.Color.rgb(0, 190, 255),
             android.graphics.Color.rgb(255, 153, 45),
@@ -1237,24 +1239,51 @@ internal class Rr3WorkshopPages(
             )
         }
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            // At the full-lap view there is nothing to pan, so let the parent
+            // ScrollView handle vertical gestures normally.
+            if (zoom <= 1.001) return false
             val plotWidth = (width - dp(46) - dp(8)).coerceAtLeast(1).toFloat()
+            val touchSlop = android.view.ViewConfiguration.get(activity).scaledTouchSlop
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lastTouchX = event.x
+                    lastTouchY = event.y
+                    horizontalDrag = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (zoom > 1.001) {
-                        val delta = event.x - lastTouchX
+                    val deltaX = event.x - lastTouchX
+                    val deltaY = event.y - lastTouchY
+                    if (!horizontalDrag) {
+                        if (kotlin.math.abs(deltaY) > touchSlop &&
+                            kotlin.math.abs(deltaY) > kotlin.math.abs(deltaX)
+                        ) {
+                            parent?.requestDisallowInterceptTouchEvent(false)
+                            return false
+                        }
+                        if (kotlin.math.abs(deltaX) > touchSlop &&
+                            kotlin.math.abs(deltaX) > kotlin.math.abs(deltaY)
+                        ) {
+                            horizontalDrag = true
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                    }
+                    if (horizontalDrag) {
                         val visibleWindow = 1.0 / zoom
-                        windowStart = (windowStart - delta.toDouble() / plotWidth.toDouble() * visibleWindow)
+                        windowStart = (windowStart - deltaX.toDouble() / plotWidth.toDouble() * visibleWindow)
                             .coerceIn(0.0, 1.0 - visibleWindow)
                         invalidate()
                     }
                     lastTouchX = event.x
+                    lastTouchY = event.y
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    horizontalDrag = false
+                    return true
+                }
             }
             return true
         }
