@@ -441,6 +441,7 @@ class MainActivity : Activity() {
     private lateinit var carFieldsContainer: LinearLayout
     private lateinit var carEditorIndexedCarsContainer: LinearLayout
     private lateinit var careerDetailsContainer: LinearLayout
+    private lateinit var careerPathSelectorContainer: LinearLayout
     private lateinit var trackDetailsContainer: LinearLayout
     private lateinit var careerIndexedFilesContainer: LinearLayout
     private lateinit var trackIndexedFilesContainer: LinearLayout
@@ -1161,6 +1162,20 @@ class MainActivity : Activity() {
             matchWrap(top = 12)
         )
         liveryCard.addView(liveryDecodedPanel, matchWrap())
+        addSection(careerPage, "CAREER PATH SELECTOR")
+        val careerPathCard = card(careerPage)
+        careerPathCard.addView(
+            text("Choose a category, class, season or variant, series and tier. Each selection filters the next.", 13, UiPalette.textMuted),
+            matchWrap()
+        )
+        careerPathSelectorContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        careerPathCard.addView(careerPathSelectorContainer, matchWrap(top = 8))
+        careerPathSelectorContainer.addView(
+            text("The selector will appear when the indexed events.dat career database has loaded.", 11, UiPalette.textSubtle),
+            matchWrap()
+        )
         addSection(careerPage, "RR3 CAREER EVENTS")
         val careerCard = card(careerPage)
         careerCard.addView(
@@ -8743,6 +8758,12 @@ class MainActivity : Activity() {
             loadedCareerAutoLoadKey = null
             loadingCareerIndexPath = null
             careerDetailsContainer.removeAllViews()
+            if (::careerPathSelectorContainer.isInitialized) {
+                careerPathSelectorContainer.removeAllViews()
+                careerPathSelectorContainer.addView(
+                    text("Waiting for the depot index…", 11, UiPalette.textSubtle), matchWrap()
+                )
+            }
             careerInspectorStatus.text = "Career data will load automatically when the depot index is ready."
             return
         }
@@ -8754,6 +8775,13 @@ class MainActivity : Activity() {
             loadedCareerAutoLoadKey = null
             loadingCareerIndexPath = null
             careerDetailsContainer.removeAllViews()
+            if (::careerPathSelectorContainer.isInitialized) {
+                careerPathSelectorContainer.removeAllViews()
+                careerPathSelectorContainer.addView(
+                    text("No indexed data/events.dat.nct file was found. Index the RR3 depot or import the career file below.", 11, UiPalette.textSubtle),
+                    matchWrap()
+                )
+            }
             careerInspectorStatus.text = "No indexed data/events.dat.nct file was found."
             return
         }
@@ -9232,7 +9260,8 @@ class MainActivity : Activity() {
         val categories = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
         if (categories.isEmpty()) return
 
-        careerDetailsContainer.addView(
+        careerPathSelectorContainer.removeAllViews()
+        careerPathSelectorContainer.addView(
             text("CAREER PATH SELECTOR", 11, UiPalette.accent, bold = true),
             matchWrap(top = 12, bottom = 5)
         )
@@ -9242,12 +9271,12 @@ class MainActivity : Activity() {
         )
 
         fun addDropdown(label: String): Spinner {
-            careerDetailsContainer.addView(
+            careerPathSelectorContainer.addView(
                 text(label.uppercase(Locale.ROOT), 10, UiPalette.textMuted, bold = true),
                 matchWrap(top = 7, bottom = 3)
             )
             return Spinner(this).also { spinner ->
-                careerDetailsContainer.addView(spinner, matchWrap(bottom = 3))
+                careerPathSelectorContainer.addView(spinner, matchWrap(bottom = 3))
             }
         }
 
@@ -9306,7 +9335,7 @@ class MainActivity : Activity() {
         val selectedTierContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        careerDetailsContainer.addView(selectedTierContainer, matchWrap(top = 8))
+        careerPathSelectorContainer.addView(selectedTierContainer, matchWrap(top = 8))
 
         val categoryLabels = categories.map { it.optString("name").ifBlank { "Career" } }
         setOptions(categorySpinner, categoryLabels) { categoryIndex ->
@@ -9559,6 +9588,7 @@ class MainActivity : Activity() {
 
     private fun renderCareerDetails(name: String, size: Int, payload: JSONObject) {
         careerDetailsContainer.removeAllViews()
+        careerPathSelectorContainer.removeAllViews()
         val summary = text(
             "$name · $size bytes\nFormat version: 0x${payload.optInt("version").toString(16).uppercase()}\n" +
                 "Tracks: ${payload.optInt("tracks")} · Series: ${payload.optInt("seriesCount")} · " +
