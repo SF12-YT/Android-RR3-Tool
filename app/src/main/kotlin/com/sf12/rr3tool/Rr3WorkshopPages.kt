@@ -1529,7 +1529,7 @@ internal class Rr3WorkshopPages(
                     mapStatus.text = if (route == null) {
                         "No valid .spline or wrapped .spline.nct route was found for " + variant.folder + "."
                     } else buildString {
-                        append(result.title.ifBlank { preset.name })
+                        append(result?.title?.ifBlank { preset.name } ?: preset.name)
                         append(" · ")
                         append(route.points.size)
                         append(" AI points · ")
