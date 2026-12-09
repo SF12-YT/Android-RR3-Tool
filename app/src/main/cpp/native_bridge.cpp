@@ -3562,9 +3562,27 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerEventPackage(
                 [&](const nfsnl::Rr3Event& item) { return item.id() == eventId; });
             if (found == tier->events.end())
                 return toJava(env, errorJson("The selected event was not found in this tier. Nothing was changed."));
-            tier->events.erase(found);
-            report = "Removed event " + std::to_string(eventId) +
-                " from tier " + std::to_string(tierId) + ".";
+            if (trackName.empty()) {
+                tier->events.erase(found);
+                report = "Removed event " + std::to_string(eventId) +
+                    " from tier " + std::to_string(tierId) + ".";
+            } else {
+                if (found->a.size() < 9)
+                    return toJava(env, errorJson("The selected event has an unsupported record layout; nothing was changed."));
+                const bool knownTrack = std::any_of(career.tracks.begin(), career.tracks.end(),
+                    [&](const nfsnl::Rr3Fields& item) {
+                        return !item.empty() && item[0].s == trackName;
+                    });
+                if (!knownTrack)
+                    return toJava(env, errorJson("The selected track is not in the events.dat track list."));
+                found->a[0].u = static_cast<uint32_t>(eventType);
+                found->a[2].s = trackName;
+                if (laps > 0) found->a[3].u = static_cast<uint32_t>(laps);
+                if (fame >= 0) found->a[7].u = static_cast<uint32_t>(fame);
+                if (reward >= 0) found->a[8].u = static_cast<uint32_t>(reward);
+                report = "Updated event " + std::to_string(eventId) +
+                    " in tier " + std::to_string(tierId) + ".";
+            }
         } else {
             if (trackName.empty())
                 return toJava(env, errorJson("Choose the track for the new event."));
@@ -3627,10 +3645,17 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerEventPackage(
             });
         if (verifiedTier == verified.tiers.end())
             return toJava(env, errorJson("The updated tier was missing after read-back verification."));
-        if (eventId >= 0) {
+        if (eventId >= 0 && trackName.empty()) {
             if (std::any_of(verifiedTier->events.begin(), verifiedTier->events.end(),
                     [&](const nfsnl::Rr3Event& item) { return item.id() == eventId; }))
                 return toJava(env, errorJson("The removed event was still present after read-back verification."));
+        } else if (eventId >= 0) {
+            if (std::none_of(verifiedTier->events.begin(), verifiedTier->events.end(),
+                    [&](const nfsnl::Rr3Event& item) {
+                        return item.id() == eventId && item.type() == eventType &&
+                            item.a.size() >= 3 && item.a[2].s == trackName;
+                    }))
+                return toJava(env, errorJson("The modified event did not pass read-back verification."));
         } else if (std::none_of(verifiedTier->events.begin(), verifiedTier->events.end(),
                        [&](const nfsnl::Rr3Event& item) { return item.id() == createdEventId; })) {
             return toJava(env, errorJson("The new event was missing after read-back verification."));
