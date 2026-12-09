@@ -8757,6 +8757,16 @@ class MainActivity : Activity() {
                     val resolvedFlavour = Rr3Localization.resolve(flavourKey, names)
                     node.put("nameText", resolvedName ?: Rr3Localization.fallbackName(nameKey))
                     node.put("flavourText", resolvedFlavour.orEmpty())
+                    val hub = node.optJSONObject("hub")
+                    val hubCards = hub?.optJSONArray("cards")
+                    for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
+                        val card = hubCards?.optJSONObject(cardIndex) ?: continue
+                        val titleKey = card.optString("titleKey")
+                        val descriptionKey = card.optString("descriptionKey")
+                        card.put("titleText", Rr3Localization.resolve(titleKey, names)
+                            ?: Rr3Localization.fallbackName(titleKey))
+                        card.put("descriptionText", Rr3Localization.resolve(descriptionKey, names).orEmpty())
+                    }
                     val children = node.optJSONArray("children")
                     for (childIndex in 0 until (children?.length() ?: 0)) {
                         children?.optJSONObject(childIndex)?.let(::resolveMenuNode)
@@ -9152,6 +9162,12 @@ class MainActivity : Activity() {
         val seriesRefs = (0 until (pages?.length() ?: 0)).sumOf { pageIndex ->
             pages?.optJSONArray(pageIndex)?.length() ?: 0
         }
+        val hub = node.optJSONObject("hub")
+        val hubLists = hub?.optJSONArray("seriesLists")
+        val hubSeriesRefs = (0 until (hubLists?.length() ?: 0)).sumOf { listIndex ->
+            hubLists?.optJSONArray(listIndex)?.length() ?: 0
+        }
+        val hubCards = hub?.optJSONArray("cards")
         val indent = dp((depth * 12).coerceAtMost(48))
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9164,11 +9180,20 @@ class MainActivity : Activity() {
             card.addView(text(subtitle, 10, UiPalette.textSecondary), matchWrap(top = 2))
         }
         val childCount = node.optJSONArray("children")?.length() ?: 0
-        if (seriesRefs > 0 || childCount > 0) {
+        if (seriesRefs > 0 || hubSeriesRefs > 0 || childCount > 0) {
             card.addView(
-                text("$seriesRefs series reference(s) · $childCount nested group(s)", 9, UiPalette.textSubtle),
+                text("${seriesRefs + hubSeriesRefs} series reference(s) · ${hubCards?.length() ?: 0} hub card(s) · $childCount nested group(s)", 9, UiPalette.textSubtle),
                 matchWrap(top = 3)
             )
+        }
+        for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
+            val hubCard = hubCards?.optJSONObject(cardIndex) ?: continue
+            val hubTitle = hubCard.optString("titleText").ifBlank { hubCard.optString("titleKey") }
+            val hubDescription = hubCard.optString("descriptionText")
+            card.addView(text(hubTitle, 11, UiPalette.text, bold = true), matchWrap(top = 5))
+            if (hubDescription.isNotBlank()) {
+                card.addView(text(hubDescription, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            }
         }
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
