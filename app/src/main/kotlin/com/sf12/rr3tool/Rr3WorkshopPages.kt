@@ -1899,7 +1899,7 @@ internal class Rr3WorkshopPages(
         ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         trackSpinner.adapter = trackAdapter
         var refreshTrackCatalogAction: (() -> Unit)? = null
-        box.addView(label("TRACK", 10, muted = true, bold = true), wrap(top = 9))
+        box.addView(label("CIRCUIT", 10, muted = true, bold = true), wrap(top = 9))
         val trackControls = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1931,7 +1931,7 @@ internal class Rr3WorkshopPages(
         val variantAdapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, mutableListOf<String>())
             .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         variantSpinner.adapter = variantAdapter
-        box.addView(label("TRACK VARIANT / LAYOUT", 10, muted = true, bold = true), wrap(top = 8))
+        box.addView(label("TIME PERIOD / TRACK LAYOUT", 10, muted = true, bold = true), wrap(top = 8))
         var refreshLayoutsAction: (() -> Unit)? = null
         val variantControls = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
