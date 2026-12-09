@@ -421,13 +421,42 @@ internal class Rr3WorkshopPages(
         val aliases: List<String>
     )
 
+    private data class TrackVariant(
+        val label: String,
+        val trackDataPath: String,
+        val trackName: String,
+        val folder: String
+    )
+
     private data class TrackMapAssets(
         val title: String,
-        val minimapPath: String?,
-        val minimapPng: ByteArray?,
         val route: TrackRoutePath?,
         val aiMetadata: TrackAiMetadata?
     )
+
+    private fun discoverTrackVariants(preset: TrackPreset): List<TrackVariant> {
+        if (preset.aliases.isEmpty()) return emptyList()
+        val aliases = preset.aliases.map { it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "") }
+        return indexedFiles().asSequence().filter { entry ->
+            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            path.startsWith("tracks/data/") && path.endsWith(".bin.nct") &&
+                aliases.any { it.isNotBlank() && path.replace(Regex("[^a-z0-9]"), "").contains(it) }
+        }.mapNotNull { entry ->
+            val info = runCatching { JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry))) }.getOrNull()
+                ?: return@mapNotNull null
+            if (!info.optBoolean("ok")) return@mapNotNull null
+            val name = info.optString("name").ifBlank { preset.name }
+            val folder = info.optString("folder").replace('\\', '/').trimEnd('/')
+            if (folder.isBlank()) return@mapNotNull null
+            val time = info.optString("time").ifBlank {
+                entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
+            }
+            val layout = info.optString("layout")
+            val display = listOf(name, time, layout).filter { it.isNotBlank() }
+                .distinct().joinToString(" · ")
+            TrackVariant(display, entry.relativePath, name, folder)
+        }.distinctBy { it.trackDataPath }.sortedBy { it.label.lowercase(Locale.ROOT) }.toList()
+    }
 
     /**
      * Shape-preserving cubic Hermite interpolation. Unlike Catmull–Rom this
@@ -796,88 +825,24 @@ internal class Rr3WorkshopPages(
 
     private fun findTrackMapAssets(
         preset: TrackPreset,
+        variant: TrackVariant,
         vehicleGripG: Double,
         vehicleTopSpeedKmh: Double
     ): TrackMapAssets? {
         if (preset.aliases.isEmpty()) return null
-        val allFiles = indexedFiles()
-        val aliases = preset.aliases.map {
-            it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
-        }
-        fun matchesAlias(path: String): Boolean {
-            val normalized = path.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
-            return aliases.any { it.isNotBlank() && normalized.contains(it) }
-        }
-
-        val trackData = allFiles.filter { entry ->
-            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-            path.startsWith("tracks/data/") && path.endsWith(".bin.nct") &&
-                matchesAlias(path)
-        }
-        var resolvedFolder = ""
-        var resolvedName = ""
-        for (entry in trackData) {
-            val info = runCatching {
-                JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
-            }.getOrNull() ?: continue
-            if (!info.optBoolean("ok")) continue
-            val name = info.optString("name")
-            val nameKey = name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
-            val matched = aliases.any { alias -> nameKey.contains(alias) }
-            val folder = info.optString("folder").replace('\\', '/').trimEnd('/')
-            if (matched && folder.isNotBlank()) {
-                resolvedFolder = folder
-                resolvedName = name
-                break
-            }
-        }
-
-        val minimap = allFiles.asSequence().filter { entry ->
-            val path = entry.relativePath.replace('\\', '/')
-            val lower = path.lowercase(Locale.ROOT)
-            val leaf = lower.substringAfterLast('/')
-            val insideTrackFolder = resolvedFolder.isNotBlank() &&
-                lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
-            val directAlias = matchesAlias(lower)
-            val isMinimap = leaf.contains("minimap")
-            val isM3g = leaf.endsWith(".m3g") || leaf.endsWith(".m3g.z") || leaf.endsWith(".m3g.bin")
-            isMinimap && isM3g && (insideTrackFolder || directAlias)
-        }.firstOrNull()
-
-        var minimapPng: ByteArray? = null
-        var minimapPath: String? = null
-        if (minimap != null) {
-            var bytes = readFile(minimap)
-            if (minimap.name.lowercase(Locale.ROOT).endsWith(".z")) {
-                bytes = NativeBridge.nativeUnwrapRr3Asset(minimap.name, bytes) ?: byteArrayOf()
-            }
-            if (bytes.isNotEmpty()) {
-                minimapPng = NativeBridge.nativeRenderRr3TrackMinimap(bytes, 640, 360)
-                if (minimapPng != null) minimapPath = minimap.relativePath
-            }
-        }
-
-        val routeFiles = allFiles.filter { entry ->
+        val folderPrefix = variant.folder.lowercase(Locale.ROOT).trimEnd('/') + "/"
+        val routeFiles = indexedFiles().filter { entry ->
             val lower = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-            val insideTrackFolder = resolvedFolder.isNotBlank() &&
-                lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
-            val routeType = lower.endsWith(".spline") || lower.endsWith(".rr_ai")
-            routeType && (insideTrackFolder || matchesAlias(lower))
-        }.sortedBy { entry ->
-            val lower = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-            if (resolvedFolder.isNotBlank() &&
-                lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
-            ) 0 else 1
-        }
+            lower.startsWith(folderPrefix) &&
+                (lower.endsWith(".spline") || lower.endsWith(".rr_ai"))
+        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
 
         var splinePath: TrackRoutePath? = null
         var aiMetadata: TrackAiMetadata? = null
         for (entry in routeFiles) {
             val lower = entry.relativePath.lowercase(Locale.ROOT)
             if (lower.endsWith(".spline") && splinePath == null) {
-                splinePath = runCatching {
-                    Rr3TrackRouteParser.parseSpline(readFile(entry))
-                }.getOrNull()
+                splinePath = runCatching { Rr3TrackRouteParser.parseSpline(readFile(entry)) }.getOrNull()
             } else if (lower.endsWith(".rr_ai") && aiMetadata == null) {
                 aiMetadata = runCatching {
                     val decoded = NativeBridge.nativeDecodeRr3TrackAi(readFile(entry))
@@ -886,22 +851,11 @@ internal class Rr3WorkshopPages(
                 }.getOrNull()
             }
         }
-
         val estimatedRoute = splinePath?.let {
-            Rr3TrackRouteParser.estimateCorneringSpeeds(
-                it,
-                vehicleGripG,
-                vehicleTopSpeedKmh
-            )
+            Rr3TrackRouteParser.estimateCorneringSpeeds(it, vehicleGripG, vehicleTopSpeedKmh)
         }
-        if (minimapPng == null && estimatedRoute == null) return null
-        return TrackMapAssets(
-            title = resolvedName.ifBlank { preset.name },
-            minimapPath = minimapPath,
-            minimapPng = minimapPng,
-            route = estimatedRoute,
-            aiMetadata = aiMetadata
-        )
+        if (estimatedRoute == null) return null
+        return TrackMapAssets(variant.label.ifBlank { variant.trackName }, estimatedRoute, aiMetadata)
     }
 
     private inner class TrackRouteOverlayView : View(activity) {
