@@ -8787,7 +8787,7 @@ class MainActivity : Activity() {
         }
         val key = careerAutoLoadKey(entry)
         if (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath) return
-        inspectCareerGameFile(entry, forceReload = true)
+        inspectCareerGameFile(entry, forceReload = false)
     }
 
     private fun inspectCareerGameFile(entry: GameDataFile, forceReload: Boolean = false) {
@@ -8801,7 +8801,8 @@ class MainActivity : Activity() {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val cacheDirectory = File(filesDir, "career_events_cache").apply { mkdirs() }
-                val cacheKey = (key + "|" + entry.sizeBytes).hashCode().toUInt().toString(16)
+                val sourceModified = entry.rootPath?.let { runCatching { File(it).lastModified() }.getOrDefault(0L) } ?: 0L
+                val cacheKey = (key + "|" + entry.sizeBytes + "|" + sourceModified).hashCode().toUInt().toString(16)
                 val persistentPlain = File(cacheDirectory, "$cacheKey.dat")
                 val persistentPayload = File(cacheDirectory, "$cacheKey.json")
                 val cacheHit = !forceReload && persistentPlain.isFile &&
