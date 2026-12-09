@@ -1484,6 +1484,7 @@ internal class Rr3WorkshopPages(
             simulationTime = 0.0
             routeOverlay.activePointIndex = -1
             telemetryCard.visibility = View.GONE
+            playButton.text = "Play simulated lap"
             playButton.isEnabled = false
             playButton.alpha = 0.55f
             playbackSeekBar.isEnabled = false
