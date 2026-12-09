@@ -1689,15 +1689,70 @@ internal class Rr3WorkshopPages(
         var variantRequest = 0
         var updatingVariants = false
         var telemetryLap: TrackTelemetryLap? = null
+        var telemetryLapB: TrackTelemetryLap? = null
         var telemetryBaseRoute: TrackRoutePath? = null
+        var telemetryBaseRouteB: TrackRoutePath? = null
         var telemetryVehicleProfile: VehicleTimeProfile? = null
+        var telemetryVehicleProfileB: VehicleTimeProfile? = null
         var telemetryBrakingDistanceFeet: Double? = null
+        var telemetryBrakingDistanceFeetB: Double? = null
+        var telemetryGripG: Double? = null
+        var telemetryGripGB: Double? = null
+        var telemetryGearShiftSpeedsMph: List<Double> = emptyList()
+        var telemetryGearShiftSpeedsMphB: List<Double> = emptyList()
+        var telemetryShiftRpm: Double = 0.0
+        var telemetryShiftRpmB: Double = 0.0
+        var corneringUtilization = 1.0
         var speedLimitFraction = 1.0
         var simulationTime = 0.0
         var playbackRunning = false
         var userSeeking = false
         var lastPlaybackNanos = 0L
         val playbackHandler = Handler(Looper.getMainLooper())
+
+        fun distanceAtTime(lap: TrackTelemetryLap, seconds: Double): Double {
+            val samples = lap.samples
+            if (samples.isEmpty()) return 0.0
+            val time = seconds.coerceIn(0.0, lap.totalSeconds)
+            var index = 0
+            while (index < samples.lastIndex && samples[index + 1].elapsedSeconds <= time) index++
+            val before = samples[index]
+            val after = samples[(index + 1).coerceAtMost(samples.lastIndex)]
+            val span = after.elapsedSeconds - before.elapsedSeconds
+            val fraction = if (span > 1e-9) ((time - before.elapsedSeconds) / span).coerceIn(0.0, 1.0) else 0.0
+            return before.distanceMeters + (after.distanceMeters - before.distanceMeters) * fraction
+        }
+
+        fun timeAtDistance(lap: TrackTelemetryLap, distance: Double): Double {
+            val samples = lap.samples
+            if (samples.isEmpty()) return 0.0
+            if (distance <= samples.first().distanceMeters) return samples.first().elapsedSeconds
+            for (index in 0 until samples.lastIndex) {
+                val before = samples[index]
+                val after = samples[index + 1]
+                if (distance <= after.distanceMeters) {
+                    val span = after.distanceMeters - before.distanceMeters
+                    val fraction = if (span > 1e-9) {
+                        ((distance - before.distanceMeters) / span).coerceIn(0.0, 1.0)
+                    } else 0.0
+                    return before.elapsedSeconds + (after.elapsedSeconds - before.elapsedSeconds) * fraction
+                }
+            }
+            return lap.totalSeconds
+        }
+
+        fun refreshGraphSamples() {
+            graphView.samples = if (graphVehicleSpinner.selectedItemPosition == 1) {
+                telemetryLapB?.samples.orEmpty()
+            } else telemetryLap?.samples.orEmpty()
+        }
+
+        graphVehicleSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parentView: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parentView: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshGraphSamples()
+            }
+        }
 
         fun updateTelemetryAt(seconds: Double) {
             val lap = telemetryLap ?: return
@@ -1725,9 +1780,28 @@ internal class Rr3WorkshopPages(
             throttleBar.fraction = throttle
             brakeBar.fraction = brake
             speedValue.text = String.format(Locale.ROOT, "%.0f", speed)
-            longitudinalGValue.text = "LONGITUDINAL  " + String.format(Locale.ROOT, "%+.2f G", longitudinal)
-            lateralGValue.text = "LATERAL  " + String.format(Locale.ROOT, "%+.2f G", lateral)
+            gForceMeter.longitudinalG = longitudinal
+            gForceMeter.lateralG = lateral
+            gForceReadout.text = "LONG " + String.format(Locale.ROOT, "%+.2f G", longitudinal) +
+                "   LAT " + String.format(Locale.ROOT, "%+.2f G", lateral)
             lapTimeLabel.text = "LAP TIME  " + clockTime(simulationTime) + " / " + clockTime(lap.totalSeconds)
+
+            val comparisonLap = telemetryLapB
+            if (comparisonLap != null) {
+                val referenceDistance = distanceAtTime(lap, simulationTime)
+                val comparisonDistance = distanceAtTime(comparisonLap, simulationTime)
+                val bIndex = comparisonLap.samples.indices.minByOrNull { sampleIndex ->
+                    kotlin.math.abs(comparisonLap.samples[sampleIndex].distanceMeters - comparisonDistance)
+                } ?: -1
+                routeOverlay.vehicleBPointIndex = bIndex
+                val bArrivalAtReference = timeAtDistance(comparisonLap, referenceDistance)
+                val delta = bArrivalAtReference - simulationTime
+                deltaLabel.text = "A  +0.00 s   ·   B  " + String.format(Locale.ROOT, "%+.2f s", delta) +
+                    if (delta < -0.005) "  AHEAD" else if (delta > 0.005) "  BEHIND" else "  EVEN"
+            } else {
+                routeOverlay.vehicleBPointIndex = -1
+                deltaLabel.text = "A  +0.00 s   ·   B  —"
+            }
             if (!userSeeking) {
                 playbackSeekBar.progress = (simulationTime / lap.totalSeconds * playbackSeekBar.max)
                     .toInt().coerceIn(0, playbackSeekBar.max)
