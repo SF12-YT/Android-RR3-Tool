@@ -911,20 +911,9 @@ internal class Rr3WorkshopPages(
                 invalidate()
             }
 
-        private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(238, 241, 244)
-            style = Paint.Style.FILL
-        }
         private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(4).toFloat()
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(45, 54, 64)
-            style = Paint.Style.STROKE
-            strokeWidth = dp(7).toFloat()
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -933,23 +922,21 @@ internal class Rr3WorkshopPages(
             style = Paint.Style.FILL
         }
         private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(55, 65, 75)
+            color = android.graphics.Color.WHITE
             textSize = dp(10).toFloat()
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(dp(3).toFloat(), 0f, 0f, android.graphics.Color.BLACK)
         }
 
         init {
-            // This is deliberately an independent, light-backed speed map.
-            // Never composite it over the game's already-rendered minimap:
-            // the minimap contains its own circuit outline and causes a
-            // visibly doubled track when the AI spline is drawn on top.
-            setBackgroundColor(android.graphics.Color.rgb(238, 241, 244))
-            isOpaque = true
+            // Transparent overlay: preserve the original depot minimap.
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            isOpaque = false
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            canvas.drawColor(android.graphics.Color.rgb(238, 241, 244))
             val points = routePoints
             if (points.size < 2 || width <= 0 || height <= 0) {
                 canvas.drawText("AI route unavailable", dp(12).toFloat(), dp(22).toFloat(), labelPaint)
@@ -972,9 +959,9 @@ internal class Rr3WorkshopPages(
             fun sx(p: TrackRoutePoint) = offsetX + p.xMeters.toFloat() * scale
             fun sy(p: TrackRoutePoint) = offsetY - p.zMeters.toFloat() * scale
             fun colour(speed: Double): Int = when {
-                speed >= 180.0 -> android.graphics.Color.rgb(20, 145, 75)
-                speed >= 110.0 -> android.graphics.Color.rgb(205, 145, 0)
-                else -> android.graphics.Color.rgb(195, 48, 48)
+                speed >= 180.0 -> android.graphics.Color.rgb(0, 255, 135)
+                speed >= 110.0 -> android.graphics.Color.rgb(255, 220, 0)
+                else -> android.graphics.Color.rgb(255, 65, 75)
             }
 
             for (index in 0 until points.lastIndex) {
@@ -984,8 +971,9 @@ internal class Rr3WorkshopPages(
                 val y1 = sy(a)
                 val x2 = sx(b)
                 val y2 = sy(b)
-                canvas.drawLine(x1, y1, x2, y2, outlinePaint)
+                routePaint.strokeWidth = dp(3).toFloat()
                 routePaint.color = colour((a.estimatedSpeedKmh + b.estimatedSpeedKmh) * 0.5)
+                routePaint.alpha = 235
                 canvas.drawLine(x1, y1, x2, y2, routePaint)
             }
             val first = points.first()
@@ -1171,10 +1159,11 @@ internal class Rr3WorkshopPages(
                     if (token != mapRequest) return@runOnUiThread
                     val route = result?.route
                     routeOverlay.routePoints = route?.points.orEmpty()
-                    val showRouteMap = route != null
-                    routeOverlay.visibility = if (showRouteMap) View.VISIBLE else View.GONE
-                    mapImage.visibility = if (showRouteMap) View.GONE else View.VISIBLE
                     if (bitmap != null) mapImage.setImageBitmap(bitmap)
+                    // Keep the actual depot minimap visible as the base layer.
+                    // The AI spline is only a transparent speed trace above it.
+                    mapImage.visibility = if (bitmap != null) View.VISIBLE else View.GONE
+                    routeOverlay.visibility = if (route != null) View.VISIBLE else View.GONE
                     val ai = result?.aiMetadata
                     when {
                         bitmap == null && route == null -> {
