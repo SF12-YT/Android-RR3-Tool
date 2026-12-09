@@ -1111,7 +1111,7 @@ internal class Rr3WorkshopPages(
                     mapStatus.text = if (route == null) {
                         "No valid .spline route found in " + variant.folder + "."
                     } else buildString {
-                        append(result.title)
+                        append(result?.title ?: preset.name)
                         append(" · ")
                         append(route.points.size)
                         append(" AI points · ")
