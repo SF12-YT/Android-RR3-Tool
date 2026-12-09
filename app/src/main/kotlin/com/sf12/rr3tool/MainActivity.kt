@@ -507,6 +507,7 @@ class MainActivity : Activity() {
     private val expandedLiveryBrands = mutableSetOf<String>()
     private val expandedCarEditorBrands = mutableSetOf<String>()
     private var rr3IndexedCars: List<Rr3IndexedCar> = emptyList()
+    private var activeWorkshopPages: Rr3WorkshopPages? = null
     private var rr3CarCatalogLoading = false
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
@@ -1749,6 +1750,7 @@ class MainActivity : Activity() {
                 launchRr3OutputPicker()
             }
         )
+        activeWorkshopPages = workshopPages
         workshopToolNames.forEach { name ->
             toolPages.getValue(name).addView(workshopPages.create(name), matchWrap())
         }
@@ -12869,6 +12871,7 @@ class MainActivity : Activity() {
     @Deprecated("Using the document-tree activity result to persist a folder grant")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (activeWorkshopPages?.handleActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode == requestGameDataTree) {
             if (resultCode != RESULT_OK || data?.data == null) {
                 setGameDataStatus("Rootless depot selection cancelled.")
