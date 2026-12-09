@@ -4,13 +4,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.DialogInterface
 import android.graphics.BitmapFactory
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.LinearGradient
 import android.graphics.Shader
-import android.graphics.PathEffect
 import android.graphics.DashPathEffect
 import android.graphics.Typeface
 import android.text.Editable
@@ -415,23 +413,6 @@ internal class Rr3WorkshopPages(
         root.addView(details, wrap())
         return root
     }
-
-    private data class VehicleMetric(
-        val key: String,
-        val title: String,
-        val unit: String,
-        val higherIsBetter: Boolean,
-        val aliases: List<String> = emptyList()
-    )
-
-    private data class VehicleMetricPoint(
-        val title: String,
-        val aValue: Double,
-        val bValue: Double,
-        val unit: String,
-        val scoreA: Double,
-        val scoreB: Double
-    )
 
     private data class TrackPreset(
         val name: String,
