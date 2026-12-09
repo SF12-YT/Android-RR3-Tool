@@ -2641,6 +2641,7 @@ internal class Rr3WorkshopPages(
                         append(route.points.size)
                         append(" AI points · ")
                         append(String.format(Locale.ROOT, "%.3f km", route.lengthMeters / 1000.0))
+                        append(" · S1–S3 equal-distance sectors")
                         append(" · A grip ")
                         append(String.format(Locale.ROOT, "%.3f G", vehicleGrip))
                         if (ai != null) {
