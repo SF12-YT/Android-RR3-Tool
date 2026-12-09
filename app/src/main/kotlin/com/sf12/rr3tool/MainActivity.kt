@@ -9166,7 +9166,7 @@ class MainActivity : Activity() {
         node: JSONObject,
         depth: Int,
         target: LinearLayout,
-        seriesByIndex: Map<Int, JSONObject>,
+        seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
@@ -9223,7 +9223,7 @@ class MainActivity : Activity() {
             }
         }
         for (seriesIndex in distinctSeriesReferences.take(12)) {
-            val seriesItem = seriesByIndex[seriesIndex] ?: continue
+            val seriesItem = seriesById[seriesIndex] ?: continue
             val seriesId = seriesItem.optInt("id", -1)
             val seriesTitle = seriesItem.optString("displayTitle").ifBlank {
                 seriesItem.optString("titleText").ifBlank { seriesItem.optString("titleKey") }
@@ -9292,7 +9292,7 @@ class MainActivity : Activity() {
         val children = node.optJSONArray("children")
         for (index in 0 until (children?.length() ?: 0)) {
             children?.optJSONObject(index)?.let {
-                renderCareerMenuNode(it, depth + 1, target, seriesByIndex, tiersBySeriesId)
+                renderCareerMenuNode(it, depth + 1, target, seriesById, tiersBySeriesId)
             }
         }
     }
@@ -9310,8 +9310,8 @@ class MainActivity : Activity() {
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
         val menu = payload.optJSONArray("menu")
         val menuSeries = payload.optJSONArray("series")
-        val menuSeriesByIndex = (0 until (menuSeries?.length() ?: 0)).mapNotNull { index ->
-            menuSeries?.optJSONObject(index)?.let { it.optInt("index", -1) to it }
+        val menuSeriesById = (0 until (menuSeries?.length() ?: 0)).mapNotNull { index ->
+            menuSeries?.optJSONObject(index)?.let { it.optInt("id", -1) to it }
         }.filter { it.first >= 0 }.toMap()
         val menuTiers = payload.optJSONArray("tiers")
         val menuTiersBySeriesId = (0 until (menuTiers?.length() ?: 0))
@@ -9334,7 +9334,7 @@ class MainActivity : Activity() {
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
                     nodes?.optJSONObject(nodeIndex)?.let {
-                    renderCareerMenuNode(it, 0, groupCard, menuSeriesByIndex, menuTiersBySeriesId)
+                    renderCareerMenuNode(it, 0, groupCard, menuSeriesById, menuTiersBySeriesId)
                 }
                 }
             }
