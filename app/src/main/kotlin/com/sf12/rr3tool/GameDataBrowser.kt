@@ -67,7 +67,7 @@ internal object GameDataBrowser {
             val absolutePath = if (reportedSize != null) line.substring(separator + 1) else line.trim()
             if (absolutePath.isEmpty() || !absolutePath.startsWith(root + "/")) continue
             val relativePath = absolutePath.removePrefix(root + "/")
-            if (relativePath.isEmpty()) continue
+            if (relativePath.isEmpty() || relativePath.split('/').any { it.equals(".rr3tool", ignoreCase = true) }) continue
             val name = relativePath.substringAfterLast('/')
             result.add(
                 GameDataFile(
@@ -124,11 +124,13 @@ internal object GameDataBrowser {
             for (child in children(resolver, treeUri, folder.documentId)) {
                 val path = if (folder.path.isEmpty()) child.name else folder.path + "/" + child.name
                 if (child.isDirectory) {
-                    if (folder.depth < 128) {
+                    // Keep toolkit diagnostics out of the RR3 asset index.
+                    if (!child.name.equals(".rr3tool", ignoreCase = true) && folder.depth < 128) {
                         queue.add(Folder(child.documentId, path, folder.depth + 1))
                     }
                     continue
                 }
+                if (path.split('/').any { it.equals(".rr3tool", ignoreCase = true) }) continue
 
                 val effectiveName = child.name.removeSuffixIgnoreCase(".bin")
                     .removeSuffixIgnoreCase(".z")
