@@ -7251,6 +7251,7 @@ class MainActivity : Activity() {
         trackMetadataCacheHydrated = true
         val stored = preferences.getString("rr3_track_metadata_cache_v1", null) ?: return
         val cache = runCatching { JSONObject(stored) }.getOrNull() ?: return
+        if (cache.optString("_depot") != preferences.getString("game_data_root_dir", null).orEmpty()) return
         for (entry in entries) {
             if (entry.sizeBytes < 0L) continue
             val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
@@ -7268,7 +7269,7 @@ class MainActivity : Activity() {
         val sizes = entries.associate {
             it.relativePath.replace('\\', '/').lowercase(Locale.ROOT) to it.sizeBytes
         }
-        val output = JSONObject()
+        val output = JSONObject().put("_depot", preferences.getString("game_data_root_dir", null).orEmpty())
         indexedTrackInfoCache.entries.toList().takeLast(700).forEach { (key, info) ->
             val size = sizes[key] ?: return@forEach
             if (size < 0L) return@forEach
@@ -8624,6 +8625,18 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
+        val destination = selectedCareerDestinationLabel.takeIf {
+            selectedCareerDestinationIds == (seriesId to tierId) && it.isNotBlank()
+        }
+        if (destination != null) {
+            body.addView(text("CAREER DESTINATION", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            body.addView(text(destination, 13, UiPalette.text, bold = true), matchWrap(bottom = 10))
+        } else {
+            body.addView(
+                text("Destination · Series $seriesId  ›  Tier $tierId", 12, UiPalette.textSecondary),
+                matchWrap(bottom = 10)
+            )
+        }
         val typeSpinner = Spinner(this)
         val typeAdapter = ArrayAdapter(
             this,
@@ -9559,8 +9572,8 @@ class MainActivity : Activity() {
                     )
                     row.gravity = Gravity.CENTER_VERTICAL
                     row.includeFontPadding = false
-                    row.maxLines = if (dropDown) 2 else 1
-                    row.ellipsize = android.text.TextUtils.TruncateAt.END
+                    row.maxLines = if (dropDown) 4 else 3
+                    row.ellipsize = null
                     row.setPadding(dp(13), dp(if (dropDown) 12 else 13), dp(13), dp(if (dropDown) 12 else 13))
                     row.minimumHeight = dp(46)
                     row.setBackgroundColor(
@@ -9596,9 +9609,11 @@ class MainActivity : Activity() {
             if (labels.isNotEmpty()) onSelected(0)
         }
 
-        fun nodeLabel(node: JSONObject): String =
-            node.optString("nameText").ifBlank { node.optString("nameKey") }
-                .ifBlank { "Unnamed selection" }
+        fun nodeLabel(node: JSONObject, kind: String = "auto"): String =
+            Rr3EditorLogic.cleanCareerMenuLabel(
+                node.optString("nameText").ifBlank { node.optString("nameKey") },
+                kind
+            ).ifBlank { "Unnamed selection" }
 
         fun collectVariantOptions(classNode: JSONObject): List<Pair<String, JSONObject>> {
             val options = mutableListOf<Pair<String, JSONObject>>()
@@ -9606,7 +9621,7 @@ class MainActivity : Activity() {
                 options.add("Direct series" to classNode)
             }
             fun visit(node: JSONObject, parentPath: List<String>) {
-                val path = parentPath + nodeLabel(node)
+                val path = parentPath + nodeLabel(node, "variant")
                 if (careerMenuSeriesItems(node, seriesById).isNotEmpty()) {
                     options.add(path.joinToString("  ›  ") to node)
                 }
@@ -9637,7 +9652,9 @@ class MainActivity : Activity() {
             val category = categories[categoryIndex]
             val groups = category.optJSONArray("groups")
             val classes = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optJSONObject(it) }
-            setOptions(classSpinner, classes.map(::nodeLabel)) { classIndex ->
+            selectedCareerDestinationIds = null
+            selectedCareerDestinationLabel = ""
+            setOptions(classSpinner, classes.map { nodeLabel(it, "class") }) { classIndex ->
                 val selectedClass = classes[classIndex]
                 val variants = collectVariantOptions(selectedClass)
                 setOptions(variantSpinner, variants.map { it.first }) { variantIndex ->
@@ -9652,15 +9669,33 @@ class MainActivity : Activity() {
                         val (seriesId, _) = seriesItems[seriesIndex]
                         val tiers = tiersBySeriesId[seriesId].orEmpty().sortedBy { it.optInt("index") }
                         setOptions(tierSpinner, tiers.map { tier ->
-                            val name = tier.optString("displayName")
-                                .ifBlank { tier.optString("nameText") }
-                                .ifBlank { "Tier " + tier.optInt("id") }
-                            val subtitle = tier.optString("displayTitle")
-                                .ifBlank { tier.optString("displayText") }
-                            name + subtitle.takeIf { it.isNotBlank() }?.let { "  ·  $it" }.orEmpty()
+                            Rr3EditorLogic.formatCareerTierName(
+                                tier.optString("displayName").ifBlank {
+                                    tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                                },
+                                tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
+                                tier.optInt("index")
+                            )
                         }) { tierIndex ->
                             val tier = tiers[tierIndex]
                             val tierId = tier.optInt("id", -1)
+                            val categoryLabel = Rr3EditorLogic.cleanCareerMenuLabel(category.optString("name"), "auto")
+                            val classLabel = nodeLabel(selectedClass, "class")
+                            val variantLabel = variants[variantIndex].first
+                            val seriesLabel = seriesItems[seriesIndex].second.optString("displayTitle")
+                                .ifBlank { seriesItems[seriesIndex].second.optString("titleText") }
+                                .ifBlank { seriesItems[seriesIndex].second.optString("titleKey") }
+                            val tierLabel = Rr3EditorLogic.formatCareerTierName(
+                                tier.optString("displayName").ifBlank {
+                                    tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                                },
+                                tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
+                                tier.optInt("index")
+                            )
+                            selectedCareerDestinationIds = seriesId to tierId
+                            selectedCareerDestinationLabel = listOf(
+                                categoryLabel, classLabel, variantLabel, seriesLabel, tierLabel
+                            ).filter { it.isNotBlank() }.joinToString("  ›  ")
                             selectedTierContainer.removeAllViews()
                             val card = LinearLayout(this).apply {
                                 orientation = LinearLayout.VERTICAL
@@ -9672,7 +9707,7 @@ class MainActivity : Activity() {
                                 .ifBlank { seriesItems[seriesIndex].second.optString("titleText") }
                                 .ifBlank { "Series $seriesId" }
                             card.addView(
-                                text("$seriesTitle  ›  Tier $tierId", 12, UiPalette.text, bold = true),
+                                text(selectedCareerDestinationLabel, 12, UiPalette.text, bold = true),
                                 matchWrap()
                             )
                             card.addView(
@@ -9773,8 +9808,10 @@ class MainActivity : Activity() {
         seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
-        val title = node.optString("nameText").ifBlank { node.optString("nameKey") }
-        val subtitle = node.optString("flavourText")
+        val title = Rr3EditorLogic.cleanCareerMenuLabel(
+            node.optString("nameText").ifBlank { node.optString("nameKey") }
+        )
+        val subtitle = Rr3EditorLogic.cleanCareerMenuLabel(node.optString("flavourText"), "variant")
         val pages = node.optJSONArray("pages")
         val seriesRefs = (0 until (pages?.length() ?: 0)).sumOf { pageIndex ->
             pages?.optJSONArray(pageIndex)?.length() ?: 0
@@ -9927,7 +9964,10 @@ class MainActivity : Activity() {
                     background = rounded(UiPalette.surfaceRaised, dp(10).toFloat())
                 }
                 careerDetailsContainer.addView(groupCard, matchWrap(bottom = 8))
-                groupCard.addView(text(group.optString("name"), 14, UiPalette.text, bold = true), matchWrap(bottom = 5))
+                groupCard.addView(
+                    text(Rr3EditorLogic.cleanCareerMenuLabel(group.optString("name")), 14, UiPalette.text, bold = true),
+                    matchWrap(bottom = 5)
+                )
                 val nodes = group.optJSONArray("groups")
                 for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
                     nodes?.optJSONObject(nodeIndex)?.let {
