@@ -644,7 +644,7 @@ internal class Rr3WorkshopPages(
 
     private data class SpeedTimeCurve(
         val points: List<Pair<Double, Double>>,
-        val vehicleB: Boolean,
+        val color: Int,
         val braking: Boolean = false,
         val markersOnly: Boolean = false
     )
@@ -665,38 +665,59 @@ internal class Rr3WorkshopPages(
         return VehicleTimeProfile(acceleration, braking, gearChanges)
     }
 
-    private fun nextVehicleAGraphColor(): Int {
-        // Keep Vehicle A vivid and clearly separate from Vehicle B's blue.
-        // Avoid repeating the previous selection so a fresh graph gets a new colour.
-        val palette = intArrayOf(
-            android.graphics.Color.rgb(255, 112, 67),  // coral
-            android.graphics.Color.rgb(0, 150, 136),   // teal
-            android.graphics.Color.rgb(171, 71, 188),  // violet
-            android.graphics.Color.rgb(236, 64, 122),  // pink
-            android.graphics.Color.rgb(124, 179, 66),  // green
-            android.graphics.Color.rgb(251, 140, 0),   // orange
-            android.graphics.Color.rgb(198, 40, 40),   // red
-            android.graphics.Color.rgb(121, 85, 72),   // brown
-            android.graphics.Color.rgb(173, 20, 87),   // magenta
-            android.graphics.Color.rgb(0, 137, 123)    // deep teal
-        )
+    private fun nextPerformanceGraphColor(
+        preferenceKey: String,
+        palette: IntArray,
+        excluded: Set<Int> = emptySet()
+    ): Int {
         val preferences = activity.getSharedPreferences("rr3_tool", 0)
-        val previous = preferences.getInt("vehicle_a_graph_color", 0)
-        val candidates = palette.filter { it != previous && it != UiPalette.accent }
-        val chosen = candidates.random()
-        preferences.edit().putInt("vehicle_a_graph_color", chosen).apply()
+        val previous = preferences.getInt(preferenceKey, 0)
+        val usable = palette.filter { it !in excluded }
+        val candidates = usable.filter { it != previous }
+        val chosen = (candidates.ifEmpty { usable.ifEmpty { palette.toList() } }).random()
+        preferences.edit().putInt(preferenceKey, chosen).apply()
         return chosen
     }
 
     private fun renderPerformanceGraph(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
         val profileA = vehicleTimeProfile(a)
         val profileB = b?.let(::vehicleTimeProfile)
-        val vehicleAColor = nextVehicleAGraphColor()
-        val vehicleBColor = UiPalette.accent
+        val accelerationPalette = intArrayOf(
+            android.graphics.Color.rgb(0, 160, 105),
+            android.graphics.Color.rgb(0, 190, 145),
+            android.graphics.Color.rgb(0, 155, 205),
+            android.graphics.Color.rgb(35, 125, 225),
+            android.graphics.Color.rgb(55, 175, 210),
+            android.graphics.Color.rgb(75, 155, 190)
+        )
+        val brakingPalette = intArrayOf(
+            android.graphics.Color.rgb(225, 55, 45),
+            android.graphics.Color.rgb(245, 85, 45),
+            android.graphics.Color.rgb(255, 112, 45),
+            android.graphics.Color.rgb(235, 95, 25),
+            android.graphics.Color.rgb(255, 145, 55),
+            android.graphics.Color.rgb(195, 65, 35)
+        )
+        val accelerationColorA = nextPerformanceGraphColor(
+            "performance_graph_a_acceleration", accelerationPalette
+        )
+        val brakingColorA = nextPerformanceGraphColor(
+            "performance_graph_a_braking", brakingPalette
+        )
+        val accelerationColorB = b?.let {
+            nextPerformanceGraphColor(
+                "performance_graph_b_acceleration", accelerationPalette, setOf(accelerationColorA)
+            )
+        }
+        val brakingColorB = b?.let {
+            nextPerformanceGraphColor(
+                "performance_graph_b_braking", brakingPalette, setOf(brakingColorA)
+            )
+        }
         val graphCard = card(
             parent,
             "Performance graph · speed vs time",
-            "Acceleration is calibrated to RR3's stored 0–60 time, power, weight and grip. Braking uses the stored 60–0 distance. Gear changes are overlaid on the acceleration curve."
+            "Acceleration uses a random green-to-blue shade; braking uses a random red-to-orange shade. Vehicle A and B receive separate shades. Gear changes match their vehicle's acceleration colour."
         )
         val toggles = column()
         val graphContainer = column()
@@ -710,19 +731,25 @@ internal class Rr3WorkshopPages(
         fun render() {
             graphContainer.removeAllViews()
             val curves = mutableListOf<SpeedTimeCurve>()
-            if ("a_accel" in selected) profileA?.let { curves += SpeedTimeCurve(it.acceleration, false) }
-            if ("a_brake" in selected) profileA?.let { curves += SpeedTimeCurve(it.braking, false, braking = true) }
-            if ("a_gears" in selected) profileA?.let { curves += SpeedTimeCurve(it.gearChanges, false, markersOnly = true) }
-            if ("b_accel" in selected) profileB?.let { curves += SpeedTimeCurve(it.acceleration, true) }
-            if ("b_brake" in selected) profileB?.let { curves += SpeedTimeCurve(it.braking, true, braking = true) }
-            if ("b_gears" in selected) profileB?.let { curves += SpeedTimeCurve(it.gearChanges, true, markersOnly = true) }
+            if ("a_accel" in selected) profileA?.let { curves += SpeedTimeCurve(it.acceleration, accelerationColorA) }
+            if ("a_brake" in selected) profileA?.let { curves += SpeedTimeCurve(it.braking, brakingColorA, braking = true) }
+            if ("a_gears" in selected) profileA?.let { curves += SpeedTimeCurve(it.gearChanges, accelerationColorA, markersOnly = true) }
+            if ("b_accel" in selected) profileB?.let {
+                curves += SpeedTimeCurve(it.acceleration, accelerationColorB ?: accelerationColorA)
+            }
+            if ("b_brake" in selected) profileB?.let {
+                curves += SpeedTimeCurve(it.braking, brakingColorB ?: brakingColorA, braking = true)
+            }
+            if ("b_gears" in selected) profileB?.let {
+                curves += SpeedTimeCurve(it.gearChanges, accelerationColorB ?: accelerationColorA, markersOnly = true)
+            }
             if (curves.isEmpty()) {
                 graphContainer.addView(
                     label("No complete vehicle time profile is available. Required RR3 fields include 0–60, 60–0, weight, power, grip and top speed.", 11, muted = true),
                     wrap(top = 6)
                 )
             } else {
-                graphContainer.addView(speedTimeGraph(curves, vehicleAColor, vehicleBColor), wrap())
+                graphContainer.addView(speedTimeGraph(curves), wrap())
             }
         }
 
@@ -765,11 +792,7 @@ internal class Rr3WorkshopPages(
         render()
     }
 
-    private fun speedTimeGraph(
-        curves: List<SpeedTimeCurve>,
-        vehicleAColor: Int,
-        vehicleBColor: Int
-    ): View = object : View(activity) {
+    private fun speedTimeGraph(curves: List<SpeedTimeCurve>): View = object : View(activity) {
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = UiPalette.outline
             strokeWidth = dp(1).toFloat()
@@ -778,22 +801,15 @@ internal class Rr3WorkshopPages(
             color = UiPalette.textMuted
             textSize = dp(9).toFloat()
         }
-        private val lineA = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = vehicleAColor
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(3).toFloat()
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        private val lineB = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = vehicleBColor
-            style = Paint.Style.STROKE
-            strokeWidth = dp(3).toFloat()
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+        private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
         }
-        private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vehicleAColor }
-        private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vehicleBColor }
 
         init {
             minimumHeight = dp(265)
@@ -826,28 +842,42 @@ internal class Rr3WorkshopPages(
             canvas.drawText("TIME (SECONDS)", left, height - dp(5).toFloat(), textPaint)
 
             for (curve in curves) {
-                val line = if (curve.vehicleB) lineB else lineA
-                val marker = if (curve.vehicleB) markerB else markerA
+                linePaint.color = curve.color
+                markerPaint.color = curve.color
                 if (curve.markersOnly) {
                     curve.points.forEach { (time, speed) ->
-                        canvas.drawCircle(x(time), y(speed), dp(4).toFloat(), marker)
+                        canvas.drawCircle(x(time), y(speed), dp(4).toFloat(), markerPaint)
                     }
                 } else {
-                    line.pathEffect = if (curve.braking) DashPathEffect(floatArrayOf(dp(7).toFloat(), dp(4).toFloat()), 0f) else null
+                    linePaint.pathEffect = if (curve.braking) {
+                        DashPathEffect(floatArrayOf(dp(7).toFloat(), dp(4).toFloat()), 0f)
+                    } else null
                     val points = curve.points.map { x(it.first) to y(it.second) }
-                    canvas.drawPath(smoothPath(points), line)
-                    line.pathEffect = null
+                    canvas.drawPath(smoothPath(points), linePaint)
+                    linePaint.pathEffect = null
                     curve.points.filterIndexed { index, _ -> index == 0 || index == curve.points.lastIndex }
-                        .forEach { (time, speed) -> canvas.drawCircle(x(time), y(speed), dp(3).toFloat(), marker) }
+                        .forEach { (time, speed) ->
+                            canvas.drawCircle(x(time), y(speed), dp(3).toFloat(), markerPaint)
+                        }
                 }
             }
             val legendY = dp(18).toFloat()
-            canvas.drawLine(left + dp(70), legendY, left + dp(88), legendY, lineA)
-            canvas.drawText("Vehicle A", left + dp(93), legendY + dp(3), textPaint)
-            val second = left + dp(170)
-            canvas.drawLine(second, legendY, second + dp(18), legendY, lineB)
-            canvas.drawText("Vehicle B", second + dp(23), legendY + dp(3), textPaint)
-            canvas.drawText("Dashed: braking · dots: gear changes", second + dp(100), legendY + dp(3), textPaint)
+            val accelerationLegendColor = curves.firstOrNull { !it.braking && !it.markersOnly }?.color
+                ?: android.graphics.Color.rgb(0, 160, 105)
+            val brakingLegendColor = curves.firstOrNull { it.braking }?.color
+                ?: android.graphics.Color.rgb(245, 85, 45)
+            linePaint.pathEffect = null
+            linePaint.color = accelerationLegendColor
+            canvas.drawLine(left, legendY, left + dp(18), legendY, linePaint)
+            canvas.drawText("Acceleration", left + dp(23), legendY + dp(3), textPaint)
+            linePaint.color = brakingLegendColor
+            linePaint.pathEffect = DashPathEffect(floatArrayOf(dp(5).toFloat(), dp(3).toFloat()), 0f)
+            canvas.drawLine(left + dp(112), legendY, left + dp(130), legendY, linePaint)
+            linePaint.pathEffect = null
+            canvas.drawText("Braking", left + dp(135), legendY + dp(3), textPaint)
+            markerPaint.color = accelerationLegendColor
+            canvas.drawCircle(left + dp(214), legendY - dp(1), dp(3).toFloat(), markerPaint)
+            canvas.drawText("Gears", left + dp(221), legendY + dp(3), textPaint)
         }
     }
 
@@ -869,8 +899,9 @@ internal class Rr3WorkshopPages(
 
         val allRouteFiles = indexedFiles().filter { entry ->
             val path = cleanPath(entry.relativePath)
-            path.endsWith(".spline") || path.endsWith(".spline.nct") ||
-                path.endsWith(".rr_ai") || path.endsWith(".rr_ai.nct")
+            Rr3TrackAssetPathRules.isTrackRouteAsset(path) &&
+                (path.endsWith(".spline") || path.endsWith(".spline.nct") ||
+                    path.endsWith(".rr_ai") || path.endsWith(".rr_ai.nct"))
         }
         val folder = cleanPath(variant.folder)
         val folderLeaf = folder.substringAfterLast('/')
@@ -1031,7 +1062,7 @@ internal class Rr3WorkshopPages(
 
         init {
             // Standalone map: render only the selected AI spline, no minimap layer.
-            setBackgroundColor(UiPalette.background)
+            setBackgroundColor(android.graphics.Color.rgb(42, 44, 48))
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         }
 
@@ -1056,10 +1087,10 @@ internal class Rr3WorkshopPages(
             )
             val left = (width - spanX * scale) * 0.5f
             val top = (height - spanZ * scale) * 0.5f
-            // Mirror both drawing axes (a 180-degree map flip) without changing
-            // the spline's point order or the simulated lap's travel direction.
+            // Rotate the map 180 degrees without changing spline point order
+            // or the simulated lap's travel direction.
             fun sx(p: TrackRoutePoint) = left + (maxX - p.xMeters).toFloat() * scale
-            fun sy(p: TrackRoutePoint) = top + (p.zMeters - minZ).toFloat() * scale
+            fun sy(p: TrackRoutePoint) = top + (maxZ - p.zMeters).toFloat() * scale
 
             // Smooth speed scale relative to this vehicle's maximum KPH.
             // Below 0.27× is blood red; 0.27–0.48× transitions to red;
@@ -1089,12 +1120,22 @@ internal class Rr3WorkshopPages(
                 }
             }
 
+            // The unvisited route stays visible in white. Reveal its speed
+            // colouring progressively only after the playback dot passes it.
+            routePaint.strokeWidth = dp(3).toFloat()
+            routePaint.color = android.graphics.Color.WHITE
+            routePaint.alpha = 255
             for (index in 0 until points.lastIndex) {
                 val a = points[index]
                 val b = points[index + 1]
-                routePaint.strokeWidth = dp(3).toFloat()
+                canvas.drawLine(sx(a), sy(a), sx(b), sy(b), routePaint)
+            }
+            val passedPointLimit = activePointIndex.coerceIn(0, points.lastIndex)
+            routePaint.alpha = 235
+            for (index in 0 until passedPointLimit) {
+                val a = points[index]
+                val b = points[index + 1]
                 routePaint.color = colour((a.estimatedSpeedKmh + b.estimatedSpeedKmh) * 0.5)
-                routePaint.alpha = 235
                 canvas.drawLine(sx(a), sy(a), sx(b), sy(b), routePaint)
             }
             val first = points.first()
@@ -1168,8 +1209,11 @@ internal class Rr3WorkshopPages(
             canvas.drawText("BACK −G", cx - textPaint.measureText("BACK −G") / 2f, height - dp(3).toFloat(), textPaint)
             canvas.drawText("LEFT", dp(2).toFloat(), cy + dp(3).toFloat(), textPaint)
             canvas.drawText("RIGHT", width - dp(30).toFloat(), cy + dp(3).toFloat(), textPaint)
-            val x = cx + (lateralG / 2.0).coerceIn(-1.0, 1.0).toFloat() * radius
-            val y = cy - (longitudinalG / 2.0).coerceIn(-1.0, 1.0).toFloat() * radius
+            // The full vector magnitude reaches the edge at 8 G.
+            val magnitude = kotlin.math.hypot(longitudinalG, lateralG)
+            val limitScale = if (magnitude > 8.0) 8.0 / magnitude else 1.0
+            val x = cx + (lateralG * limitScale / 8.0).toFloat() * radius
+            val y = cy - (longitudinalG * limitScale / 8.0).toFloat() * radius
             canvas.drawCircle(x, y, dp(5).toFloat(), markerPaint)
             canvas.drawCircle(x, y, dp(5).toFloat(), ringPaint)
         }
@@ -1430,7 +1474,7 @@ internal class Rr3WorkshopPages(
 
         val mapFrame = FrameLayout(activity).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(UiPalette.background)
+                setColor(android.graphics.Color.rgb(42, 44, 48))
                 cornerRadius = dp(10).toFloat()
                 setStroke(dp(1), UiPalette.outline)
             }
@@ -1446,7 +1490,7 @@ internal class Rr3WorkshopPages(
 
         val speedLegend = object : View(activity) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            init { minimumHeight = dp(25) }
+            init { minimumHeight = dp(40) }
             override fun onDraw(canvas: Canvas) {
                 super.onDraw(canvas)
                 val bloodRed = android.graphics.Color.rgb(112, 0, 18)
@@ -1462,12 +1506,19 @@ internal class Rr3WorkshopPages(
                 canvas.drawRoundRect(0f, 0f, width.toFloat(), dp(10).toFloat(), dp(5).toFloat(), dp(5).toFloat(), paint)
                 paint.shader = null
                 paint.color = UiPalette.textMuted
-                paint.textSize = dp(8).toFloat()
-                val legend = "GREEN = MAX   ·   YELLOW <0.63×   ·   RED <0.48×   ·   BLOOD RED <0.27×"
+                paint.textSize = dp(7).toFloat()
+                val progressLegend = "WHITE = NOT YET PASSED · COLOUR = RECORDED SPEED"
+                val speedLegendText = "GREEN = MAX · YELLOW <0.63× · RED <0.48× · BLOOD <0.27×"
                 canvas.drawText(
-                    legend,
-                    (width - paint.measureText(legend)).coerceAtLeast(0f) / 2f,
-                    dp(23).toFloat(),
+                    progressLegend,
+                    (width - paint.measureText(progressLegend)).coerceAtLeast(0f) / 2f,
+                    dp(22).toFloat(),
+                    paint
+                )
+                canvas.drawText(
+                    speedLegendText,
+                    (width - paint.measureText(speedLegendText)).coerceAtLeast(0f) / 2f,
+                    dp(37).toFloat(),
                     paint
                 )
             }
@@ -1596,8 +1647,10 @@ internal class Rr3WorkshopPages(
         gColumn.addView(label("G-FORCE", 9, muted = true, bold = true), wrap(bottom = 1))
         val gForceMeter = TrackGForceMeterView()
         gColumn.addView(gForceMeter, wrap())
-        val gForceReadout = label("LONG +0.00 G   LAT +0.00 G", 9, muted = true)
+        val gForceReadout = label("LONG + LAT 0.00 G", 9, muted = true)
         gColumn.addView(gForceReadout, wrap(top = 1))
+        val peakGReadout = label("5S PEAK 0.00 G", 9, muted = true)
+        gColumn.addView(peakGReadout, wrap(top = 1))
         speedAndGs.addView(gColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
         telemetryCard.addView(speedAndGs, wrap(top = 8))
 
@@ -1769,8 +1822,16 @@ internal class Rr3WorkshopPages(
             speedValue.text = String.format(Locale.ROOT, "%.0f", speed)
             gForceMeter.longitudinalG = longitudinal
             gForceMeter.lateralG = lateral
-            gForceReadout.text = "LONG " + String.format(Locale.ROOT, "%+.2f G", longitudinal) +
-                "   LAT " + String.format(Locale.ROOT, "%+.2f G", lateral)
+            val combinedG = kotlin.math.hypot(longitudinal, lateral)
+            val fiveSecondStart = (simulationTime - 5.0).coerceAtLeast(0.0)
+            val sampledPeakG = samples.asSequence()
+                .filter { it.elapsedSeconds >= fiveSecondStart && it.elapsedSeconds <= simulationTime }
+                .map { kotlin.math.hypot(it.longitudinalG, it.lateralG) }
+                .filter { it.isFinite() }
+                .maxOrNull() ?: combinedG
+            val peakFiveSecondG = maxOf(combinedG, sampledPeakG)
+            gForceReadout.text = "LONG + LAT " + String.format(Locale.ROOT, "%.2f G", combinedG)
+            peakGReadout.text = "5S PEAK " + String.format(Locale.ROOT, "%.2f G", peakFiveSecondG)
             lapTimeLabel.text = "LAP TIME  " + clockTime(simulationTime) + " / " + clockTime(lap.totalSeconds)
 
             val comparisonLap = telemetryLapB
