@@ -1,0 +1,105 @@
+package com.sf12.rr3tool
+
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class Rr3TrackRouteParserTest {
+    @Test
+    fun parsesCountedAiSplineRecordsAndCumulativeDistance() {
+        val bytes = syntheticSpline()
+        val route = Rr3TrackRouteParser.parseSpline(bytes)
+        assertNotNull(route)
+        assertEquals("ai_spline", route!!.sectionName)
+        assertEquals(8, route.points.size)
+        assertEquals(7.0, route.lengthMeters, 1e-6)
+        assertEquals(-2.0, route.points[0].xMeters, 1e-6)
+        assertEquals(0.0, route.points[0].zMeters, 1e-6)
+    }
+
+    @Test
+    fun curvatureEstimatorReturnsFiniteVehicleSpecificSpeeds() {
+        val route = Rr3TrackRouteParser.parseSpline(syntheticSpline())!!
+        val estimated = Rr3TrackRouteParser.estimateCorneringSpeeds(
+            route,
+            lateralGripG = 1.2,
+            maximumSpeedKmh = 280.0
+        )
+        assertNotNull(estimated)
+        assertTrue(estimated!!.points.all {
+            it.estimatedSpeedKmh.isFinite() && it.estimatedSpeedKmh in 0.0..280.0
+        })
+    }
+
+    @Test
+    fun readsVersionSixAiHeaderAndTrackIdentity() {
+        val bytes = ByteArrayOutputStream().also { stream ->
+            val out = DataOutputStream(stream)
+            fun intLe(value: Int) {
+                out.writeByte(value and 0xff)
+                out.writeByte((value ushr 8) and 0xff)
+                out.writeByte((value ushr 16) and 0xff)
+                out.writeByte((value ushr 24) and 0xff)
+            }
+            val name = "bathurst-circuit".toByteArray(Charsets.UTF_8)
+            intLe(6)
+            intLe(name.size)
+            out.write(name)
+            intLe(541)
+            intLe(521)
+        }.toByteArray()
+        val metadata = Rr3TrackRouteParser.parseAiMetadata(bytes)
+        assertNotNull(metadata)
+        assertEquals("bathurst-circuit", metadata!!.trackName)
+        assertEquals(541, metadata.primaryRecordCount)
+        assertEquals(521, metadata.secondaryRecordCount)
+    }
+
+    @Test
+    fun rejectsTruncatedOrUnsupportedSplineData() {
+        assertNull(Rr3TrackRouteParser.parseSpline(byteArrayOf(1, 2, 3)))
+        assertNull(Rr3TrackRouteParser.parseSpline(syntheticSpline().copyOf(80)))
+    }
+
+    private fun syntheticSpline(): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        fun writeShortLe(value: Int) {
+            bytes.write(value and 0xff)
+            bytes.write((value ushr 8) and 0xff)
+        }
+        fun writeIntLe(value: Int) {
+            bytes.write(value and 0xff)
+            bytes.write((value ushr 8) and 0xff)
+            bytes.write((value ushr 16) and 0xff)
+            bytes.write((value ushr 24) and 0xff)
+        }
+        writeShortLe(0xffff)
+        writeShortLe(10)
+        val hash = "0123456789abcdef0123456789abcdef".toByteArray(Charsets.US_ASCII)
+        writeIntLe(hash.size)
+        bytes.write(hash)
+        writeShortLe(1) // One spline section.
+        val name = "ai_spline".toByteArray(Charsets.UTF_8)
+        writeIntLe(name.size)
+        bytes.write(name)
+        val raw = listOf(
+            -32 to 0, -16 to 0, 0 to 0, 16 to 0,
+            32 to 0, 32 to 16, 16 to 16, 0 to 16
+        )
+        writeShortLe(raw.size)
+        raw.forEachIndexed { index, (x, z) ->
+            writeIntLe(x * 16) // File coordinates use 1/16 metre units.
+            writeIntLe(z * 16)
+            writeIntLe(index * 5)
+            repeat(5) { writeShortLe(0) }
+            val distance256 = index * 256
+            writeShortLe(distance256 and 0xffff)
+            writeShortLe((distance256 ushr 16) and 0xffff)
+        }
+        return bytes.toByteArray()
+    }
+}

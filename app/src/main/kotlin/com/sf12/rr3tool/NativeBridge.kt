@@ -98,6 +98,9 @@ internal object NativeBridge {
 
     external fun nativeInspectRr3Track(input: ByteArray): String
 
+    /** RC4-decodes RR3's version-6 track AI data and validates its header. */
+    external fun nativeDecodeRr3TrackAi(input: ByteArray): ByteArray?
+
     /** Renders a track-folder minimap M3G into a top-down PNG preview. */
     external fun nativeRenderRr3TrackMinimap(input: ByteArray, width: Int, height: Int): ByteArray?
 

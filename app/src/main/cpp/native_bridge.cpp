@@ -3888,6 +3888,64 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Track(
 
 
 extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeDecodeRr3TrackAi(
+    JNIEnv* env, jobject /* thiz */, jbyteArray input) {
+    if (!input) return nullptr;
+    const jsize length = env->GetArrayLength(input);
+    if (length < 16 || length > 32 * 1024 * 1024) return nullptr;
+
+    try {
+        nfsnl::Bytes source(static_cast<size_t>(length));
+        env->GetByteArrayRegion(
+            input, 0, length, reinterpret_cast<jbyte*>(source.data()));
+        if (env->ExceptionCheck()) return nullptr;
+
+        auto readU32 = [](const nfsnl::Bytes& bytes, size_t offset) -> uint32_t {
+            if (offset + 4 > bytes.size()) return 0;
+            return static_cast<uint32_t>(bytes[offset]) |
+                (static_cast<uint32_t>(bytes[offset + 1]) << 8) |
+                (static_cast<uint32_t>(bytes[offset + 2]) << 16) |
+                (static_cast<uint32_t>(bytes[offset + 3]) << 24);
+        };
+
+        nfsnl::Bytes decoded = source;
+        if (readU32(decoded, 0) != 6) {
+            // RR3 .rr_ai uses the same RC4-drop[133] container as .nct data.
+            android_nct::Stream stream;
+            for (uint8_t& value : decoded) value ^= stream.next();
+        }
+
+        if (readU32(decoded, 0) != 6) return nullptr;
+        const uint32_t nameLength = readU32(decoded, 4);
+        if (nameLength == 0 || nameLength > 256 ||
+            static_cast<size_t>(8) + nameLength + 8 > decoded.size()) {
+            return nullptr;
+        }
+        const std::string trackName(
+            reinterpret_cast<const char*>(decoded.data() + 8),
+            static_cast<size_t>(nameLength));
+        if (trackName.empty() || trackName.find('\0') != std::string::npos)
+            return nullptr;
+        const size_t countsOffset = 8 + static_cast<size_t>(nameLength);
+        const uint32_t primaryCount = readU32(decoded, countsOffset);
+        const uint32_t secondaryCount = readU32(decoded, countsOffset + 4);
+        if (primaryCount > 100000 || secondaryCount > 100000) return nullptr;
+
+        jbyteArray result = env->NewByteArray(length);
+        if (!result) return nullptr;
+        env->SetByteArrayRegion(
+            result, 0, length, reinterpret_cast<const jbyte*>(decoded.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        return result;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+
+extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3TrackMinimap(
     JNIEnv* env, jobject /* thiz */, jbyteArray input, jint width, jint height) {
     if (!input || width < 96 || height < 96 || width > 1024 || height > 1024) return nullptr;

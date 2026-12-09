@@ -22,6 +22,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ImageView
+import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -420,6 +421,14 @@ internal class Rr3WorkshopPages(
         val aliases: List<String>
     )
 
+    private data class TrackMapAssets(
+        val title: String,
+        val minimapPath: String?,
+        val minimapPng: ByteArray?,
+        val route: TrackRoutePath?,
+        val aiMetadata: TrackAiMetadata?
+    )
+
     /**
      * Shape-preserving cubic Hermite interpolation. Unlike Catmull–Rom this
      * limits tangents to the slope of adjacent samples, so the plotted line
@@ -785,13 +794,25 @@ internal class Rr3WorkshopPages(
         }
     }
 
-    private fun findTrackMinimap(preset: TrackPreset): Pair<String, ByteArray>? {
+    private fun findTrackMapAssets(
+        preset: TrackPreset,
+        vehicleGripG: Double,
+        vehicleTopSpeedKmh: Double
+    ): TrackMapAssets? {
         if (preset.aliases.isEmpty()) return null
         val allFiles = indexedFiles()
+        val aliases = preset.aliases.map {
+            it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        }
+        fun matchesAlias(path: String): Boolean {
+            val normalized = path.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+            return aliases.any { it.isNotBlank() && normalized.contains(it) }
+        }
+
         val trackData = allFiles.filter { entry ->
-            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            val path = entry.relativePath.replace('\\\\', '/').lowercase(Locale.ROOT)
             path.startsWith("tracks/data/") && path.endsWith(".bin.nct") &&
-                preset.aliases.any { alias -> path.contains(alias.lowercase(Locale.ROOT)) }
+                matchesAlias(path)
         }
         var resolvedFolder = ""
         var resolvedName = ""
@@ -802,10 +823,8 @@ internal class Rr3WorkshopPages(
             if (!info.optBoolean("ok")) continue
             val name = info.optString("name")
             val nameKey = name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
-            val matched = preset.aliases.any { alias ->
-                nameKey.contains(alias.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), ""))
-            }
-            val folder = info.optString("folder").replace('\\', '/').trimEnd('/')
+            val matched = aliases.any { alias -> nameKey.contains(alias) }
+            val folder = info.optString("folder").replace('\\\\', '/').trimEnd('/')
             if (matched && folder.isNotBlank()) {
                 resolvedFolder = folder
                 resolvedName = name
@@ -813,26 +832,155 @@ internal class Rr3WorkshopPages(
             }
         }
 
-        val minimaps = allFiles.filter { entry ->
-            val path = entry.relativePath.replace('\\', '/')
+        val minimap = allFiles.asSequence().filter { entry ->
+            val path = entry.relativePath.replace('\\\\', '/')
             val lower = path.lowercase(Locale.ROOT)
             val leaf = lower.substringAfterLast('/')
             val insideTrackFolder = resolvedFolder.isNotBlank() &&
                 lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
-            val directAlias = preset.aliases.any { lower.contains(it.lowercase(Locale.ROOT)) }
+            val directAlias = matchesAlias(lower)
             val isMinimap = leaf.contains("minimap")
             val isM3g = leaf.endsWith(".m3g") || leaf.endsWith(".m3g.z") || leaf.endsWith(".m3g.bin")
             isMinimap && isM3g && (insideTrackFolder || directAlias)
-        }
-        for (entry in minimaps) {
-            var bytes = readFile(entry)
-            if (entry.name.lowercase(Locale.ROOT).endsWith(".z")) {
-                bytes = NativeBridge.nativeUnwrapRr3Asset(entry.name, bytes) ?: bytes
+        }.firstOrNull()
+
+        var minimapPng: ByteArray? = null
+        var minimapPath: String? = null
+        if (minimap != null) {
+            var bytes = readFile(minimap)
+            if (minimap.name.lowercase(Locale.ROOT).endsWith(".z")) {
+                bytes = NativeBridge.nativeUnwrapRr3Asset(minimap.name, bytes) ?: byteArrayOf()
             }
-            val png = NativeBridge.nativeRenderRr3TrackMinimap(bytes, 640, 360) ?: continue
-            return (resolvedName.ifBlank { preset.name } + " · " + entry.relativePath) to png
+            if (bytes.isNotEmpty()) {
+                minimapPng = NativeBridge.nativeRenderRr3TrackMinimap(bytes, 640, 360)
+                if (minimapPng != null) minimapPath = minimap.relativePath
+            }
         }
-        return null
+
+        val routeFiles = allFiles.filter { entry ->
+            val lower = entry.relativePath.replace('\\\\', '/').lowercase(Locale.ROOT)
+            val insideTrackFolder = resolvedFolder.isNotBlank() &&
+                lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
+            val routeType = lower.endsWith(".spline") || lower.endsWith(".rr_ai")
+            routeType && (insideTrackFolder || matchesAlias(lower))
+        }.sortedBy { entry ->
+            val lower = entry.relativePath.replace('\\\\', '/').lowercase(Locale.ROOT)
+            if (resolvedFolder.isNotBlank() &&
+                lower.startsWith(resolvedFolder.lowercase(Locale.ROOT) + "/")
+            ) 0 else 1
+        }
+
+        var splinePath: TrackRoutePath? = null
+        var aiMetadata: TrackAiMetadata? = null
+        for (entry in routeFiles) {
+            val lower = entry.relativePath.lowercase(Locale.ROOT)
+            if (lower.endsWith(".spline") && splinePath == null) {
+                splinePath = runCatching {
+                    Rr3TrackRouteParser.parseSpline(readFile(entry))
+                }.getOrNull()
+            } else if (lower.endsWith(".rr_ai") && aiMetadata == null) {
+                aiMetadata = runCatching {
+                    val decoded = NativeBridge.nativeDecodeRr3TrackAi(readFile(entry))
+                        ?: return@runCatching null
+                    Rr3TrackRouteParser.parseAiMetadata(decoded)
+                }.getOrNull()
+            }
+        }
+
+        val estimatedRoute = splinePath?.let {
+            Rr3TrackRouteParser.estimateCorneringSpeeds(
+                it,
+                vehicleGripG,
+                vehicleTopSpeedKmh
+            )
+        }
+        if (minimapPng == null && estimatedRoute == null) return null
+        return TrackMapAssets(
+            title = resolvedName.ifBlank { preset.name },
+            minimapPath = minimapPath,
+            minimapPng = minimapPng,
+            route = estimatedRoute,
+            aiMetadata = aiMetadata
+        )
+    }
+
+    private inner class TrackRouteOverlayView : View(activity) {
+        var routePoints: List<TrackRoutePoint> = emptyList()
+            set(value) {
+                field = value
+                invalidate()
+            }
+
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(225, 8, 12, 18)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(8).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(4).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val startPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val startRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(35, 190, 100)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val points = routePoints
+            if (points.size < 2 || width <= 0 || height <= 0) return
+
+            val minX = points.minOf { it.xMeters }
+            val maxX = points.maxOf { it.xMeters }
+            val minZ = points.minOf { it.zMeters }
+            val maxZ = points.maxOf { it.zMeters }
+            val spanX = (maxX - minX).coerceAtLeast(1.0)
+            val spanZ = (maxZ - minZ).coerceAtLeast(1.0)
+            val padding = dp(14).toFloat()
+            val scale = minOf(
+                (width - padding * 2f) / spanX.toFloat(),
+                (height - padding * 2f) / spanZ.toFloat()
+            )
+            val offsetX = (width - spanX * scale) * 0.5f - minX.toFloat() * scale
+            val offsetY = (height - spanZ * scale) * 0.5f + maxZ.toFloat() * scale
+
+            fun screenX(point: TrackRoutePoint) = offsetX + point.xMeters.toFloat() * scale
+            fun screenY(point: TrackRoutePoint) = offsetY - point.zMeters.toFloat() * scale
+            fun colourFor(speedKmh: Double): Int = when {
+                speedKmh >= 180.0 -> android.graphics.Color.rgb(35, 190, 100)
+                speedKmh >= 110.0 -> android.graphics.Color.rgb(242, 198, 55)
+                else -> android.graphics.Color.rgb(222, 68, 67)
+            }
+
+            for (index in points.indices) {
+                val current = points[index]
+                val next = points[(index + 1) % points.size]
+                val x1 = screenX(current)
+                val y1 = screenY(current)
+                val x2 = screenX(next)
+                val y2 = screenY(next)
+                canvas.drawLine(x1, y1, x2, y2, haloPaint)
+                routePaint.color = colourFor(
+                    (current.estimatedSpeedKmh + next.estimatedSpeedKmh) * 0.5
+                )
+                canvas.drawLine(x1, y1, x2, y2, routePaint)
+            }
+
+            val start = points.first()
+            val startX = screenX(start)
+            val startY = screenY(start)
+            canvas.drawCircle(startX, startY, dp(6).toFloat(), startPaint)
+            canvas.drawCircle(startX, startY, dp(6).toFloat(), startRingPaint)
+        }
     }
 
     private fun renderTrackTimeSimulator(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
@@ -875,17 +1023,39 @@ internal class Rr3WorkshopPages(
         box.addView(cornerSeek, wrap(top = 2))
 
         box.addView(label("TRACK MAP CARD", 10, muted = true, bold = true), wrap(top = 11))
-        val mapImage = ImageView(activity).apply {
-            adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            minimumHeight = dp(145)
+        val mapFrame = FrameLayout(activity).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(UiPalette.background)
                 cornerRadius = dp(10).toFloat()
                 setStroke(dp(1), UiPalette.outline)
             }
+            clipToOutline = true
         }
-        box.addView(mapImage, wrap(top = 5))
+        val mapImage = ImageView(activity).apply {
+            adjustViewBounds = false
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "RR3 circuit minimap"
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.background)
+                cornerRadius = dp(10).toFloat()
+            }
+        }
+        val routeOverlay = TrackRouteOverlayView()
+        mapFrame.addView(
+            mapImage,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        mapFrame.addView(
+            routeOverlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        box.addView(mapFrame, wrap(top = 5).apply { height = dp(190) })
         val mapStatus = label("Choose a circuit to look for its minimap M3G inside the installed depot.", 10, muted = true)
         box.addView(mapStatus, wrap(top = 5))
 
@@ -908,17 +1078,18 @@ internal class Rr3WorkshopPages(
                 paint.shader = null
                 paint.color = UiPalette.textMuted
                 paint.textSize = dp(9).toFloat()
-                canvas.drawText("FAST", 0f, dp(21).toFloat(), paint)
-                val medium = "MEDIUM"
+                val fast = "FAST ≥180"
+                canvas.drawText(fast, 0f, dp(21).toFloat(), paint)
+                val medium = "110–180"
                 canvas.drawText(medium, width / 2f - paint.measureText(medium) / 2f, dp(21).toFloat(), paint)
-                val slow = "SLOW"
+                val slow = "SLOW <110"
                 canvas.drawText(slow, width - paint.measureText(slow), dp(21).toFloat(), paint)
             }
         }
         box.addView(speedLegend, wrap(top = 8))
         box.addView(
             label(
-                "RR3 stores the AI driving line separately in .rr_ai/.spline. The depot minimap can be displayed, but this build does not decode that route format yet, so the gradient remains a legend instead of inventing section-speed colors.",
+                "The AI route is decoded from .spline and drawn over the depot minimap. Green/yellow/red sections are curvature-based cornering-speed estimates using Vehicle A grip and top speed, not recorded telemetry. The companion .rr_ai v6 header is also checked.",
                 10, muted = true
             ),
             wrap(top = 3)
@@ -965,21 +1136,56 @@ internal class Rr3WorkshopPages(
         fun requestMap(preset: TrackPreset) {
             val token = ++mapRequest
             mapImage.setImageDrawable(null)
-            mapStatus.text = "Searching the indexed depot for the track's minimap…"
+            routeOverlay.routePoints = emptyList()
+            mapStatus.text = "Searching the indexed depot for minimap and AI route data…"
             if (preset.aliases.isEmpty()) {
-                mapStatus.text = "Custom distance has no linked RR3 circuit, so no minimap can be selected."
+                mapStatus.text = "Custom distance has no linked RR3 circuit, so no minimap or route can be selected."
                 return
             }
+            val vehicleGrip = fieldNumber(a, "grip_max") ?: fieldNumber(a, "grip") ?: 1.0
+            val vehicleTopSpeed = (
+                fieldNumber(a, "top_speed_max") ?: fieldNumber(a, "top_speed") ?: 190.0
+                ) * 1.609344
             Thread {
-                val result = runCatching { findTrackMinimap(preset) }.getOrNull()
-                val bitmap = result?.second?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                val result = runCatching {
+                    findTrackMapAssets(preset, vehicleGrip, vehicleTopSpeed)
+                }.getOrNull()
+                val bitmap = result?.minimapPng?.let {
+                    BitmapFactory.decodeByteArray(it, 0, it.size)
+                }
                 activity.runOnUiThread {
                     if (token != mapRequest) return@runOnUiThread
-                    if (bitmap == null) {
-                        mapStatus.text = "No renderable minimap M3G was found for this circuit in the indexed depot."
-                    } else {
-                        mapImage.setImageBitmap(bitmap)
-                        mapStatus.text = result.first
+                    routeOverlay.routePoints = result?.route?.points.orEmpty()
+                    if (bitmap != null) mapImage.setImageBitmap(bitmap)
+                    val route = result?.route
+                    val ai = result?.aiMetadata
+                    when {
+                        bitmap == null && route == null -> {
+                            mapStatus.text = "No minimap or valid .spline AI route was found for this circuit in the indexed depot."
+                        }
+                        else -> {
+                            val details = buildString {
+                                append(result?.title ?: preset.name)
+                                if (route != null) {
+                                    append(" · ")
+                                    append(route.points.size)
+                                    append(" AI points · ")
+                                    append(String.format(Locale.ROOT, "%.3f km", route.lengthMeters / 1000.0))
+                                }
+                                if (ai != null) {
+                                    append(" · .rr_ai v")
+                                    append(ai.version)
+                                    append(" · ")
+                                    append(ai.primaryRecordCount)
+                                    append("/")
+                                    append(ai.secondaryRecordCount)
+                                }
+                                if (bitmap == null) append(" · route only; minimap unavailable")
+                                else if (result?.minimapPath != null) append(" · ")
+                                    .append(result.minimapPath)
+                            }
+                            mapStatus.text = details
+                        }
                     }
                 }
             }.start()
