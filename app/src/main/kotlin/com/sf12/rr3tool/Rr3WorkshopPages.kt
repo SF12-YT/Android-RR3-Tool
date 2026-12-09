@@ -2109,6 +2109,11 @@ internal class Rr3WorkshopPages(
         var playbackRunning = false
         var userSeeking = false
         var lastPlaybackNanos = 0L
+        var sectorSplitDistances: List<Double> = emptyList()
+        var sectorSplitTimes: List<Double> = emptyList()
+        var nextSectorCalloutIndex = 0
+        var sectorLastEvaluatedTime = 0.0
+        var sectorCalloutGeneration = 0
         val playbackHandler = Handler(Looper.getMainLooper())
 
         fun distanceAtTime(lap: TrackTelemetryLap, seconds: Double): Double {
@@ -2142,6 +2147,35 @@ internal class Rr3WorkshopPages(
             return lap.totalSeconds
         }
 
+        fun configureSectorSplits(lap: TrackTelemetryLap?) {
+            sectorSplitDistances = emptyList()
+            sectorSplitTimes = emptyList()
+            nextSectorCalloutIndex = 0
+            sectorLastEvaluatedTime = 0.0
+            sectorCalloutGeneration++
+            routeOverlay.clearSectorCallout()
+            if (lap == null || lap.samples.size < 2) {
+                routeOverlay.sectorBoundaryDistances = emptyList()
+                return
+            }
+            val startDistance = lap.samples.first().distanceMeters
+            val endDistance = lap.samples.last().distanceMeters
+            val span = endDistance - startDistance
+            if (!span.isFinite() || span <= 1.0) {
+                routeOverlay.sectorBoundaryDistances = emptyList()
+                return
+            }
+            sectorSplitDistances = listOf(
+                startDistance + span / 3.0,
+                startDistance + span * 2.0 / 3.0,
+                endDistance
+            )
+            sectorSplitTimes = sectorSplitDistances.map { timeAtDistance(lap, it) }
+            // Only the first two boundaries need their own map ticks; the
+            // finish line is already identified by START.
+            routeOverlay.sectorBoundaryDistances = sectorSplitDistances.take(2)
+        }
+
         fun refreshGraphSamples() {
             graphView.samples = if (graphVehicleSpinner.selectedItemPosition == 1) {
                 telemetryLapB?.samples.orEmpty()
@@ -2161,6 +2195,42 @@ internal class Rr3WorkshopPages(
             val samples = lap.samples
             if (samples.isEmpty()) return
             simulationTime = seconds.coerceIn(0.0, lap.totalSeconds)
+            if (playbackRunning && !userSeeking) {
+                while (nextSectorCalloutIndex < sectorSplitTimes.size) {
+                    val sectorIndex = nextSectorCalloutIndex
+                    val splitTime = sectorSplitTimes[sectorIndex]
+                    if (sectorLastEvaluatedTime >= splitTime - 1e-6 ||
+                        simulationTime < splitTime - 1e-6
+                    ) break
+                    val previousSplitTime = if (sectorIndex == 0) {
+                        timeAtDistance(lap, lap.samples.first().distanceMeters)
+                    } else {
+                        sectorSplitTimes[sectorIndex - 1]
+                    }
+                    val sectorDuration = (splitTime - previousSplitTime).coerceAtLeast(0.0)
+                    routeOverlay.showSectorCallout(
+                        sectorIndex + 1, sectorSplitDistances[sectorIndex]
+                    )
+                    val calloutToken = ++sectorCalloutGeneration
+                    val sectorTimeText = String.format(Locale.ROOT, "%.2f s", sectorDuration)
+                    playbackHandler.postDelayed({
+                        if (calloutToken == sectorCalloutGeneration) {
+                            routeOverlay.setSectorCalloutTime(sectorTimeText)
+                        }
+                    }, 5_000L)
+                    nextSectorCalloutIndex++
+                }
+                sectorLastEvaluatedTime = simulationTime
+            } else {
+                // Seeking while paused positions the lap without replaying old
+                // split pop-ups when playback is resumed.
+                while (nextSectorCalloutIndex < sectorSplitTimes.size &&
+                    sectorSplitTimes[nextSectorCalloutIndex] <= simulationTime + 1e-6
+                ) {
+                    nextSectorCalloutIndex++
+                }
+                sectorLastEvaluatedTime = simulationTime
+            }
             graphView.currentTimeSeconds = simulationTime
             var index = 0
             while (index < samples.lastIndex &&
@@ -2270,6 +2340,10 @@ internal class Rr3WorkshopPages(
             playbackRunning = false
             playbackHandler.removeCallbacks(replayTicker)
             simulationTime = 0.0
+            nextSectorCalloutIndex = 0
+            sectorLastEvaluatedTime = 0.0
+            sectorCalloutGeneration++
+            routeOverlay.clearSectorCallout()
             routeOverlay.activePointIndex = -1
             playbackSeekBar.progress = 0
             playbackSeekBar.isEnabled = telemetryLap != null
@@ -2285,6 +2359,7 @@ internal class Rr3WorkshopPages(
             playbackSeekBar.isEnabled = false
             speedLimitSeekBar.isEnabled = false
             playButton.text = "Pause"
+            sectorLastEvaluatedTime = simulationTime
             lastPlaybackNanos = System.nanoTime()
             playbackHandler.post(replayTicker)
         }
@@ -2410,6 +2485,7 @@ internal class Rr3WorkshopPages(
                     corneringUtilization = corneringUtilization
                 ) ?: return
                 telemetryLap = adjustedLap
+                configureSectorSplits(adjustedLap)
                 val baseRouteB = telemetryBaseRouteB
                 val profileB = telemetryVehicleProfileB
                 val brakeB = telemetryBrakingDistanceFeetB
@@ -2458,6 +2534,7 @@ internal class Rr3WorkshopPages(
             simulationTime = 0.0
             routeOverlay.activePointIndex = -1
             routeOverlay.vehicleBPointIndex = -1
+            configureSectorSplits(null)
             refreshGraphSamples()
             telemetryCard.visibility = View.GONE
             playButton.text = "Play simulated lap"
@@ -2593,6 +2670,7 @@ internal class Rr3WorkshopPages(
                         telemetryShiftRpmB = shiftRpmB
                         telemetryLap = lap
                         telemetryLapB = lapB
+                        configureSectorSplits(lap)
                         corneringUtilization = baselineCorneringUtilization
                         refreshGraphSamples()
                         if (lap != null) {
