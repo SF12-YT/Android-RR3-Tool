@@ -1904,12 +1904,32 @@ internal class Rr3WorkshopPages(
                     (simulationTime / oldLap.totalSeconds).coerceIn(0.0, 1.0)
                 } else 0.0
                 val adjustedLap = Rr3TrackRouteParser.simulateLap(
-                    baseRoute,
-                    profile.acceleration,
-                    brakingDistance,
-                    speedLimitFraction
+                    path = baseRoute,
+                    accelerationProfile = profile.acceleration,
+                    brakingDistanceFeet = brakingDistance,
+                    speedLimitFraction = speedLimitFraction,
+                    gripG = telemetryGripG ?: return,
+                    gearShiftSpeedsMph = telemetryGearShiftSpeedsMph,
+                    shiftRpm = telemetryShiftRpm,
+                    corneringUtilization = corneringUtilization
                 ) ?: return
                 telemetryLap = adjustedLap
+                val baseRouteB = telemetryBaseRouteB
+                val profileB = telemetryVehicleProfileB
+                val brakeB = telemetryBrakingDistanceFeetB
+                val gripB = telemetryGripGB
+                telemetryLapB = if (baseRouteB != null && profileB != null && brakeB != null && gripB != null) {
+                    Rr3TrackRouteParser.simulateLap(
+                        path = baseRouteB,
+                        accelerationProfile = profileB.acceleration,
+                        brakingDistanceFeet = brakeB,
+                        speedLimitFraction = speedLimitFraction,
+                        gripG = gripB,
+                        gearShiftSpeedsMph = telemetryGearShiftSpeedsMphB,
+                        shiftRpm = telemetryShiftRpmB
+                    )
+                } else null
+                refreshGraphSamples()
                 simulationTime = adjustedLap.totalSeconds * progressThroughLap
                 updateTelemetryAt(simulationTime)
             }
@@ -1921,14 +1941,27 @@ internal class Rr3WorkshopPages(
             playbackRunning = false
             playbackHandler.removeCallbacks(replayTicker)
             telemetryLap = null
+            telemetryLapB = null
             telemetryBaseRoute = null
+            telemetryBaseRouteB = null
             telemetryVehicleProfile = null
+            telemetryVehicleProfileB = null
             telemetryBrakingDistanceFeet = null
+            telemetryBrakingDistanceFeetB = null
+            telemetryGripG = null
+            telemetryGripGB = null
+            telemetryGearShiftSpeedsMph = emptyList()
+            telemetryGearShiftSpeedsMphB = emptyList()
+            telemetryShiftRpm = 0.0
+            telemetryShiftRpmB = 0.0
+            corneringUtilization = 1.0
             speedLimitFraction = 1.0
             speedLimitSeekBar.progress = 50
             speedLimitLabel.text = "VEHICLE SPEED LIMIT · 100%  (adjust while paused)"
             simulationTime = 0.0
             routeOverlay.activePointIndex = -1
+            routeOverlay.vehicleBPointIndex = -1
+            refreshGraphSamples()
             telemetryCard.visibility = View.GONE
             playButton.text = "Play simulated lap"
             playButton.isEnabled = false
