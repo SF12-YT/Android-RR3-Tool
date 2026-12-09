@@ -2826,6 +2826,7 @@ class MainActivity : Activity() {
                     indexedTrackNameCache.clear()
                     indexedTrackInfoCache.clear()
                     trackNameLoadsInProgress.clear()
+                    trackMetadataCacheHydrated = false
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     renderGameFiles()
