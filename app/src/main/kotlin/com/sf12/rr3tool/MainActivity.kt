@@ -8800,25 +8800,38 @@ class MainActivity : Activity() {
         Thread {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
-                val size = if (entry.name.equals("events.dat", ignoreCase = true) ||
-                    entry.name.equals("events.dat.nct", ignoreCase = true)
-                ) {
+                val cacheDirectory = File(filesDir, "career_events_cache").apply { mkdirs() }
+                val cacheKey = (key + "|" + entry.sizeBytes).hashCode().toUInt().toString(16)
+                val persistentPlain = File(cacheDirectory, "$cacheKey.dat")
+                val persistentPayload = File(cacheDirectory, "$cacheKey.json")
+                val cacheHit = !forceReload && persistentPlain.isFile &&
+                    persistentPlain.length() > 0L && persistentPayload.isFile
+                val payload: JSONObject
+                val size: Long
+                if (cacheHit) {
+                    size = persistentPlain.length()
+                    payload = JSONObject(persistentPayload.readText(Charsets.UTF_8))
+                    if (!payload.optBoolean("ok") || (payload.optJSONArray("menu")?.length() ?: 0) == 0) {
+                        throw IllegalStateException("The saved career cache is incomplete. Reload the career database to rebuild it.")
+                    }
+                } else {
                     val sourceFile = newCacheFile("rr3-career-inspect-source")
                     try {
                         copyGameFileToFile(entry, sourceFile)
                         decodeCareerFile(sourceFile, entry.name, plainFile)
-                        plainFile.length()
+                        size = plainFile.length()
+                        // The byte-array inspector includes the actual in-game menu tree.
+                        // The file-path inspector currently omits that hierarchy.
+                        payload = JSONObject(NativeBridge.nativeInspectRr3Career(sourceFile.readBytes()))
+                        if (!payload.optBoolean("ok")) {
+                            throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
+                        }
+                        plainFile.copyTo(persistentPlain, overwrite = true)
                     } finally {
                         sourceFile.delete()
                     }
-                } else {
-                    transformGameFileToCache(entry, plainFile)
                 }
-                val payload = JSONObject(NativeBridge.nativeInspectRr3CareerFile(plainFile.absolutePath))
-                if (!payload.optBoolean("ok")) {
-                    throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
-                }
-                currentCareerPlainFile = plainFile
+                currentCareerPlainFile = persistentPlain
                 val names = runCatching { readRr3EnglishTextLookup() }.getOrDefault(emptyMap())
                 val seriesItems = payload.optJSONArray("series")
                 for (index in 0 until (seriesItems?.length() ?: 0)) {
@@ -8876,6 +8889,15 @@ class MainActivity : Activity() {
                         nodes?.optJSONObject(nodeIndex)?.let(::resolveMenuNode)
                     }
                 }
+                if (!cacheHit) {
+                    val temporaryPayload = File(cacheDirectory, "$cacheKey.json.tmp")
+                    temporaryPayload.writeText(payload.toString(), Charsets.UTF_8)
+                    if (persistentPayload.exists()) persistentPayload.delete()
+                    if (!temporaryPayload.renameTo(persistentPayload)) {
+                        temporaryPayload.delete()
+                        throw IllegalStateException("Could not persist the decoded career menu cache.")
+                    }
+                }
                 runOnUiThread {
                     currentCareerEntry = entry.takeIf {
                         it.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
@@ -8906,7 +8928,7 @@ class MainActivity : Activity() {
                     careerInspectorStatus.text = "Android ran out of memory while loading this career file."
                 }
             } finally {
-                if (currentCareerPlainFile !== plainFile) plainFile.delete()
+                plainFile.delete()
             }
         }.start()
     }
