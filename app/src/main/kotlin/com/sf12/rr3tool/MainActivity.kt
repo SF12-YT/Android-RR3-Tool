@@ -9258,9 +9258,15 @@ class MainActivity : Activity() {
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
         val categories = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
-        if (categories.isEmpty()) return
-
         careerPathSelectorContainer.removeAllViews()
+        if (categories.isEmpty()) {
+            careerPathSelectorContainer.addView(
+                text("The decoded events.dat file contains no career menu categories to build a path from.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+
         careerPathSelectorContainer.addView(
             text("CAREER PATH SELECTOR", 11, UiPalette.accent, bold = true),
             matchWrap(top = 12, bottom = 5)
@@ -9629,6 +9635,11 @@ class MainActivity : Activity() {
                 }
                 }
             }
+        } else {
+            careerPathSelectorContainer.addView(
+                text("No career menu hierarchy was found in this events.dat file. The path selector needs the menu records to map categories to series.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
         }
         val series = payload.optJSONArray("series")
         val trackNames = payload.optJSONArray("trackNames")
