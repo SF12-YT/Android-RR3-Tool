@@ -1432,6 +1432,16 @@ internal class Rr3WorkshopPages(
         ))
         box.addView(variantControls, wrap(top = 3))
 
+        val mapModeButton = compactButton("MAP") { }
+        val graphModeButton = compactButton("GRAPH") { }
+        val modeControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(mapModeButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = dp(6) })
+            addView(graphModeButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        box.addView(modeControls, wrap(top = 8))
+
         val mapFrame = FrameLayout(activity).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(UiPalette.background)
@@ -1456,9 +1466,9 @@ internal class Rr3WorkshopPages(
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), 0f,
                     intArrayOf(
-                        android.graphics.Color.rgb(35, 170, 90),
-                        android.graphics.Color.rgb(235, 205, 55),
-                        android.graphics.Color.rgb(205, 55, 55)
+                        android.graphics.Color.rgb(0, 220, 120),
+                        android.graphics.Color.rgb(245, 55, 65),
+                        android.graphics.Color.rgb(45, 125, 255)
                     ),
                     null,
                     Shader.TileMode.CLAMP
@@ -1467,11 +1477,9 @@ internal class Rr3WorkshopPages(
                 paint.shader = null
                 paint.color = UiPalette.textMuted
                 paint.textSize = dp(9).toFloat()
-                val green = (routeOverlay.speedTopSpeedKmh * 0.70).toInt()
-                val yellow = (routeOverlay.speedTopSpeedKmh * 0.40).toInt()
-                val fast = "GREEN ≥$green"
-                val medium = "YELLOW $yellow–$green"
-                val slow = "RED <$yellow"
+                val fast = "FAST · GREEN"
+                val medium = "MID · RED"
+                val slow = "SLOW · BLUE"
                 canvas.drawText(fast, 0f, dp(21).toFloat(), paint)
                 canvas.drawText(
                     medium,
@@ -1483,22 +1491,96 @@ internal class Rr3WorkshopPages(
             }
         }
         box.addView(speedLegend, wrap(top = 8))
-        box.addView(
-            label(
-                "Colour bands use the selected car's top speed: green is the fastest 30% of the range; yellow and red cover the lower 70%. Only the selected AI spline is shown. Corner speeds are curvature-based estimates.",
-                10, muted = true
-            ),
-            wrap(top = 3)
-        )
+
+        val graphPanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(UiPalette.background)
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), UiPalette.outline)
+            }
+        }
+        graphPanel.addView(label("GRAPH VEHICLE", 9, muted = true, bold = true), wrap())
+        val graphVehicleSpinner = Spinner(activity)
+        val graphVehicleNames = mutableListOf("Vehicle A")
+        if (b != null) graphVehicleNames += "Vehicle B"
+        val graphVehicleAdapter = ArrayAdapter(
+            activity, android.R.layout.simple_spinner_item, graphVehicleNames
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        graphVehicleSpinner.adapter = graphVehicleAdapter
+        graphPanel.addView(graphVehicleSpinner, wrap(top = 2))
+
+        val selectedGraphMetrics = linkedSetOf("Speed")
+        val graphMetricChecks = linkedMapOf<String, CheckBox>()
+        fun addGraphMetricRow(parent: LinearLayout, names: List<String>) {
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            names.forEach { metric ->
+                val check = CheckBox(activity).apply {
+                    text = metric
+                    textSize = 10f
+                    setTextColor(UiPalette.text)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+                    isChecked = metric == "Speed"
+                }
+                graphMetricChecks[metric] = check
+                row.addView(check, LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ))
+            }
+            parent.addView(row, wrap())
+        }
+        graphPanel.addView(label("CHANNELS · MULTI-SELECT", 9, muted = true, bold = true), wrap(top = 7))
+        val graphMetricRows = column()
+        addGraphMetricRow(graphMetricRows, listOf("Speed", "Brake", "Throttle"))
+        addGraphMetricRow(graphMetricRows, listOf("Gear", "RPM"))
+        graphPanel.addView(graphMetricRows, wrap(top = 1))
+        val graphZoomControls = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val graphZoomOut = compactButton("−") { }
+        val graphZoomIn = compactButton("+") { }
+        val graphZoomReset = compactButton("Reset zoom") { }
+        graphZoomControls.addView(graphZoomOut, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { marginEnd = dp(5) })
+        graphZoomControls.addView(graphZoomIn, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { marginEnd = dp(5) })
+        graphZoomControls.addView(graphZoomReset, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        graphPanel.addView(graphZoomControls, wrap(top = 6))
+        val graphView = TrackTelemetryGraphView()
+        graphView.samples = emptyList()
+        graphPanel.addView(graphView, wrap(top = 5))
+        box.addView(graphPanel, wrap(top = 5))
+
+        mapModeButton.setOnClickListener {
+            mapFrame.visibility = View.VISIBLE
+            mapStatus.visibility = View.VISIBLE
+            speedLegend.visibility = View.VISIBLE
+            graphPanel.visibility = View.GONE
+        }
+        graphModeButton.setOnClickListener {
+            mapFrame.visibility = View.GONE
+            mapStatus.visibility = View.GONE
+            speedLegend.visibility = View.GONE
+            graphPanel.visibility = View.VISIBLE
+        }
+        graphZoomOut.setOnClickListener { graphView.zoomOut() }
+        graphZoomIn.setOnClickListener { graphView.zoomIn() }
+        graphZoomReset.setOnClickListener { graphView.resetZoom() }
+        graphMetricChecks.forEach { (metric, check) ->
+            check.setOnCheckedChangeListener { _, checked ->
+                if (checked) selectedGraphMetrics.add(metric)
+                else if (selectedGraphMetrics.size > 1) selectedGraphMetrics.remove(metric)
+                else check.isChecked = true
+                graphView.metrics = selectedGraphMetrics.toList()
+            }
+        }
 
         // Live replay panel: the bars deliberately have no numeric percentage labels.
-        val telemetryCard = card(
-            box,
-            "Live lap telemetry",
-            "Simulated from the selected AI spline and Vehicle A's stored performance data."
-        )
-        val telemetryStatus = label("Select a track layout to prepare the lap simulation.", 10, muted = true)
-        telemetryCard.addView(telemetryStatus, wrap(top = 7))
+        val telemetryCard = card(box, "Live lap telemetry")
 
         val barsRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         val throttleColumn = column()
