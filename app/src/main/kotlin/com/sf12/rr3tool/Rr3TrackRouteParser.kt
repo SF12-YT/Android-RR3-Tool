@@ -27,6 +27,21 @@ internal data class TrackAiMetadata(
     val secondaryRecordCount: Int
 )
 
+internal data class TrackTelemetrySample(
+    val distanceMeters: Double,
+    val elapsedSeconds: Double,
+    val speedKmh: Double,
+    val throttleFraction: Double,
+    val brakeFraction: Double,
+    val longitudinalG: Double,
+    val lateralG: Double
+)
+
+internal data class TrackTelemetryLap(
+    val samples: List<TrackTelemetrySample>,
+    val totalSeconds: Double
+)
+
 internal object Rr3TrackRouteParser {
     private const val SPLINE_MAGIC = 0xffff
     private const val SPLINE_VERSION = 10
@@ -159,6 +174,148 @@ internal object Rr3TrackRouteParser {
         }
         return path.copy(points = estimated)
     }
+
+
+    /**
+     * Builds a closed-lap telemetry replay from the spline's curvature speed
+     * limits and the vehicle's calibrated longitudinal acceleration/braking
+     * curves. These are modelled values, not RR3 sensor telemetry.
+     *
+     * accelerationProfile uses (elapsed seconds, speed mph), matching
+     * Rr3EditorLogic.longitudinalSpeedProfile().
+     */
+    fun simulateLap(
+        path: TrackRoutePath,
+        accelerationProfile: List<Pair<Double, Double>>,
+        brakingDistanceFeet: Double
+    ): TrackTelemetryLap? = runCatching {
+        val source = path.points
+        if (source.size < 5 || accelerationProfile.size < 2 ||
+            !brakingDistanceFeet.isFinite() || brakingDistanceFeet <= 0.0
+        ) return null
+
+        val accelerationCurve = accelerationProfile.zipWithNext().mapNotNull { (before, after) ->
+            val deltaTime = after.first - before.first
+            val deltaSpeed = (after.second - before.second) * 0.44704
+            val acceleration = deltaSpeed / deltaTime
+            if (!deltaTime.isFinite() || deltaTime <= 0.0 ||
+                !acceleration.isFinite() || acceleration <= 0.0
+            ) null else ((before.second + after.second) * 0.5) to acceleration
+        }.sortedBy { it.first }
+        if (accelerationCurve.isEmpty()) return null
+
+        fun maximumAcceleration(speedMps: Double): Double {
+            val speedMph = speedMps / 0.44704
+            if (speedMph <= accelerationCurve.first().first) return accelerationCurve.first().second
+            for (index in 1 until accelerationCurve.size) {
+                val lower = accelerationCurve[index - 1]
+                val upper = accelerationCurve[index]
+                if (speedMph <= upper.first) {
+                    val span = upper.first - lower.first
+                    if (span <= 1e-9) return upper.second
+                    val fraction = ((speedMph - lower.first) / span).coerceIn(0.0, 1.0)
+                    return lower.second + (upper.second - lower.second) * fraction
+                }
+            }
+            return accelerationCurve.last().second
+        }
+
+        val brakingDistanceMeters = brakingDistanceFeet * 0.3048
+        val sixtyMphMps = 60.0 * 0.44704
+        val maximumBraking = (sixtyMphMps * sixtyMphMps /
+            (2.0 * brakingDistanceMeters)).coerceIn(1.0, 25.0)
+
+        val count = source.size
+        val segmentDistances = DoubleArray(count) { index ->
+            val current = source[index]
+            val next = source[(index + 1) % count]
+            val geometric = hypot(next.xMeters - current.xMeters, next.zMeters - current.zMeters)
+            val recorded = if (index < count - 1) {
+                next.distanceMeters - current.distanceMeters
+            } else 0.0
+            (if (recorded.isFinite() && recorded > 0.05) recorded else geometric)
+                .coerceAtLeast(0.25)
+        }
+        val speeds = DoubleArray(count) { index ->
+            (source[index].estimatedSpeedKmh / 3.6).coerceIn(0.5, 120.0)
+        }
+
+        // Repeated cyclic forward/backward passes make the speed at the start
+        // and finish consistent, rather than treating the spline as a one-way
+        // straight line with an artificial acceleration at the start.
+        repeat(5) {
+            for (index in 0 until count) {
+                val next = (index + 1) % count
+                val acceleration = maximumAcceleration(speeds[index])
+                val reachable = kotlin.math.sqrt(
+                    (speeds[index] * speeds[index] +
+                        2.0 * acceleration * segmentDistances[index]).coerceAtLeast(0.0)
+                )
+                if (speeds[next] > reachable) speeds[next] = reachable
+            }
+            for (index in count - 1 downTo 0) {
+                val next = (index + 1) % count
+                val reachable = kotlin.math.sqrt(
+                    (speeds[next] * speeds[next] +
+                        2.0 * maximumBraking * segmentDistances[index]).coerceAtLeast(0.0)
+                )
+                if (speeds[index] > reachable) speeds[index] = reachable
+            }
+        }
+
+        val samples = ArrayList<TrackTelemetrySample>(count)
+        var elapsed = 0.0
+        for (index in 0 until count) {
+            val previous = source[(index - 1 + count) % count]
+            val point = source[index]
+            val next = source[(index + 1) % count]
+            val nextIndex = (index + 1) % count
+            val beforeIndex = (index - 1 + count) % count
+
+            val sideA = hypot(point.xMeters - previous.xMeters, point.zMeters - previous.zMeters)
+            val sideB = hypot(next.xMeters - point.xMeters, next.zMeters - point.zMeters)
+            val sideC = hypot(next.xMeters - previous.xMeters, next.zMeters - previous.zMeters)
+            val cross = (point.xMeters - previous.xMeters) * (next.zMeters - previous.zMeters) -
+                (point.zMeters - previous.zMeters) * (next.xMeters - previous.xMeters)
+            val radius = if (abs(cross) <= 1e-7) Double.POSITIVE_INFINITY
+                else sideA * sideB * sideC / (2.0 * abs(cross))
+            val lateralG = if (radius.isFinite() && radius > 1e-4) {
+                (if (cross >= 0.0) 1.0 else -1.0) *
+                    (speeds[index] * speeds[index] / radius / 9.80665)
+            } else 0.0
+
+            val distance = segmentDistances[index]
+            val nextSpeed = speeds[nextIndex]
+            val longitudinalAcceleration = (nextSpeed * nextSpeed -
+                speeds[index] * speeds[index]) / (2.0 * distance)
+            val throttle = if (longitudinalAcceleration > 0.15) {
+                (longitudinalAcceleration / maximumAcceleration(speeds[index])).coerceIn(0.0, 1.0)
+            } else 0.0
+            val brake = if (longitudinalAcceleration < -0.15) {
+                (-longitudinalAcceleration / maximumBraking).coerceIn(0.0, 1.0)
+            } else 0.0
+            val averageSpeed = ((speeds[index] + nextSpeed) * 0.5).coerceAtLeast(0.5)
+            val deltaTime = distance / averageSpeed
+
+            samples += TrackTelemetrySample(
+                distanceMeters = point.distanceMeters,
+                elapsedSeconds = elapsed,
+                speedKmh = speeds[index] * 3.6,
+                throttleFraction = throttle,
+                brakeFraction = brake,
+                longitudinalG = (longitudinalAcceleration / 9.80665).coerceIn(-8.0, 8.0),
+                lateralG = lateralG.coerceIn(-8.0, 8.0)
+            )
+            elapsed += deltaTime
+        }
+        if (samples.any {
+                !it.elapsedSeconds.isFinite() || !it.speedKmh.isFinite() ||
+                    !it.throttleFraction.isFinite() || !it.brakeFraction.isFinite() ||
+                    !it.longitudinalG.isFinite() || !it.lateralG.isFinite()
+            } || !elapsed.isFinite() || elapsed <= 0.0
+        ) return null
+        TrackTelemetryLap(samples, elapsed)
+    }.getOrNull()
 
     private fun parseSplineDocument(bytes: ByteArray): RawSplineDocument? = runCatching {
         if (bytes.size < 44) return null
