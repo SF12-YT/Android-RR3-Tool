@@ -591,6 +591,181 @@ internal class Rr3WorkshopPages(
         return path
     }
 
+    private fun renderVehicleModelPreview(parent: LinearLayout, snapshot: CarSnapshot) {
+        val box = card(
+            parent,
+            "3D model / UV inspection",
+            "Loads the selected vehicle's M3G from the indexed depot. The UV option applies the wireframe atlas to the model's UV coordinates; it is an inspection view, not a finished livery."
+        )
+        val modelFolder = snapshot.car.modelFolder
+            .replace('\\\\', '/')
+            .trim('/')
+            .lowercase(Locale.ROOT)
+        val modelFolderLeaf = modelFolder.substringAfterLast('/')
+        val folderRoot = if (modelFolder.startsWith("vehicles/")) {
+            modelFolder
+        } else {
+            "vehicles/$modelFolder"
+        }
+        fun normalPath(value: String) = value.replace('\\\\', '/')
+            .trimStart('/')
+            .lowercase(Locale.ROOT)
+        fun isInVehicleFolder(path: String): Boolean {
+            val candidate = normalPath(path)
+            return candidate.startsWith("${folderRoot}/") ||
+                candidate.contains("/${folderRoot}/")
+        }
+
+        val indexed = indexedFiles()
+        val modelEntries = indexed.filter { entry ->
+            isInVehicleFolder(entry.relativePath) &&
+                normalPath(entry.relativePath).endsWith(".m3g")
+        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
+        val fallbackModels = if (modelEntries.isNotEmpty()) modelEntries else indexed.filter {
+            normalPath(it.relativePath).substringAfterLast('/') ==
+                "${modelFolderLeaf}_a.m3g"
+        }
+        val preferredModel = fallbackModels.firstOrNull {
+            normalPath(it.relativePath).substringAfterLast('/') ==
+                "${modelFolderLeaf}_a.m3g"
+        } ?: fallbackModels.firstOrNull {
+            normalPath(it.relativePath).substringAfterLast('/').endsWith("_a.m3g")
+        } ?: fallbackModels.firstOrNull()
+
+        val uvEntries = indexed.filter { entry ->
+            val path = normalPath(entry.relativePath)
+            path.endsWith(".png") && (
+                isInVehicleFolder(entry.relativePath) ||
+                    path.substringAfterLast('/') == "a_loda_ext.png"
+                )
+        }.sortedWith(compareBy<GameDataFile>(
+            { if (normalPath(it.relativePath).substringAfterLast('/') == "a_loda_ext.png") 0 else 1 },
+            { it.relativePath.lowercase(Locale.ROOT) }
+        ))
+        var selectedModel = preferredModel
+        var selectedUv = uvEntries.firstOrNull {
+            normalPath(it.relativePath).substringAfterLast('/') == "a_loda_ext.png"
+        } ?: uvEntries.singleOrNull()
+        var previewRequest = 0
+        val status = label("Looking for the selected car's exterior M3G…", 11, muted = true)
+        box.addView(status, wrap(top = 8))
+        val preview = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            minimumHeight = dp(190)
+            setBackgroundColor(android.graphics.Color.rgb(18, 22, 28))
+            contentDescription = "Vehicle M3G preview"
+        }
+        box.addView(preview, wrap(top = 7).apply { height = dp(220) })
+
+        fun render(useUv: Boolean) {
+            val modelEntry = selectedModel
+            if (modelEntry == null) {
+                status.text = "No M3G found under ${folderRoot}. Re-index the depot or check the vehicle model folder."
+                preview.setImageDrawable(null)
+                return
+            }
+            val uvEntry = if (useUv) selectedUv else null
+            if (useUv && uvEntry == null) {
+                status.text = "No a_LODA_ext.png is indexed for this vehicle. Add the UV atlas to the vehicle folder, then re-index."
+                return
+            }
+            val token = ++previewRequest
+            status.text = if (useUv) "Rendering model with UV wireframe…" else "Rendering textured M3G model…"
+            Thread {
+                try {
+                    val modelBytes = readFile(modelEntry)
+                    val uvBytes = uvEntry?.let(readFile)
+                    val inspection = JSONObject(NativeBridge.nativeInspectRr3M3g(modelBytes))
+                    if (!inspection.optBoolean("ok")) {
+                        throw IllegalStateException(
+                            inspection.optString("error", "The selected M3G could not be decoded.")
+                        )
+                    }
+                    val png = NativeBridge.nativeRenderRr3M3gPreview(
+                        modelBytes, uvBytes, 720, 480
+                    ) ?: throw IllegalStateException(
+                        "M3G was decoded, but the preview renderer could not draw its meshes."
+                    )
+                    val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
+                        ?: throw IllegalStateException("The native renderer returned an unreadable PNG.")
+                    activity.runOnUiThread {
+                        if (token != previewRequest) return@runOnUiThread
+                        preview.setImageBitmap(bitmap)
+                        status.text = buildString {
+                            append(if (useUv) "UV wireframe" else "3D model")
+                            append(" · ")
+                            append(modelEntry.relativePath.substringAfterLast('/'))
+                            append(" · ")
+                            append(inspection.optInt("meshes"))
+                            append(" meshes · ")
+                            append(inspection.optInt("triangles"))
+                            append(" triangles · ")
+                            append(inspection.optInt("uvMeshes"))
+                            append(" UV meshes")
+                            if (useUv && uvEntry != null) {
+                                append(" · ")
+                                append(uvEntry.relativePath.substringAfterLast('/'))
+                            }
+                        }
+                    }
+                } catch (error: Exception) {
+                    activity.runOnUiThread {
+                        if (token != previewRequest) return@runOnUiThread
+                        status.text = error.message ?: "Could not render the selected vehicle model."
+                        preview.setImageDrawable(null)
+                    }
+                }
+            }.start()
+        }
+
+        val controls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        controls.addView(compactButton("3D MODEL") {
+            render(false)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(5) })
+        controls.addView(compactButton("UV WIREFRAME") {
+            render(true)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(5) })
+        controls.addView(compactButton("Choose M3G") {
+            if (fallbackModels.isEmpty()) {
+                status.text = "No M3G files are indexed under ${folderRoot}."
+            } else {
+                AlertDialog.Builder(activity)
+                    .setTitle("Select vehicle M3G")
+                    .setItems(fallbackModels.map { it.relativePath.substringAfterLast('/') }.toTypedArray()) { _, which ->
+                        selectedModel = fallbackModels.getOrNull(which)
+                        render(false)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(controls, wrap(top = 8))
+
+        if (uvEntries.isNotEmpty()) {
+            box.addView(compactButton("Choose UV atlas") {
+                AlertDialog.Builder(activity)
+                    .setTitle("Select UV wireframe PNG")
+                    .setItems(uvEntries.map { it.relativePath.substringAfterLast('/') }.toTypedArray()) { _, which ->
+                        selectedUv = uvEntries.getOrNull(which)
+                        if (selectedUv != null) render(true)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }, wrap(top = 6))
+        } else {
+            box.addView(
+                label("UV atlas not found in the indexed vehicle folder. The standard 3D preview can still be used.", 10, muted = true),
+                wrap(top = 6)
+            )
+        }
+        render(false)
+    }
+
     private fun renderVehicleComparison(
         parent: LinearLayout,
         a: CarSnapshot,
@@ -608,6 +783,7 @@ internal class Rr3WorkshopPages(
         } else {
             summary.addView(label("Power-to-weight unavailable: RR3 did not expose both numeric fields.", 11, muted = true), wrap(top = 7))
         }
+        renderVehicleModelPreview(parent, a)
         renderPerformanceGraph(parent, a, b)
         renderTrackTimeSimulator(parent, a, b)
 
