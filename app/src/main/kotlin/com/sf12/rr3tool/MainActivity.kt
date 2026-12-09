@@ -8319,6 +8319,11 @@ class MainActivity : Activity() {
         2 -> "Cup"
         4 -> "Endurance"
         7 -> "Speed record"
+        9 -> "Autocross"
+        10 -> "Speed snap"
+        11 -> "Drag race"
+        12 -> "Hunter"
+        13 -> "Time trial"
         else -> "Event type $type"
     }
 
