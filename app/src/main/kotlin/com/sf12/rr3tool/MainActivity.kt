@@ -2588,7 +2588,7 @@ class MainActivity : Activity() {
         showIndexingOverlay("Scanning depot directory tree…", indexedGameFiles.size)
         setGameDataStatus("Indexing RR3 depot files and Car Editor records…")
         gameFilesContainer.removeAllViews()
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val files = if (backend == "saf") {
                     GameDataBrowser.scan(contentResolver, Uri.parse(rootPath)) {
@@ -2684,7 +2684,7 @@ class MainActivity : Activity() {
                     setIndexButtonsEnabled(true)
                 }
             }
-        }.start()
+        }
     }
     /**
      * Uses Toybox find's native -printf fields for size and path. This avoids
@@ -2746,7 +2746,7 @@ class MainActivity : Activity() {
         if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = false
         showIndexingOverlay("Quick Re-index · scanning depot changes…", indexedGameFiles.size)
         settingsIndexStatus.text = "Checking depot paths for additions and removals…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val discovered = if (backend == "saf") {
                     GameDataBrowser.scan(contentResolver, Uri.parse(rootPath)) {
@@ -2886,7 +2886,7 @@ class MainActivity : Activity() {
                     quickReindexInProgress = false
                 }
             }
-        }.start()
+        }
     }
 
     private fun ensureShizukuStorageService(onReady: () -> Unit) {
@@ -2942,7 +2942,7 @@ class MainActivity : Activity() {
         setGameDataStatus("Checking Shizuku and locating the installed RR3 folder…")
         ensureShizukuStorageService {
             val service = shizukuStorageService ?: return@ensureShizukuStorageService
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val uid = service.getUid()
                     if (uid != 0 && uid != 2000) {
@@ -2968,13 +2968,13 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     runOnUiThread { setGameDataStatus(e.message ?: "Shizuku could not access the RR3 game folder.") }
                 }
-            }.start()
+            }
         }
     }
     private fun locateRootGameDataFolder() {
         locateRootGameDataButton.isEnabled = false
         setGameDataStatus("Requesting root and locating the RR3 .depot folder…")
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val uid = runRootCommand("id -u").substringAfterLast('\n').trim()
                 if (uid != "0") {
@@ -3087,7 +3087,7 @@ class MainActivity : Activity() {
             } finally {
                 runOnUiThread { locateRootGameDataButton.isEnabled = true }
             }
-        }.start()
+        }
     }
     private fun renderGameFiles() {
         if (!::gameFilesContainer.isInitialized) return
@@ -3509,7 +3509,7 @@ class MainActivity : Activity() {
         selectedLiverySourceSize = 0L
         target.removeAllViews()
         liveryStatus.text = "Reading existing livery slots for $carFolder…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val liveryBytes = readGameFile(entry)
                 val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(liveryBytes))
@@ -3539,7 +3539,7 @@ class MainActivity : Activity() {
                     liveryStatus.text = "Android ran out of memory while reading the livery list."
                 }
             }
-        }.start()
+        }
     }
     private fun renderLiverySlots(
         carFolder: String,
@@ -3776,7 +3776,7 @@ class MainActivity : Activity() {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
                 liveryStatus.text = "Updating livery entry ${liveryIndex + 1}…"
-                Thread {
+                Rr3BackgroundExecutor.execute {
                     try {
                         val updated = NativeBridge.nativeUpdateRr3Livery(
                             source,
@@ -3808,7 +3808,7 @@ class MainActivity : Activity() {
                             liveryStatus.text = "Android ran out of memory while updating the livery entry."
                         }
                     }
-                }.start()
+                }
             }
         }
         dialog.show()
@@ -3986,7 +3986,7 @@ class MainActivity : Activity() {
         liverySaveButton.isEnabled = false
         liveryDiscardButton.isEnabled = false
         liveryStatus.text = "Saving " + updates.size + " staged depot file(s) and verifying each write…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 for ((entry, _) in updates) {
                     val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
@@ -4032,7 +4032,7 @@ class MainActivity : Activity() {
                     liveryStatus.text = "Android ran out of memory while saving. The staged changes are retained."
                 }
             }
-        }.start()
+        }
     }
 
     private fun discardStagedLiveryChanges() {
@@ -4164,7 +4164,7 @@ class MainActivity : Activity() {
         }
         pendingLiverySwatchEdit = null
         liveryStatus.text = "Locating the preview texture and rebuilding the image…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var zip: File? = null
             try {
                 if (indexedGameFiles.none {
@@ -4243,7 +4243,7 @@ class MainActivity : Activity() {
                     liveryStatus.text = "Android ran out of memory while replacing the preview image."
                 }
             }
-        }.start()
+        }
     }
     private fun indexedFileByLeaf(leafName: String): GameDataFile? =
         indexedGameFiles.firstOrNull {
@@ -4271,7 +4271,7 @@ class MainActivity : Activity() {
         }
         liveryPaintStatus.text = "Reading paint categories and English label strings…"
         liveryPaintContainer.removeAllViews()
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val result = JSONObject(
                     NativeBridge.nativeInspectRr3PaintLabels(
@@ -4302,7 +4302,7 @@ class MainActivity : Activity() {
                     liveryPaintStatus.text = "Android ran out of memory while reading the paint label files."
                 }
             }
-        }.start()
+        }
     }
     private fun renderLiveryPaintLabels(payload: JSONObject) {
         liveryPaintContainer.removeAllViews()
@@ -4507,7 +4507,7 @@ class MainActivity : Activity() {
             return
         }
         liveryPaintStatus.text = "Updating the selected paint label text…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var zip: File? = null
             try {
                 val result = JSONObject(
@@ -4588,7 +4588,7 @@ class MainActivity : Activity() {
                     liveryPaintStatus.text = "Android ran out of memory while updating paint labels."
                 }
             }
-        }.start()
+        }
     }
     private fun chooseManualLiveryFile() {
         if (stagedLiveryDepotUpdates.isNotEmpty()) {
@@ -4608,7 +4608,7 @@ class MainActivity : Activity() {
         selectedLiveryPayload = null
         selectedLiverySourceName = ""
         selectedLiverySourceSize = 0L
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 if (!name.endsWith(".bin.nct", ignoreCase = true)) {
@@ -4681,7 +4681,7 @@ class MainActivity : Activity() {
                     liveryManualStatus.text = "Android ran out of memory while reading the selected file."
                 }
             }
-        }.start()
+        }
     }
     private fun prepareAddLiverySlot(statusView: TextView) {
         fun report(message: String) {
@@ -4714,7 +4714,7 @@ class MainActivity : Activity() {
         // can change cars while the asset scan is running.
         liveryAddPreflightRunning = true
         report("Preparing texture assets for $carFolder…")
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val carAssets = scanLiveryCarAssets(entry, carFolder)
                 val assetList = indexedGameFiles.firstOrNull {
@@ -4743,7 +4743,7 @@ class MainActivity : Activity() {
                     report("Android ran out of memory while preparing the livery assets.")
                 }
             }
-        }.start()
+        }
     }
     private fun showAddLiverySlotDialog(
         liveryEntry: GameDataFile,
@@ -4898,7 +4898,7 @@ class MainActivity : Activity() {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
                 liveryStatus.text = "Repainting the donor texture and building the new livery slot…"
-                Thread {
+                Rr3BackgroundExecutor.execute {
                     val workDir = File(cacheDir, "rr3-livery-${System.currentTimeMillis()}")
                     val sourceDir = File(workDir, "source")
                     val outputDir = File(workDir, "output")
@@ -5035,7 +5035,7 @@ class MainActivity : Activity() {
                     } finally {
                         workDir.deleteRecursively()
                     }
-                }.start()
+                }
             }
         }
         dialog.show()
@@ -5618,7 +5618,7 @@ class MainActivity : Activity() {
     }
     private fun exportGameFile(entry: GameDataFile, unwrapOnly: Boolean) {
         gameFilesStatus.text = "Reading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, bytes) = if (unwrapOnly) {
@@ -5642,7 +5642,7 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "Could not read the selected RR3 file."
                 }
             }
-        }.start()
+        }
     }
     private fun decodeGameDataFile(entry: GameDataFile) {
         gameFilesStatus.text = "Decoding ${entry.relativePath}…"
@@ -5650,7 +5650,7 @@ class MainActivity : Activity() {
         if (entry.name.equals("events.dat", ignoreCase = true) ||
             entry.name.equals("events.dat.nct", ignoreCase = true)
         ) {
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val sourceFile = newCacheFile("rr3-events-source")
                 val outputFile = newCacheFile("rr3-events-plain", ".dat")
                 try {
@@ -5681,11 +5681,11 @@ class MainActivity : Activity() {
                 } finally {
                     sourceFile.delete()
                 }
-            }.start()
+            }
             return
         }
         if (fileExtension == "nct") {
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val outputFile = newCacheFile("rr3-decoded")
                 try {
                     val size = transformGameFileToCache(entry, outputFile)
@@ -5708,10 +5708,10 @@ class MainActivity : Activity() {
                     outputFile.delete()
                     runOnUiThread { gameFilesStatus.text = "Android ran out of memory while decoding this file." }
                 }
-            }.start()
+            }
             return
         }
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, unpacked) = unwrappedGameFile(entry, source)
@@ -5751,11 +5751,11 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { gameFilesStatus.text = "Android ran out of memory while decoding this file. Close other apps and retry." }
             }
-        }.start()
+        }
     }
     private fun decodeGameTextFile(entry: GameDataFile) {
         gameFilesStatus.text = "Reading RR3 game text…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, unpacked) = unwrappedGameFile(entry, source)
@@ -5777,11 +5777,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { gameFilesStatus.text = e.message ?: "RR3 game-text decoding failed." }
             }
-        }.start()
+        }
     }
     private fun convertGameAudio(entry: GameDataFile) {
         gameFilesStatus.text = "Converting RR3 audio to WAV…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, unpacked) = unwrappedGameFile(entry, source)
@@ -5803,11 +5803,11 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "RR3 audio conversion failed."
                 }
             }
-        }.start()
+        }
     }
     private fun extractGameAudioBank(entry: GameDataFile) {
         gameFilesStatus.text = "Extracting Wwise audio bank…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var archiveFile: File? = null
             try {
                 val source = readGameFile(entry)
@@ -5917,11 +5917,11 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "Wwise audio-bank extraction failed."
                 }
             }
-        }.start()
+        }
     }
     private fun editGamePoints(entry: GameDataFile) {
         gameFilesStatus.text = "Reading car points…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (innerName, pointsBytes) = unwrappedGameFile(entry, source)
@@ -5963,7 +5963,7 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "Could not open the car points file."
                 }
             }
-        }.start()
+        }
     }
     private fun showRr3PointsEditor(
         entry: GameDataFile,
@@ -6387,7 +6387,7 @@ class MainActivity : Activity() {
     private fun editGameDataFile(entry: GameDataFile) {
         closeDataEditorAction?.invoke()
         gameFilesStatus.text = "Opening " + entry.relativePath + "…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var textFile: File? = null
             var textPager: DiskBackedTextDocument? = null
             var handedToEditor = false
@@ -6539,7 +6539,7 @@ class MainActivity : Activity() {
                     textFile?.delete()
                 }
             }
-        }.start()
+        }
     }
     private fun String.removeSuffixIgnoreCaseLocal(suffix: String): String =
         if (endsWith(suffix, ignoreCase = true)) dropLast(suffix.length) else this
@@ -6563,19 +6563,19 @@ class MainActivity : Activity() {
 
     private fun openCamTweaksGameFile(entry: GameDataFile) {
         carEditorStatus.text = "Loading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = readGameFile(entry)
                 runOnUiThread { renderCamTweaksEditor(entry.name, bytes, sourceEntry = entry) }
             } catch (error: Exception) {
                 runOnUiThread { carEditorStatus.text = error.message ?: "Could not read camTweaks.dat." }
             }
-        }.start()
+        }
     }
 
     private fun openCamTweaksFile(uri: Uri) {
         carEditorStatus.text = "Reading camera tweak data…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 val input = contentResolver.openInputStream(uri)
@@ -6585,7 +6585,7 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 runOnUiThread { carEditorStatus.text = error.message ?: "Could not open camTweaks.dat." }
             }
-        }.start()
+        }
     }
 
     private fun renderCamTweaksEditor(name: String, bytes: ByteArray, sourceEntry: GameDataFile? = null) {
@@ -7072,7 +7072,7 @@ class MainActivity : Activity() {
         if (indexedSource != null) {
             camTweaksSaveButton.isEnabled = false
             camTweaksStatus.text = "Saving camTweaks.dat to the indexed RR3 depot…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     writeIndexedDepotFilesAtomically(
                         listOf(indexedSource to edited),
@@ -7098,7 +7098,7 @@ class MainActivity : Activity() {
                         camTweaksStatus.text = error.message ?: "Could not save camTweaks.dat to the depot."
                     }
                 }
-            }.start()
+            }
             return
         }
         runCatching {
@@ -7482,7 +7482,7 @@ class MainActivity : Activity() {
 
     private fun renameIndexedTrack(entry: GameDataFile, newName: String) {
         trackInspectorStatus.text = "Preparing track name and localized game-text files…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var workspace: File? = null
             val output = newCacheFile("rr3-track-rename-output")
             try {
@@ -7504,7 +7504,7 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not rename the track." } }
             finally { workspace?.deleteRecursively(); output.deleteRecursively() }
-        }.start()
+        }
     }
 
     private fun <T> showSearchableChoiceDialog(
@@ -7565,7 +7565,7 @@ class MainActivity : Activity() {
         }
         if (files.isEmpty()) { trackInspectorStatus.text = "No indexed track records were found. Index the RR3 depot first."; return }
         trackInspectorStatus.text = "Reading donor track names…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             data class Donor(val entry: GameDataFile, val data: JSONObject)
             val donors = files.mapNotNull { entry ->
                 runCatching {
@@ -7623,7 +7623,7 @@ class MainActivity : Activity() {
                 }
                 dialog.show()
             }
-        }.start()
+        }
     }
 
     private fun buildAndInstallTrack(
@@ -7631,7 +7631,7 @@ class MainActivity : Activity() {
         location: String, country: String, timeLabel: String
     ) {
         trackInspectorStatus.text = "Building the new track record, career references and localized name…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var workspace: File? = null
             val output = newCacheFile("rr3-track-add-output")
             try {
@@ -7654,14 +7654,14 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not create the RR3 track." } }
             finally { workspace?.deleteRecursively(); output.deleteRecursively() }
-        }.start()
+        }
     }
 
     private fun inspectTrackGameFile(entry: GameDataFile) {
         preferences.edit().putBoolean("track_indexed_files_expanded", false).apply()
         renderTrackIndexedChoices()
         trackInspectorStatus.text = "Reading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = readGameFile(entry)
                 val payload = JSONObject(NativeBridge.nativeInspectRr3Track(bytes))
@@ -7680,11 +7680,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not inspect this track file." }
             }
-        }.start()
+        }
     }
     private fun openTrackInspectorFile(uri: Uri) {
         trackInspectorStatus.text = "Reading track data file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 recordRecentFile(name, uri.toString(), "track")
@@ -7706,7 +7706,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not inspect this track file." }
             }
-        }.start()
+        }
     }
     private fun renderTrackDetails(name: String, size: Int, payload: JSONObject, sourceEntry: GameDataFile? = null) {
         trackDetailsContainer.removeAllViews()
@@ -7908,7 +7908,7 @@ class MainActivity : Activity() {
             "asset_list_base.txtCache.txt"
         )
         carEditorStatus.text = "Preparing safe removal of " + car.displayName + "…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 fun normalPath(entry: GameDataFile) =
                     entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
@@ -8073,7 +8073,7 @@ class MainActivity : Activity() {
                         (error.message ?: "unknown error")
                 }
             }
-        }.start()
+        }
     }
 
 
@@ -8202,7 +8202,7 @@ class MainActivity : Activity() {
                         donorLabel.text = selected.relativePath + "\nAsset folder: vehicles/${catalogueCar.modelFolder}/"
                         val guessedFolder = catalogueCar.modelFolder
                         if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
-                        Thread {
+                        Rr3BackgroundExecutor.execute {
                             val donorKey = runCatching { readCarIdentity(selected).second }.getOrDefault("")
                             runOnUiThread {
                                 makeInput.setText(catalogueCar.brand.takeIf {
@@ -8210,7 +8210,7 @@ class MainActivity : Activity() {
                                 } ?: "")
                                 makeKeyInput.setText(donorKey)
                             }
-                        }.start()
+                        }
                     }
                 }
             }, matchWrap(bottom = 5))
@@ -8226,7 +8226,7 @@ class MainActivity : Activity() {
             }, matchWrap(bottom = 5))
             addView(actionButton("Select an existing brand") {
                 showDonorPicker("Choose a vehicle whose brand to reuse") { choice ->
-                    Thread {
+                    Rr3BackgroundExecutor.execute {
                         try {
                             val donorBrand = choice.second.brand
                             val donorKey = runCatching { readCarIdentity(choice.first).second }.getOrDefault("")
@@ -8239,7 +8239,7 @@ class MainActivity : Activity() {
                         } catch (e: Exception) {
                             runOnUiThread { carEditorStatus.text = e.message ?: "Could not read the selected brand." }
                         }
-                    }.start()
+                    }
                 }
             }, matchWrap(bottom = 5))
             addView(text("Manufacturer key (optional for an existing brand)", 11, 0xFF8FA4BA.toInt()), matchWrap(bottom = 3))
@@ -8431,7 +8431,7 @@ class MainActivity : Activity() {
 
     private fun importNewCarModel(uri: Uri, requestCode: Int) {
         val draft = pendingNewCarDraft ?: return
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var staged: File? = null
             try {
                 val name = displayName(uri)
@@ -8458,7 +8458,7 @@ class MainActivity : Activity() {
                     showNewCarModelOptions()
                 }
             }
-        }.start()
+        }
     }
 
     private fun createNewCarPackage(
@@ -8472,7 +8472,7 @@ class MainActivity : Activity() {
         interiorModel: File?
     ) {
         carEditorStatus.text = "Preparing the complete RR3 asset index…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val assetRoot = newCacheFile("rr3-newcar-assets")
             val outputRoot = newCacheFile("rr3-newcar-output")
             val zipFile = newCacheFile("rr3-newcar-package", ".zip")
@@ -8548,7 +8548,7 @@ class MainActivity : Activity() {
                 exteriorModel?.delete()
                 interiorModel?.delete()
             }
-        }.start()
+        }
     }
 
     private fun chooseCarEditorFile() {
@@ -8569,7 +8569,7 @@ class MainActivity : Activity() {
     }
     private fun inspectCarGameFile(entry: GameDataFile) {
         carEditorStatus.text = "Reading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = readGameFile(entry)
                 val payload = JSONObject(NativeBridge.nativeInspectRr3Car(bytes))
@@ -8591,7 +8591,7 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { carEditorStatus.text = "Android ran out of memory while reading this car file." }
             }
-        }.start()
+        }
     }
     private fun readRr3EnglishTextLookup(): Map<String, String> {
         val keyEntry = indexedFileByLeaf("gametext.txt") ?: return emptyMap()
@@ -8790,7 +8790,7 @@ class MainActivity : Activity() {
             eventId >= 0 -> "Preparing changes to event $eventId…"
             else -> "Preparing the new event for tier $tierId…"
         }
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var workspace: File? = null
             val output = newCacheFile("rr3-career-event-output")
             try {
@@ -8846,7 +8846,7 @@ class MainActivity : Activity() {
                 output.deleteRecursively()
                 runOnUiThread { careerPackageWriteInProgress = false }
             }
-        }.start()
+        }
     }
 
     private fun runCareerSeriesPackage(
@@ -8869,7 +8869,7 @@ class MainActivity : Activity() {
         careerPackageWriteInProgress = true
         careerInspectorStatus.text = if (hideFromMenu) "Removing the series from standard Career pages…" else
             "Preparing events.dat and the localized name files…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var workspace: File? = null
             val output = newCacheFile("rr3-series-output")
             try {
@@ -8914,7 +8914,7 @@ class MainActivity : Activity() {
                 output.deleteRecursively()
                 runOnUiThread { careerPackageWriteInProgress = false }
             }
-        }.start()
+        }
     }
 
     private fun showNewCareerSeriesDialog(series: org.json.JSONArray?) {
@@ -9063,7 +9063,7 @@ class MainActivity : Activity() {
         currentCareerPlainFile = null
         loadingCareerIndexPath = entry.relativePath
         careerInspectorStatus.text = "Loading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val cacheDirectory = File(filesDir, "career_events_cache").apply { mkdirs() }
@@ -9197,11 +9197,11 @@ class MainActivity : Activity() {
             } finally {
                 plainFile.delete()
             }
-        }.start()
+        }
     }
     private fun openCarEditorFile(uri: Uri) {
         carEditorStatus.text = "Reading car data file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 recordRecentFile(name, uri.toString(), "car")
@@ -9228,7 +9228,7 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { carEditorStatus.text = "Android ran out of memory while reading this car file." }
             }
-        }.start()
+        }
     }
     private fun renderCarFields(payload: JSONObject) {
         carFieldsContainer.removeAllViews()
@@ -9445,7 +9445,7 @@ class MainActivity : Activity() {
         }
         val revisionName = currentCarName
         carEditorStatus.text = "Rebuilding " + changedValues.size + " changed field(s)…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 var output = original
                 for ((key, value) in changedValues) {
@@ -9507,11 +9507,11 @@ class MainActivity : Activity() {
                     carEditorStatus.text = "Android ran out of memory while rebuilding this car file. The original remains unchanged."
                 }
             }
-        }.start()
+        }
     }
     private fun openCareerInspectorFile(uri: Uri) {
         careerInspectorStatus.text = "Streaming and inspecting career file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val name = displayName(uri)
@@ -9538,7 +9538,7 @@ class MainActivity : Activity() {
             } finally {
                 if (currentCareerPlainFile !== plainFile) plainFile.delete()
             }
-        }.start()
+        }
     }
     private fun renderCareerPathSelector(
         menu: org.json.JSONArray?,
@@ -10199,7 +10199,7 @@ class MainActivity : Activity() {
         }
         it?.isEnabled = false
         it?.text = "Loading events…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
                 if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not load this tier's events."))
@@ -10298,7 +10298,7 @@ class MainActivity : Activity() {
                     careerInspectorStatus.text = "Android ran out of memory while loading this tier's events."
                 }
             }
-        }.start()
+        }
     }
 
     private fun renderHomeQuickAccess() {
@@ -10451,7 +10451,7 @@ class MainActivity : Activity() {
     private fun openEditableDataFile(uri: Uri) {
         closeDataEditorAction?.invoke()
         dataEditorStatus.text = "Reading data file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val careerFile = newCacheFile("rr3-career-source")
             val careerTextFile = newCacheFile("rr3-career-edit", ".txt")
             val plainTextFile = newCacheFile("rr3-plain-text-source", ".txt")
@@ -10570,7 +10570,7 @@ class MainActivity : Activity() {
                     plainTextFile.delete()
                 }
             }
-        }.start()
+        }
     }
     private fun keepOuterPageFromStealingEditorTouch(editor: EditText) {
         editor.setOnTouchListener { _, event ->
@@ -11033,7 +11033,7 @@ class MainActivity : Activity() {
             }
             isLoadingPage = true
             loadStatus.text = "Loading more career data…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 var nextPage: CareerTextPage? = null
                 var failure: String? = null
                 try {
@@ -11069,7 +11069,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }.start()
+            }
         }
         fun ensureCareerPageLoaded(pageIndex: Int, onReady: () -> Unit) {
             if (pageEditors.size > pageIndex) {
@@ -11107,7 +11107,7 @@ class MainActivity : Activity() {
             }
             val overrides = pageEditors.map { it.text.toString() }
             findStatus.text = "Searching all series, tiers and events…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val found = try {
                     pager.findMatch(query, startPage, startOffset, forward, overrides)
                 } catch (error: Exception) {
@@ -11147,7 +11147,7 @@ class MainActivity : Activity() {
                         findStatus.text = "Match at line ${found.lineNumber} · section ${found.pageIndex + 1}. Prev/Next wrap through the entire file."
                     }
                 }
-            }.start()
+            }
         }
         previousFind.setOnClickListener {
             pendingCareerFind?.let(findHandler::removeCallbacks)
@@ -11186,7 +11186,7 @@ class MainActivity : Activity() {
             val editedPages = pageEditors.map { it.text.toString() }
             loadStatus.text = "Merging the edited text and rebuilding the career file…"
             dataEditorStatus.text = "Rebuilding " + sourceName + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val mergedTextFile = newCacheFile("rr3-career-merged", ".txt")
                 val rebuiltPlain = newCacheFile("rr3-career-built")
                 var outputFile: File? = null
@@ -11271,7 +11271,7 @@ class MainActivity : Activity() {
                             "Android ran out of memory while rebuilding. The original file remains unchanged."
                     }
                 }
-            }.start()
+            }
         }
         addPage(firstPage)
         val content = LinearLayout(this).apply {
@@ -11422,7 +11422,7 @@ class MainActivity : Activity() {
             if (loading || reachedEnd || building || closed) return
             loading = true
             loadStatus.text = "Loading the next section…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 var nextPage: String? = null
                 var failure: String? = null
                 try {
@@ -11451,7 +11451,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }.start()
+            }
         }
         checkNearBottom = {
             if (!closed && !loading && !reachedEnd && !building) {
@@ -11507,7 +11507,7 @@ class MainActivity : Activity() {
             pageEditors.forEach { it.isEnabled = false }
             loadStatus.text = "Saving edited sections and rebuilding the text file…"
             dataEditorStatus.text = "Building $sourceName…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val plainOutput = newCacheFile("rr3-text-edited", ".txt")
                 var encodedOutput: File? = null
                 var roundTripFile: File? = null
@@ -11592,7 +11592,7 @@ class MainActivity : Activity() {
                         loadStatus.text = "Android ran out of memory. The original text file remains unchanged."
                     }
                 }
-            }.start()
+            }
         }
         buildAction = { buildOutput() }
         closeDataEditorAction = { closeEditor() }
@@ -11762,7 +11762,7 @@ class MainActivity : Activity() {
                 return
             }
             searchStatus.text = "Searching the entire file…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val outcome = try {
                     pager.findMatch(query, startPage, startOffset, forward) to null
                 } catch (error: Exception) {
@@ -11806,7 +11806,7 @@ class MainActivity : Activity() {
                     }
                     selectVisibleMatch(0)
                 }
-            }.start()
+            }
         }
         fun scheduleSearch() {
             pendingSearch?.let(searchHandler::removeCallbacks)
@@ -11891,7 +11891,7 @@ class MainActivity : Activity() {
             queryInput.isEnabled = false
             searchStatus.text = "Merging edited pages into a new text file…"
             dataEditorStatus.text = "Building " + sourceName + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val outputFile = newCacheFile("rr3-text-edited", ".txt")
                 var encodedFile: File? = null
                 var roundTripFile: File? = null
@@ -11972,7 +11972,7 @@ class MainActivity : Activity() {
                         searchStatus.text = "Android ran out of memory. The original text file remains unchanged."
                     }
                 }
-            }.start()
+            }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -12172,7 +12172,7 @@ class MainActivity : Activity() {
             val editedText = editor.text.toString()
             status.text = "Rebuilding the RR3 data file…"
             dataEditorStatus.text = "Rebuilding " + name + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val rebuiltPlain = NativeBridge.nativeBuildEditedData(
                         dataFormatName, editedText, original
@@ -12241,7 +12241,7 @@ class MainActivity : Activity() {
                         status.text = e.message ?: "Could not rebuild the data file."
                     }
                 }
-            }.start()
+            }
         }
         openDataEditorScreen(name)
         dataEditorWorkspace.addView(content, LinearLayout.LayoutParams(
@@ -12356,7 +12356,7 @@ class MainActivity : Activity() {
 
     private fun transformRr3File(uri: Uri) {
         dataStatus.text = "Reading RR3 data file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 val lower = name.lowercase(Locale.ROOT)
@@ -12459,7 +12459,7 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { dataStatus.text = "Android ran out of memory while transforming this file. Close other apps and retry." }
             }
-        }.start()
+        }
     }
     private fun showRr3TextMode(name: String, source: ByteArray) {
         AlertDialog.Builder(this)
@@ -12472,7 +12472,7 @@ class MainActivity : Activity() {
     }
     private fun transformRr3TextFile(name: String, source: ByteArray, encode: Boolean) {
         dataStatus.text = if (encode) "Encoding RR3 game text…" else "Decoding RR3 game text…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val alreadyPlain = NativeBridge.nativeRr3TextIsPlain(source)
                 val output = if (!encode && alreadyPlain) {
@@ -12496,7 +12496,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { dataStatus.text = e.message ?: "RR3 text transform failed." }
             }
-        }.start()
+        }
     }
     private fun launchRr3OutputPicker() {
         val outputIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -12524,7 +12524,7 @@ class MainActivity : Activity() {
         }
         val size = file?.length() ?: (bytes?.size?.toLong() ?: 0L)
         setPendingOutputStatus("Writing output file and preparing read-back verification…")
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val expectedFile = file ?: newCacheFile("rr3-export-expected")
             val verificationFile = newCacheFile("rr3-export-readback")
             var wroteOutput = false
@@ -12577,7 +12577,7 @@ class MainActivity : Activity() {
                 verificationFile.delete()
                 if (file == null) expectedFile.delete()
             }
-        }.start()
+        }
     }
     private fun setPendingOutputStatus(message: String) {
         if (pendingOutputForCarEditor && ::carEditorStatus.isInitialized) {
@@ -12788,7 +12788,7 @@ class MainActivity : Activity() {
     }
     private fun locateRootSaveFolder() {
         rootSaveValue.text = "Requesting root and locating RR3 save…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val uid = runRootCommand("id -u").substringAfterLast('\n').trim()
                 if (uid != "0") throw IllegalStateException("Superuser access was not granted.")
@@ -12815,7 +12815,7 @@ class MainActivity : Activity() {
                     rootSaveValue.text = e.message ?: "Could not access the RR3 save folder."
                 }
             }
-        }.start()
+        }
     }
     private fun restoreRootSaveSelection() {
         val root = preferences.getString("save_root_dir", null)
@@ -13016,7 +13016,7 @@ class MainActivity : Activity() {
             .getOrElse { "Native engine failed to load: " + (it.message ?: "unknown error") }
     }
     private fun runBackground(task: () -> Unit) {
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 task()
             } catch (e: Exception) {
@@ -13024,7 +13024,7 @@ class MainActivity : Activity() {
                     saveStatus.text = e.message ?: "Operation failed."
                 }
             }
-        }.start()
+        }
     }
     private fun loadRr3Save() {
         if (pendingSaveEdits.isNotEmpty()) {
