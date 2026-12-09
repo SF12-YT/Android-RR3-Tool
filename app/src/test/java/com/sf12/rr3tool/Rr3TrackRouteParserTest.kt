@@ -35,6 +35,37 @@ class Rr3TrackRouteParserTest {
         })
     }
 
+
+    @Test
+    fun simulatesClosedLapTelemetryFromVehicleAndSplineProfiles() {
+        val route = Rr3TrackRouteParser.estimateCorneringSpeeds(
+            Rr3TrackRouteParser.parseSpline(syntheticSpline())!!,
+            lateralGripG = 1.2,
+            maximumSpeedKmh = 280.0
+        )!!
+        val acceleration = listOf(
+            0.0 to 0.0,
+            1.0 to 30.0,
+            2.0 to 60.0,
+            5.0 to 120.0,
+            10.0 to 180.0
+        )
+        val lap = Rr3TrackRouteParser.simulateLap(
+            route,
+            accelerationProfile = acceleration,
+            brakingDistanceFeet = 120.0
+        )
+        assertNotNull(lap)
+        assertTrue(lap!!.totalSeconds > 0.0)
+        assertEquals(route.points.size, lap.samples.size)
+        assertTrue(lap.samples.all {
+            it.speedKmh.isFinite() && it.speedKmh > 0.0 &&
+                it.throttleFraction in 0.0..1.0 &&
+                it.brakeFraction in 0.0..1.0 &&
+                it.longitudinalG.isFinite() && it.lateralG.isFinite()
+        })
+    }
+
     @Test
     fun readsVersionSixAiHeaderAndTrackIdentity() {
         val bytes = ByteArrayOutputStream().also { stream ->
