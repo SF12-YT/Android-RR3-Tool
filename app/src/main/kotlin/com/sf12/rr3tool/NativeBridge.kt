@@ -98,6 +98,9 @@ internal object NativeBridge {
 
     external fun nativeInspectRr3Track(input: ByteArray): String
 
+    /** Renders a track-folder minimap M3G into a top-down PNG preview. */
+    external fun nativeRenderRr3TrackMinimap(input: ByteArray, width: Int, height: Int): ByteArray?
+
     external fun nativeBuildRr3SeriesPackage(
         assetRoot: String, assetPaths: Array<String>, seriesId: Int, templateId: Int,
         title: String, description: String, outputRoot: String
