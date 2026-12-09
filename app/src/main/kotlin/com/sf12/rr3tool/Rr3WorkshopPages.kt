@@ -84,7 +84,7 @@ internal class Rr3WorkshopPages(
             return true
         }
         currentModelStatus?.text = "Reading and validating the selected M3G…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("Android could not open the selected file.")
@@ -110,7 +110,7 @@ internal class Rr3WorkshopPages(
                     currentModelStatus?.text = error.message ?: "The selected M3G could not be imported."
                 }
             }
-        }.start()
+        }
         return true
     }
 
@@ -449,7 +449,7 @@ internal class Rr3WorkshopPages(
                 return@button
             }
             result.text = "Reading vehicle records…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val loadedA = inspectSnapshot(a)
                     val loadedB = second?.takeIf { it.id != a.id }?.let { inspectSnapshot(it) }
@@ -463,7 +463,7 @@ internal class Rr3WorkshopPages(
                 } catch (error: Exception) {
                     activity.runOnUiThread { result.text = error.message ?: "Vehicle analysis failed." }
                 }
-            }.start()
+            }
         }, wrap(top = 9))
         selection.addView(button("Open Vehicle A in Car Editor") {
             val a = first
@@ -725,7 +725,7 @@ internal class Rr3WorkshopPages(
             preview.layoutParams = preview.layoutParams.apply {
                 height = dp(if (useUv) 280 else 220)
             }
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val modelBytes = externalModel ?: readFile(modelEntry!!)
                     val modelName = importedM3gName
@@ -785,7 +785,7 @@ internal class Rr3WorkshopPages(
                         preview.setImageDrawable(null)
                     }
                 }
-            }.start()
+            }
         }
         refreshCurrentModelPreview = { render(currentModelUsesUv) }
 
@@ -2540,7 +2540,7 @@ internal class Rr3WorkshopPages(
             } else 0.0
             optimisationStatus.text = "Searching 17 deterministic corner-grip candidates…"
             optimiseButton.isEnabled = false
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val result = Rr3TrackRouteParser.optimiseLap(
                     path = baseRoute,
                     accelerationProfile = profile.acceleration,
@@ -2579,7 +2579,7 @@ internal class Rr3WorkshopPages(
                         speedLimitSeekBar.isEnabled = true
                     }
                 }
-            }.start()
+            }
         }.apply {
             isEnabled = false
             alpha = 0.55f
@@ -2710,7 +2710,7 @@ internal class Rr3WorkshopPages(
             }
             routeOverlay.speedTopSpeedKmh = vehicleTopSpeed
             speedLegend.invalidate()
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val result = runCatching {
                     findTrackMapAssets(preset, variant, vehicleGrip, vehicleTopSpeed)
                 }.getOrNull()
@@ -2829,7 +2829,7 @@ internal class Rr3WorkshopPages(
                         }
                     }
                 }
-            }.start()
+            }
         }
 
         fun loadVariants(preset: TrackPreset) {
@@ -2846,7 +2846,7 @@ internal class Rr3WorkshopPages(
                 mapStatus.text = "Custom distance has no linked RR3 circuit."
                 return
             }
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val variants = runCatching { discoverTrackVariants(preset) }.getOrDefault(emptyList())
                 activity.runOnUiThread {
                     if (token != variantRequest) return@runOnUiThread
@@ -2866,13 +2866,13 @@ internal class Rr3WorkshopPages(
                         requestMap(preset, variants.first())
                     }
                 }
-            }.start()
+            }
         }
 
         refreshTrackCatalogAction = {
             val previousName = presets.getOrNull(trackSpinner.selectedItemPosition)?.name
             mapStatus.text = "Scanning Tracks/data for all RR3 circuits…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val catalog = runCatching { discoverTrackCatalog() }.getOrDefault(emptyList())
                 activity.runOnUiThread {
                     val knownPresets = presets.filter { it.aliases.isNotEmpty() }
@@ -2952,7 +2952,7 @@ internal class Rr3WorkshopPages(
                         }
                     }
                 }
-            }.start()
+            }
         }
         refreshLayoutsAction = {
             val preset = presets.getOrNull(trackSpinner.selectedItemPosition)
@@ -3065,7 +3065,7 @@ internal class Rr3WorkshopPages(
                         assetStatus.text = "Skipped: asset exceeds the 32 MiB header-inspection limit."
                     } else {
                         assetStatus.text = "Reading texture header…"
-                        Thread {
+                        Rr3BackgroundExecutor.execute {
                             try {
                                 val bytes = readFile(entry)
                                 val dimensions = textureDimensions(entry.name, bytes)
@@ -3079,7 +3079,7 @@ internal class Rr3WorkshopPages(
                                     assetStatus.text = "Android ran out of memory; the asset was not modified."
                                 }
                             }
-                        }.start()
+                        }
                     }
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = dp(5)
@@ -3435,7 +3435,7 @@ internal class Rr3WorkshopPages(
                 return@button
             }
             comparisonStatus.text = "Reading comparison files…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val left = firstBytes ?: readFile(a)
                     val right = readFile(b)
@@ -3462,7 +3462,7 @@ internal class Rr3WorkshopPages(
                 } catch (error: Exception) {
                     activity.runOnUiThread { comparisonStatus.text = error.message ?: "Binary comparison failed." }
                 }
-            }.start()
+            }
         }, wrap(top = 8))
         comparison.addView(comparisonStatus, wrap(top = 8))
         val noteCard = card(root, "Format documentation note", "Record a known offset, type and explanation for the selected file. Notes are stored in the app's private workshop catalogue.")
@@ -3492,7 +3492,7 @@ internal class Rr3WorkshopPages(
                 return@button
             }
             result.text = "Reading " + entry.relativePath + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val bytes = readFile(entry)
                     if (bytes.size > 32 * 1024 * 1024) throw IllegalStateException("This file exceeds the 32 MiB analysis limit.")
@@ -3514,7 +3514,7 @@ internal class Rr3WorkshopPages(
                 } catch (_: OutOfMemoryError) {
                     activity.runOnUiThread { result.text = "Android ran out of memory. The selected file was not modified." }
                 }
-            }.start()
+            }
         }, wrap(top = 8))
         return root
     }
@@ -3552,7 +3552,7 @@ internal class Rr3WorkshopPages(
             return
         }
         status.text = "Inspecting " + snapshot.size + " indexed entries…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val started = System.currentTimeMillis()
                 val byExtension = snapshot.groupingBy {
@@ -3636,7 +3636,7 @@ internal class Rr3WorkshopPages(
             } catch (error: Exception) {
                 activity.runOnUiThread { status.text = error.message ?: "Depot diagnostics failed." }
             }
-        }.start()
+        }
     }
 
     private fun batchTools(): View {
@@ -3718,7 +3718,7 @@ internal class Rr3WorkshopPages(
                     it.displayName + "  ·  " + it.dataFile.name
                 }
                 status.text = "Inspecting field schema from " + car.displayName + "…"
-                Thread {
+                Rr3BackgroundExecutor.execute {
                     try {
                         val snapshot = inspectSnapshot(car)
                         val keys = snapshot.fields.keys.toList()
@@ -3736,7 +3736,7 @@ internal class Rr3WorkshopPages(
                             status.text = error.message ?: "Could not inspect vehicle fields."
                         }
                     }
-                }.start()
+                }
             }
         }, wrap(top = 8))
         setup.addView(button("Clear vehicle selection") {
@@ -3774,7 +3774,7 @@ internal class Rr3WorkshopPages(
                 return@button
             }
             status.text = "Validating ${changes.size} field(s) across ${targets.size} vehicle(s)…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val output = File(activity.cacheDir, "rr3-batch-" + System.currentTimeMillis() + ".zip")
                 try {
                     val manifest = JSONObject()
@@ -3859,7 +3859,7 @@ internal class Rr3WorkshopPages(
                         status.text = "Android ran out of memory. No depot files were changed."
                     }
                 }
-            }.start()
+            }
         }, wrap(top = 10))
         setup.addView(status, wrap(top = 7))
         return root
