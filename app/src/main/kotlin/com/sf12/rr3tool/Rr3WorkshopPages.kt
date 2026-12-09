@@ -14,10 +14,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONArray
@@ -407,6 +409,53 @@ internal class Rr3WorkshopPages(
         return root
     }
 
+    private data class VehicleMetric(
+        val key: String,
+        val title: String,
+        val unit: String,
+        val higherIsBetter: Boolean,
+        val aliases: List<String> = emptyList()
+    )
+
+    private data class VehicleMetricPoint(
+        val title: String,
+        val aValue: Double,
+        val bValue: Double,
+        val unit: String,
+        val scoreA: Double,
+        val scoreB: Double
+    )
+
+    private data class TrackPreset(
+        val name: String,
+        val distanceKm: Double,
+        val averageSpeedFraction: Int
+    )
+
+    private fun smoothPath(points: List<Pair<Float, Float>>): Path {
+        val path = Path()
+        if (points.isEmpty()) return path
+        path.moveTo(points.first().first, points.first().second)
+        if (points.size == 1) return path
+        for (index in 0 until points.lastIndex) {
+            val p0 = points[(index - 1).coerceAtLeast(0)]
+            val p1 = points[index]
+            val p2 = points[index + 1]
+            val p3 = points[(index + 2).coerceAtMost(points.lastIndex)]
+            fun control(first: Float, second: Float, previous: Float, next: Float, sign: Float): Float {
+                val raw = if (sign > 0f) first + (second - previous) / 6f
+                    else second - (next - first) / 6f
+                return raw.coerceIn(minOf(first, second), maxOf(first, second))
+            }
+            val c1x = control(p1.first, p2.first, p0.first, p3.first, 1f)
+            val c1y = control(p1.second, p2.second, p0.second, p3.second, 1f)
+            val c2x = control(p1.first, p2.first, p0.first, p3.first, -1f)
+            val c2y = control(p1.second, p2.second, p0.second, p3.second, -1f)
+            path.cubicTo(c1x, c1y, c2x, c2y, p2.first, p2.second)
+        }
+        return path
+    }
+
     private fun renderVehicleComparison(
         parent: LinearLayout,
         a: CarSnapshot,
@@ -437,7 +486,7 @@ internal class Rr3WorkshopPages(
 
         if (b == null) {
             parent.addView(
-                label("Choose Vehicle B to compare the speed profile and performance figures side by side.", 11, muted = true),
+                label("Choose Vehicle B to compare the speed profile and metric overlays. Track-time estimates can still be calculated for Vehicle A.", 11, muted = true),
                 wrap(top = 8, bottom = 10)
             )
         } else {
@@ -462,6 +511,7 @@ internal class Rr3WorkshopPages(
             }
             renderPerformanceComparison(parent, a, b)
         }
+        renderTrackTimeSimulator(parent, a, b)
 
         val all = card(parent, "Stored vehicle fields", "Exact keys and values returned by the RR3 native reader.")
         for ((key, pair) in a.fields) {
@@ -569,10 +619,9 @@ internal class Rr3WorkshopPages(
             canvas.drawText("SPEED (MPH)", left, height - dp(7).toFloat(), textPaint)
 
             fun drawProfile(values: List<Double>, pathPaint: Paint, pointPaint: Paint) {
-                val path = Path()
-                path.moveTo(x(0.0), y(0))
-                values.forEachIndexed { index, speed -> path.lineTo(x(speed), y(index + 1)) }
-                canvas.drawPath(path, pathPaint)
+                val points = mutableListOf(x(0.0) to y(0))
+                values.forEachIndexed { index, speed -> points += x(speed) to y(index + 1) }
+                canvas.drawPath(smoothPath(points), pathPaint)
                 values.forEachIndexed { index, speed ->
                     canvas.drawCircle(x(speed), y(index + 1), dp(4).toFloat(), pointPaint)
                 }
