@@ -2429,6 +2429,7 @@ internal class Rr3WorkshopPages(
                             else -> " · no measurable time change"
                         }
                         telemetryLap = result.lap
+                        configureSectorSplits(result.lap)
                         corneringUtilization = result.corneringUtilization
                         simulationTime = result.lap.totalSeconds * progress
                         refreshGraphSamples()
