@@ -4010,3 +4010,175 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3TrackMinimap(
         return nullptr;
     }
 }
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3M3g(
+    JNIEnv* env, jobject /* thiz */, jbyteArray input) {
+    if (!input) return toJava(env, errorJson("No M3G model was supplied."));
+    const jsize length = env->GetArrayLength(input);
+    if (length < 16 || length > 64 * 1024 * 1024)
+        return toJava(env, errorJson("The M3G file is empty, truncated, or larger than 64 MB."));
+
+    try {
+        nfsnl::Bytes source(static_cast<size_t>(length));
+        env->GetByteArrayRegion(
+            input, 0, length, reinterpret_cast<jbyte*>(source.data()));
+        if (env->ExceptionCheck()) return toJava(env, errorJson("Could not read the M3G buffer."));
+
+        nfsnl::Model model;
+        const bool jsr184 = nfsnl::isJsr184(source.data(), source.size());
+        if (jsr184) model = nfsnl::loadJsr184Scene(source.data(), source.size());
+        if (!model.valid) model = nfsnl::loadM3g(source.data(), source.size());
+        if (!model.valid || model.meshes.empty())
+            return toJava(env, errorJson("Monkey Tool could not decode this M3G scene."));
+
+        size_t vertexCount = 0;
+        size_t triangleCount = 0;
+        size_t uvMeshCount = 0;
+        size_t texturedMeshCount = 0;
+        std::ostringstream out;
+        out << "{\\"ok\\":true"
+            << ",\\"format\\":" << jsonString(jsr184 ? "JSR-184" : "M3G")
+            << ",\\"meshes\\":" << model.meshes.size()
+            << ",\\"materials\\":" << model.materials.size()
+            << ",\\"embeddedImages\\":" << model.images.size();
+        for (const nfsnl::Mesh& mesh : model.meshes) {
+            vertexCount += mesh.positions.size() / 3;
+            triangleCount += mesh.indices.size() / 3;
+            if (!mesh.uvs.empty()) ++uvMeshCount;
+            if (!mesh.texture.empty()) ++texturedMeshCount;
+        }
+        out << ",\\"vertices\\":" << vertexCount
+            << ",\\"triangles\\":" << triangleCount
+            << ",\\"uvMeshes\\":" << uvMeshCount
+            << ",\\"texturedMeshes\\":" << texturedMeshCount
+            << ",\\"meshNames\\":[";
+        for (size_t i = 0; i < model.meshes.size(); ++i) {
+            if (i) out << ',';
+            out << jsonString(model.meshes[i].name);
+        }
+        out << "]}";
+        return toJava(env, out.str());
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Not enough memory to inspect this M3G model."));
+    } catch (...) {
+        return toJava(env, errorJson("The native M3G inspector failed unexpectedly."));
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gPreview(
+    JNIEnv* env, jobject /* thiz */, jbyteArray input, jbyteArray uvInput,
+    jint width, jint height) {
+    if (!input || width < 96 || height < 96 || width > 1280 || height > 1280)
+        return nullptr;
+    const jsize length = env->GetArrayLength(input);
+    if (length < 16 || length > 64 * 1024 * 1024) return nullptr;
+
+    try {
+        nfsnl::Bytes source(static_cast<size_t>(length));
+        env->GetByteArrayRegion(
+            input, 0, length, reinterpret_cast<jbyte*>(source.data()));
+        if (env->ExceptionCheck()) return nullptr;
+
+        nfsnl::Model model;
+        if (nfsnl::isJsr184(source.data(), source.size()))
+            model = nfsnl::loadJsr184Scene(source.data(), source.size());
+        if (!model.valid) model = nfsnl::loadM3g(source.data(), source.size());
+        if (!model.valid || model.meshes.empty()) return nullptr;
+
+        nfsnl::Image wireframe;
+        bool hasWireframe = false;
+        if (uvInput) {
+            const jsize uvLength = env->GetArrayLength(uvInput);
+            if (uvLength > 0 && uvLength <= 24 * 1024 * 1024) {
+                nfsnl::Bytes uvBytes(static_cast<size_t>(uvLength));
+                env->GetByteArrayRegion(
+                    uvInput, 0, uvLength, reinterpret_cast<jbyte*>(uvBytes.data()));
+                if (env->ExceptionCheck()) return nullptr;
+                hasWireframe = nfsnl::decodeImageFile(
+                    uvBytes.data(), uvBytes.size(), wireframe);
+                if (!hasWireframe)
+                    hasWireframe = nfsnl::decodePng(
+                        uvBytes.data(), uvBytes.size(), wireframe);
+                if (hasWireframe) {
+                    wireframe = nfsnl::toRgba(wireframe);
+                    if (wireframe.width > 2048 || wireframe.height > 2048) {
+                        const float scale = std::min(
+                            2048.0f / static_cast<float>(wireframe.width),
+                            2048.0f / static_cast<float>(wireframe.height));
+                        const int resizedWidth = std::max(
+                            1, static_cast<int>(std::round(wireframe.width * scale)));
+                        const int resizedHeight = std::max(
+                            1, static_cast<int>(std::round(wireframe.height * scale)));
+                        wireframe = nfsnl::resizeRgba(
+                            wireframe, resizedWidth, resizedHeight);
+                    }
+                    hasWireframe = wireframe.ok();
+                }
+            }
+        }
+
+        nfsnl::RenderView view;
+        nfsnl::frameModel(model, view);
+        view.yaw = 0.72f;
+        view.pitch = 0.20f;
+        view.distance *= 1.30f;
+        view.fovY = 0.82f;
+        view.kit = "all";
+        view.textured = true;
+        view.vertexColors = true;
+        view.twoSided = true;
+        view.hideGlow = true;
+        view.sky = false;
+        view.floor = false;
+        view.shadow = false;
+        view.background[0] = 18.0f;
+        view.background[1] = 22.0f;
+        view.background[2] = 28.0f;
+
+        std::string bestLod;
+        for (const nfsnl::Mesh& mesh : model.meshes) {
+            if (mesh.lod.compare(0, 3, "LOD") == 0 &&
+                (bestLod.empty() || mesh.lod < bestLod)) bestLod = mesh.lod;
+        }
+        if (!bestLod.empty()) view.lodFilter = bestLod;
+
+        std::vector<const nfsnl::Image*> textures(model.meshes.size(), nullptr);
+        for (size_t i = 0; i < model.meshes.size(); ++i) {
+            const nfsnl::Mesh& mesh = model.meshes[i];
+            if (hasWireframe && !mesh.uvs.empty()) {
+                textures[i] = &wireframe;
+                continue;
+            }
+            const std::string& texture = mesh.texture;
+            if (texture.compare(0, 5, "#img:") != 0) continue;
+            const int imageIndex = std::atoi(texture.c_str() + 5);
+            if (imageIndex >= 0 &&
+                static_cast<size_t>(imageIndex) < model.images.size() &&
+                model.images[static_cast<size_t>(imageIndex)].ok()) {
+                textures[i] = &model.images[static_cast<size_t>(imageIndex)];
+            }
+        }
+
+        nfsnl::Image rendered;
+        nfsnl::renderModel(model, view, &textures, width, height, rendered);
+        if (!rendered.ok()) return nullptr;
+        nfsnl::Bytes png = nfsnl::encodePng(rendered);
+        if (png.empty() ||
+            png.size() > static_cast<size_t>(std::numeric_limits<jsize>::max()))
+            return nullptr;
+        jbyteArray output = env->NewByteArray(static_cast<jsize>(png.size()));
+        if (!output) return nullptr;
+        env->SetByteArrayRegion(
+            output, 0, static_cast<jsize>(png.size()),
+            reinterpret_cast<const jbyte*>(png.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        return output;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
