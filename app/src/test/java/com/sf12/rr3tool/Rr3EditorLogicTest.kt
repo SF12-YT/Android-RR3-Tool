@@ -103,7 +103,11 @@ class Rr3EditorLogicTest {
         val speeds = Rr3EditorLogic.speedAtGearChanges(
             200.0, 10000.0, 9000.0, listOf(3.0, 2.0, 1.5, 1.0)
         )
-        assertEquals(listOf(60.0, 90.0, 120.0, 200.0), speeds)
+        val expected = listOf(60.0, 90.0, 120.0, 200.0)
+        assertEquals(expected.size, speeds?.size)
+        expected.zip(speeds.orEmpty()).forEach { (expectedSpeed, actualSpeed) ->
+            assertEquals(expectedSpeed, actualSpeed, 1e-9)
+        }
         assertTrue(speeds!!.zipWithNext().all { (a, b) -> b >= a })
         assertEquals(
             null,
