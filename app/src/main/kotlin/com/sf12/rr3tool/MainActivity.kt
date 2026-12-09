@@ -447,6 +447,7 @@ class MainActivity : Activity() {
     private lateinit var careerIndexedFilesContainer: LinearLayout
     private lateinit var trackIndexedFilesContainer: LinearLayout
     private val indexedTrackNameCache = mutableMapOf<String, String>()
+    private val indexedTrackInfoCache = mutableMapOf<String, JSONObject>()
     private val trackNameLoadsInProgress = mutableSetOf<String>()
     private lateinit var carEditorVehicleSearch: EditText
     private lateinit var trackIndexedSearch: EditText
@@ -471,6 +472,7 @@ class MainActivity : Activity() {
     private lateinit var homeDepotStatus: TextView
     private lateinit var homeRecentContainer: LinearLayout
     private lateinit var homeFavoritesContainer: LinearLayout
+    private lateinit var homeQuickAccessContainer: LinearLayout
     private var currentCarOriginal: ByteArray? = null
     private var currentCarEntry: GameDataFile? = null
     private var currentCarName: String = "car.bin.nct"
@@ -754,7 +756,7 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        fun selectCategory(selected: String, requestedTool: String? = null) {
+        fun selectCategory(selected: String, requestedTool: String? = null, countUsage: Boolean = true) {
             val aliases = mapOf(
                 "Index" to "Data", "Save Editor" to "Data", "Data Editor" to "Data",
                 "Car Editor" to "Cars", "Liveries" to "Cars",
@@ -776,6 +778,15 @@ class MainActivity : Activity() {
             if (activeTool != null) {
                 activeToolByCategory[category] = activeTool
                 preferences.edit().putString("last_tool_$category", activeTool).apply()
+                val explicitToolSelection = requestedTool != null || selected in toolPages.keys
+                if (countUsage && explicitToolSelection) {
+                    val usageKey = "tool_usage_$activeTool"
+                    preferences.edit()
+                        .putInt(usageKey, preferences.getInt(usageKey, 0) + 1)
+                        .putLong("tool_last_used_$activeTool", System.currentTimeMillis())
+                        .apply()
+                    renderHomeQuickAccess()
+                }
             }
             tools.forEach { tool ->
                 toolPages[tool]?.visibility = if (tool == activeTool) View.VISIBLE else View.GONE
@@ -829,7 +840,7 @@ class MainActivity : Activity() {
             val category = if (requested in categoryPages) requested else aliases[requested] ?: "Home"
             selectCategory(category, requested.takeIf { it in categoryTools[category].orEmpty() })
         }
-        selectCategory(preferences.getString("last_category", "Home") ?: "Home")
+        selectCategory(preferences.getString("last_category", "Home") ?: "Home", countUsage = false)
 
         val gameDataPage = toolPages.getValue("Index")
         val savePage = toolPages.getValue("Save Editor")
@@ -1515,18 +1526,11 @@ class MainActivity : Activity() {
         quickCard.addView(text("QUICK ACCESS", 10, UiPalette.accent, bold = true).apply {
             letterSpacing = 0.12f
         }, matchWrap(bottom = 8))
-        val quickRowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val quickRowTwo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Cars", "Tracks", "Events", "Data", "Workshop").forEachIndexed { index, category ->
-            val button = actionButton(category) { selectCategory(category) }
-            val row = if (index < 2) quickRowOne else quickRowTwo
-            row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-                if (index >= 2) topMargin = dp(6)
-            })
+        homeQuickAccessContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        quickCard.addView(quickRowOne, matchWrap())
-        quickCard.addView(quickRowTwo, matchWrap(top = 6))
+        quickCard.addView(homeQuickAccessContainer, matchWrap())
+        renderHomeQuickAccess()
         val searchCard = card(homePage)
         searchCard.addView(text("GLOBAL SEARCH", 10, UiPalette.accent, bold = true).apply {
             letterSpacing = 0.12f
@@ -1618,7 +1622,7 @@ class MainActivity : Activity() {
                 homeRecentContainer.addView(text("Files and categories you open will appear here.", 12, UiPalette.textSubtle), matchWrap())
             }
         }
-        homeRefreshAction = { renderHomePanels() }
+        homeRefreshAction = { renderHomePanels(); renderHomeQuickAccess() }
 
         val searchableTools = listOf(
             Triple("Cars", "Cars", "Car Editor"),
@@ -1743,7 +1747,7 @@ class MainActivity : Activity() {
         addCategoryHeader("Workshop", categoryDescriptions["Workshop"], categoryTools["Workshop"].orEmpty())
         addCategoryHeader("Settings", categoryDescriptions["Settings"], categoryTools["Settings"].orEmpty())
         renderHomePanels()
-        selectCategory(preferences.getString("last_category", "Home") ?: "Home")
+        selectCategory(preferences.getString("last_category", "Home") ?: "Home", countUsage = false)
 
         val savedRootGameData = preferences.getString("game_data_root_dir", null)
         if (savedRootGameData.isNullOrBlank()) {
@@ -2613,6 +2617,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     indexedGameFiles = files
                     indexedTrackNameCache.clear()
+                    indexedTrackInfoCache.clear()
+                    trackNameLoadsInProgress.clear()
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     carEditorStatus.text = if (rr3IndexedCars.isEmpty()) {
@@ -2804,6 +2810,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     indexedGameFiles = merged
                     indexedTrackNameCache.clear()
+                    indexedTrackInfoCache.clear()
+                    trackNameLoadsInProgress.clear()
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     renderGameFiles()
@@ -7140,21 +7148,61 @@ class MainActivity : Activity() {
         trackIndexedFilesContainer.removeAllViews()
         val allEntries = indexedGameFiles.filter { entry ->
             val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-            (path.startsWith("tracks/data/") || path.startsWith("track/data/")) &&
-                path.endsWith(".bin.nct")
-        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
-        val query = if (::trackIndexedSearch.isInitialized) {
-            trackIndexedSearch.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        } else ""
-        val entries = allEntries.filter { entry ->
-            val cachedName = indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)].orEmpty()
-            Rr3EditorLogic.matchesTextQuery(listOf(cachedName, entry.name, entry.relativePath), query)
+            (path.startsWith("tracks/data/") || path.startsWith("track/data/")) && path.endsWith(".bin.nct")
+        }
+        val pending = allEntries.filter { entry ->
+            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            key !in indexedTrackInfoCache && trackNameLoadsInProgress.add(key)
+        }
+        if (pending.isNotEmpty()) {
+            Thread {
+                val inspected = pending.map { entry ->
+                    val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                    val info = runCatching {
+                        JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
+                    }.getOrElse { JSONObject().put("ok", false) }
+                    key to info
+                }
+                runOnUiThread {
+                    pending.forEach { entry ->
+                        trackNameLoadsInProgress.remove(entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT))
+                    }
+                    inspected.forEach { (key, info) ->
+                        indexedTrackInfoCache[key] = info
+                        if (info.optBoolean("ok")) {
+                            info.optString("name").takeIf { it.isNotBlank() }?.let { indexedTrackNameCache[key] = it }
+                        }
+                    }
+                    renderTrackIndexedChoices()
+                }
+            }.start()
+        }
+        val query = if (::trackIndexedSearch.isInitialized) trackIndexedSearch.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty() else ""
+        data class TrackRecord(
+            val entry: GameDataFile, val baseName: String, val time: String,
+            val layout: String, val displayName: String, val sortTime: Int
+        )
+        val records = allEntries.map { entry ->
+            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            val info = indexedTrackInfoCache[key]?.takeIf { it.optBoolean("ok") }
+            val rawName = info?.optString("name").orEmpty().ifBlank { indexedTrackNameCache[key].orEmpty() }
+            val folder = info?.optString("folder").orEmpty()
+            val time = info?.optString("time").orEmpty().trim()
+            val layout = info?.optString("layout").orEmpty().trim()
+            val base = Rr3EditorLogic.trackBaseName(rawName, folder, time)
+                .ifBlank { entry.name.substringBeforeLast('.').replace('_', ' ') }
+            TrackRecord(entry, base, time, layout, rawName.ifBlank { base }, Rr3EditorLogic.trackTimeSortOrder(time))
+        }
+        val filtered = records.filter { item ->
+            Rr3EditorLogic.matchesTextQuery(
+                listOf(item.baseName, item.displayName, item.time, item.layout, item.entry.name, item.entry.relativePath), query
+            )
         }
         val listExpanded = preferences.getBoolean("track_indexed_files_expanded", true)
         trackIndexedFilesContainer.addView(
             sectionToggleRow(
                 "INDEXED TRACKS",
-                "${entries.size}" + if (query.isNotEmpty()) " / ${allEntries.size}" else "",
+                "${filtered.size}" + if (query.isNotEmpty()) " / ${allEntries.size}" else "",
                 listExpanded
             ) {
                 preferences.edit().putBoolean("track_indexed_files_expanded", !listExpanded).apply()
@@ -7163,72 +7211,52 @@ class MainActivity : Activity() {
             matchWrap(bottom = 3)
         )
         if (!listExpanded) return
-        val pendingNameLabels = mutableListOf<Pair<GameDataFile, TextView?>>()
-        if (entries.isEmpty()) {
-            val message = if (allEntries.isEmpty()) {
-                "No indexed track data files were found. Load a custom track file or re-index the depot."
-            } else {
-                "No tracks match this search yet. RR3 Tool is resolving in-game names; clear the filter to see all ${allEntries.size} indexed track(s)."
-            }
-            trackIndexedFilesContainer.addView(text(message, 11, UiPalette.textSubtle), matchWrap())
-        } else for (entry in entries) {
-            val item = LinearLayout(this).apply {
+        if (allEntries.isEmpty()) {
+            trackIndexedFilesContainer.addView(text("No indexed track data files were found. Load a custom track file or re-index the depot.", 11, UiPalette.textSubtle), matchWrap())
+            return
+        }
+        if (pending.isNotEmpty()) {
+            trackIndexedFilesContainer.addView(text("Resolving in-game track names and variants…", 11, UiPalette.textSubtle), matchWrap(bottom = 6))
+        }
+        if (filtered.isEmpty()) {
+            trackIndexedFilesContainer.addView(text("No tracks match this search.", 11, UiPalette.textSubtle), matchWrap())
+            return
+        }
+        fun renderTrackItem(item: TrackRecord, includeLayout: Boolean) {
+            val title = Rr3EditorLogic.formatTrackVariantName(item.baseName, item.time, item.layout, includeLayout)
+            val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(11), dp(9), dp(11), dp(9))
-                background = rounded(UiPalette.surface, dp(10).toFloat())
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    preferences.edit().putBoolean("track_indexed_files_expanded", false).apply()
-                    renderTrackIndexedChoices()
-                    inspectTrackGameFile(entry)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = rounded(UiPalette.surface, dp(9).toFloat())
+            }
+            trackIndexedFilesContainer.addView(row, matchWrap(bottom = 5))
+            row.addView(text(title, 12, UiPalette.text, bold = true), matchWrap())
+            row.addView(text(item.entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            row.addView(compactActionButton("Inspect track") { inspectTrackGameFile(item.entry) }, matchWrap(top = 5))
+        }
+        filtered.groupBy { it.baseName.lowercase(Locale.ROOT) }.toSortedMap().values.forEach { group ->
+            val sorted = group.sortedWith(
+                compareBy<TrackRecord>({ it.sortTime }, { it.time.lowercase(Locale.ROOT) },
+                    { it.layout.lowercase(Locale.ROOT) }, { it.entry.relativePath.lowercase(Locale.ROOT) })
+            )
+            if (sorted.size == 1) {
+                renderTrackItem(sorted.first(), includeLayout = false)
+            } else {
+                val baseName = sorted.first().baseName
+                val preferenceKey = "track_group_expanded_${baseName.lowercase(Locale.ROOT).hashCode()}"
+                val expanded = preferences.getBoolean(preferenceKey, false)
+                trackIndexedFilesContainer.addView(
+                    sectionToggleRow(baseName, "${sorted.size} variants", expanded) {
+                        preferences.edit().putBoolean(preferenceKey, !expanded).apply()
+                        renderTrackIndexedChoices()
+                    },
+                    matchWrap(top = 4, bottom = 3)
+                )
+                if (expanded) sorted.forEach { item ->
+                    val sameTimeCount = sorted.count { it.time.equals(item.time, true) }
+                    renderTrackItem(item, includeLayout = sameTimeCount > 1)
                 }
             }
-            trackIndexedFilesContainer.addView(item, matchWrap(bottom = 6))
-            val cachedName = indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)]
-            val trackLabel = text(cachedName ?: entry.name, 12, UiPalette.text, bold = true)
-            item.addView(trackLabel, matchWrap())
-            item.addView(text(entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
-            if (cachedName == null) pendingNameLabels.add(entry to trackLabel)
-            item.addView(
-                compactActionButton("Inspect track") {
-                    preferences.edit().putBoolean("track_indexed_files_expanded", false).apply()
-                    renderTrackIndexedChoices()
-                    inspectTrackGameFile(entry)
-                },
-                matchWrap(top = 6)
-            )
-        }
-        if (query.isNotEmpty()) {
-            val queued = pendingNameLabels.map { it.first.relativePath.lowercase(Locale.ROOT) }.toSet()
-            allEntries.filter { entry ->
-                val key = entry.relativePath.lowercase(Locale.ROOT)
-                key !in indexedTrackNameCache && key !in queued
-            }.forEach { pendingNameLabels.add(it to null) }
-        }
-        val toLoad = pendingNameLabels.filter {
-            trackNameLoadsInProgress.add(it.first.relativePath.lowercase(Locale.ROOT))
-        }
-        if (toLoad.isNotEmpty()) {
-            Thread {
-                val resolved = toLoad.mapNotNull { (entry, label) ->
-                    runCatching {
-                        val info = JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
-                        val value = if (info.optBoolean("ok")) info.optString("name") else ""
-                        if (value.isNotBlank()) Triple(entry.relativePath.lowercase(Locale.ROOT), label, value) else null
-                    }.getOrNull()
-                }
-                runOnUiThread {
-                    toLoad.forEach { trackNameLoadsInProgress.remove(it.first.relativePath.lowercase(Locale.ROOT)) }
-                    resolved.forEach { (key, label, value) ->
-                        indexedTrackNameCache[key] = value
-                        if (label?.parent != null) label.text = value
-                    }
-                    if (::trackIndexedSearch.isInitialized &&
-                        !trackIndexedSearch.text.isNullOrBlank() && resolved.isNotEmpty()
-                    ) renderTrackIndexedChoices()
-                }
-            }.start()
         }
     }
 
@@ -8007,13 +8035,13 @@ class MainActivity : Activity() {
                         val guessedFolder = catalogueCar.modelFolder
                         if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
                         Thread {
-                            try {
-                                val identity = readCarIdentity(selected)
-                                runOnUiThread {
-                                    if (makeInput.text.isNullOrBlank()) makeInput.setText(identity.first)
-                                    if (makeKeyInput.text.isNullOrBlank()) makeKeyInput.setText(identity.second)
-                                }
-                            } catch (_: Exception) {}
+                            val donorKey = runCatching { readCarIdentity(selected).second }.getOrDefault("")
+                            runOnUiThread {
+                                makeInput.setText(catalogueCar.brand.takeIf {
+                                    it.isNotBlank() && !it.equals("Other", true)
+                                } ?: "")
+                                makeKeyInput.setText(donorKey)
+                            }
                         }.start()
                     }
                 }
@@ -8032,8 +8060,14 @@ class MainActivity : Activity() {
                 showDonorPicker("Choose a vehicle whose brand to reuse") { choice ->
                     Thread {
                         try {
-                            val identity = readCarIdentity(choice.first)
-                            runOnUiThread { makeInput.setText(identity.first); makeKeyInput.setText(identity.second) }
+                            val donorBrand = choice.second.brand
+                            val donorKey = runCatching { readCarIdentity(choice.first).second }.getOrDefault("")
+                            runOnUiThread {
+                                makeInput.setText(donorBrand.takeIf {
+                                    it.isNotBlank() && !it.equals("Other", true)
+                                } ?: "")
+                                makeKeyInput.setText(donorKey)
+                            }
                         } catch (e: Exception) {
                             runOnUiThread { carEditorStatus.text = e.message ?: "Could not read the selected brand." }
                         }
@@ -9647,7 +9681,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
                 }
-                val tiersToggle = actionButton("Show \${linkedTiers.size} tier(s)") {
+                val tiersToggle = actionButton("Show ${linkedTiers.size} tier(s)") {
                     tiersContainer.visibility =
                         if (tiersContainer.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                 }
@@ -9655,22 +9689,23 @@ class MainActivity : Activity() {
                 seriesCard.addView(tiersContainer, matchWrap(top = 3))
                 linkedTiers.sortedBy { it.optInt("index") }.forEach { tier ->
                     val tierId = tier.optInt("id", -1)
-                    val tierTitle = tier.optString("displayName").ifBlank {
-                        tier.optString("nameText").ifBlank { tier.optString("nameKey") }
-                    }
-                    val tierSubtitle = tier.optString("displayTitle").ifBlank {
-                        tier.optString("displayText")
-                    }
+                    val tierTitle = Rr3EditorLogic.formatCareerTierName(
+                        tier.optString("displayName").ifBlank {
+                            tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                        },
+                        tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
+                        tier.optInt("index")
+                    )
                     val tierCard = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(8), dp(7), dp(8), dp(7))
                         background = rounded(UiPalette.surfaceRaised, dp(7).toFloat())
                     }
                     tiersContainer.addView(tierCard, matchWrap(top = 4))
-                    tierCard.addView(text(tierTitle, 10, UiPalette.text, bold = true), matchWrap())
-                    if (tierSubtitle.isNotBlank()) {
-                        tierCard.addView(text(tierSubtitle, 9, UiPalette.textSecondary), matchWrap(top = 1))
-                    }
+                    tierCard.addView(
+                        text(tierTitle.ifBlank { "Tier " + (tier.optInt("index") + 1) }, 11, UiPalette.text, bold = true),
+                        matchWrap()
+                    )
                     tierCard.addView(
                         text("${tier.optInt("events")} event configuration(s)", 9, UiPalette.textSubtle),
                         matchWrap(top = 2)
@@ -9885,9 +9920,13 @@ class MainActivity : Activity() {
         )
         if (tiersExpanded) {
             matchingTiers.take(maxRowsPerGroup).forEach { item ->
-                val visibleNames = listOf(item.optString("displayName"), item.optString("displayTitle"))
-                    .filter { it.isNotBlank() }.distinct().joinToString(" · ")
-                val tierLabel = visibleNames.ifBlank { "Unnamed tier" }
+                val tierLabel = Rr3EditorLogic.formatCareerTierName(
+                    item.optString("displayName").ifBlank {
+                        item.optString("nameText").ifBlank { item.optString("nameKey") }
+                    },
+                    item.optString("displayTitle").ifBlank { item.optString("displayText") },
+                    item.optInt("index")
+                ).ifBlank { "Tier " + (item.optInt("index") + 1) }
                 val seriesId = item.optInt("seriesId")
                 val tierId = item.optInt("id")
                 val parentSeries = seriesById[seriesId]
@@ -9899,9 +9938,12 @@ class MainActivity : Activity() {
                     background = rounded(UiPalette.surface, dp(9).toFloat())
                 }
                 target.addView(tierCard, matchWrap(bottom = 7))
+                tierCard.addView(text(tierLabel, 12, UiPalette.text, bold = true), matchWrap())
                 tierCard.addView(
-                    text("$tierLabel\n$parentTitle · Tier $tierId · Series $seriesId · ${item.optInt("cars")} allowed cars · ${item.optInt("events")} events", 11, UiPalette.text, bold = true),
-                    matchWrap()
+                    text(parentTitle + " · Tier " + (item.optInt("index") + 1) + " · Series " + seriesId +
+                        " · " + item.optInt("cars") + " allowed cars · " + item.optInt("events") + " events",
+                        10, UiPalette.textSecondary),
+                    matchWrap(top = 3)
                 )
                 if (currentCareerEntry != null) {
                     tierCard.addView(
@@ -10041,6 +10083,36 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun renderHomeQuickAccess() {
+        if (!::homeQuickAccessContainer.isInitialized) return
+        homeQuickAccessContainer.removeAllViews()
+        val tools = listOf(
+            "Index", "Save Editor", "Data Editor", "Car Editor", "Liveries",
+            "Career", "Track Inspector", "Vehicle Lab", "Livery Studio",
+            "Batch Tools", "Asset Graph", "Event Explorer", "Binary Lab",
+            "Depot Diagnostics", "Modification History", "Projects"
+        )
+        val popular = tools.map { tool ->
+            Triple(tool, preferences.getInt("tool_usage_$tool", 0), preferences.getLong("tool_last_used_$tool", 0L))
+        }.filter { it.second > 0 }
+            .sortedWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenByDescending { it.third })
+            .take(6).map { it.first }
+        if (popular.isEmpty()) {
+            homeQuickAccessContainer.addView(text("Your most-used tools will appear here as you use them.", 11, UiPalette.textSubtle), matchWrap())
+            return
+        }
+        popular.chunked(2).forEachIndexed { rowIndex, rowTools ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowTools.forEachIndexed { index, tool ->
+                val button = actionButton(tool) { selectTabAction?.invoke(tool) }
+                row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index == 0 && rowTools.size > 1) marginEnd = dp(6)
+                })
+            }
+            homeQuickAccessContainer.addView(row, matchWrap(top = if (rowIndex == 0) 0 else 6))
+        }
     }
 
     private fun recentFiles(): List<JSONObject> {

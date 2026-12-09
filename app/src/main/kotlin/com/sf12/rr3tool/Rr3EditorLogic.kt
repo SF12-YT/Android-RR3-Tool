@@ -45,6 +45,81 @@ internal object Rr3EditorLogic {
             rawQuery
         )
 
+    fun formatCareerTierName(name: String, displayTemplate: String, tierIndex: Int): String {
+        val ordinal = (tierIndex + 1).coerceAtLeast(1)
+        val expanded = displayTemplate.trim()
+            .replace(Regex("""(?i)\[\s*tier[_ -]?num[^\]]*\]"""), ordinal.toString())
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val primary = name.trim().replace(Regex("\\s+"), " ")
+        return when {
+            primary.isBlank() -> expanded
+            expanded.isBlank() || expanded.equals(primary, ignoreCase = true) -> primary
+            else -> "$primary • $expanded"
+        }
+    }
+
+    fun trackBaseName(name: String, folder: String, time: String): String {
+        var result = name.trim().ifBlank {
+            folder.replace('\\', '/').substringAfterLast('/').replace('_', ' ')
+        }
+        val variant = time.trim()
+        if (variant.isNotBlank()) {
+            val escaped = Regex.escape(variant)
+            result = result
+                .replace(Regex("(?i)\\s*\\(\\s*$escaped\\s*\\)\\s*$"), "")
+                .replace(Regex("(?i)\\s+$escaped\\s*$"), "")
+        }
+        return result.replace('_', ' ').replace(Regex("\\s+"), " ").trim()
+    }
+
+    fun trackTimeSortOrder(time: String): Int = when (time.trim().lowercase(Locale.ROOT)) {
+        "", "day" -> 0
+        "morning", "dawn" -> 1
+        "noon" -> 2
+        "afternoon" -> 3
+        "evening" -> 4
+        "sunset" -> 5
+        "dusk" -> 6
+        "night" -> 7
+        else -> 50
+    }
+
+    fun formatTrackVariantName(baseName: String, time: String, layout: String, includeLayout: Boolean): String {
+        val parts = mutableListOf(baseName.trim().ifBlank { "Unnamed track" })
+        val variant = time.trim()
+        if (variant.isNotBlank() && !variant.equals("Day", true) && !variant.equals("Noon", true)) {
+            parts += variant
+        }
+        if (includeLayout && layout.isNotBlank()) parts += layout.trim()
+        return parts.joinToString(" ")
+    }
+
+    fun speedAtGearChanges(
+        topSpeedMph: Double,
+        limiterRpm: Double,
+        shiftRpm: Double,
+        gearRatios: List<Double>
+    ): List<Double>? {
+        if (!topSpeedMph.isFinite() || topSpeedMph <= 0.0 ||
+            !limiterRpm.isFinite() || limiterRpm <= 0.0 ||
+            !shiftRpm.isFinite() || shiftRpm <= 0.0 ||
+            gearRatios.isEmpty() || gearRatios.any { !it.isFinite() || it <= 0.0 }
+        ) return null
+        val topRatio = gearRatios.last()
+        val shiftFraction = (shiftRpm / limiterRpm).coerceIn(0.01, 1.0)
+        var previous = 0.0
+        val speeds = gearRatios.mapIndexed { index, ratio ->
+            val raw = if (index == gearRatios.lastIndex) topSpeedMph
+                else topSpeedMph * topRatio / ratio * shiftFraction
+            val speed = raw.coerceIn(previous, topSpeedMph)
+            previous = speed
+            speed
+        }.toMutableList()
+        speeds[speeds.lastIndex] = topSpeedMph
+        return speeds
+    }
+
     fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
             "%02x".format(Locale.ROOT, it.toInt() and 0xff)

@@ -62,6 +62,56 @@ class Rr3EditorLogicTest {
     }
 
     @Test
+    fun careerTierPlaceholdersAreExpandedAndNamesRemainReadable() {
+        assertEquals(
+            "Tier Name Numbered • TIER 1",
+            Rr3EditorLogic.formatCareerTierName("Tier Name Numbered", "TIER [tier_num...]", 0)
+        )
+        assertEquals(
+            "Tier Name Numbered • TIER 3",
+            Rr3EditorLogic.formatCareerTierName("Tier Name Numbered", "TIER [tier_num...]", 2)
+        )
+    }
+
+    @Test
+    fun trackVariantsShareOneBaseNameAndUseReadableLabels() {
+        assertEquals(
+            "Mount Panorama",
+            Rr3EditorLogic.trackBaseName("Mount Panorama Night", "mount_panorama", "Night")
+        )
+        assertEquals(
+            "Mount Panorama",
+            Rr3EditorLogic.trackBaseName("", "tracks/data/mount_panorama", "Day")
+        )
+        assertEquals(0, Rr3EditorLogic.trackTimeSortOrder("Day"))
+        assertTrue(
+            Rr3EditorLogic.trackTimeSortOrder("Morning") <
+                Rr3EditorLogic.trackTimeSortOrder("Night")
+        )
+        assertEquals(
+            "Mount Panorama Night",
+            Rr3EditorLogic.formatTrackVariantName("Mount Panorama", "Night", "Grand Prix", false)
+        )
+        assertEquals(
+            "Mount Panorama Night Grand Prix",
+            Rr3EditorLogic.formatTrackVariantName("Mount Panorama", "Night", "Grand Prix", true)
+        )
+    }
+
+    @Test
+    fun speedProgressionIsMonotonicAndEndsAtMaximumSpeed() {
+        val speeds = Rr3EditorLogic.speedAtGearChanges(
+            200.0, 10000.0, 9000.0, listOf(3.0, 2.0, 1.5, 1.0)
+        )
+        assertEquals(listOf(60.0, 90.0, 120.0, 200.0), speeds)
+        assertTrue(speeds!!.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(
+            null,
+            Rr3EditorLogic.speedAtGearChanges(0.0, 10000.0, 9000.0, listOf(3.0, 2.0))
+        )
+    }
+
+    @Test
     fun fingerprintsDetectExternalChangesAndAcceptCaseDifferences() {
         val original = "RR3 original data".toByteArray()
         val changed = "RR3 newer data".toByteArray()

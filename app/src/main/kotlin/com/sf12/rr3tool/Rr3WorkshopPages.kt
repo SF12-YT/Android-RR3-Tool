@@ -3,12 +3,16 @@ package com.sf12.rr3tool
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.DialogInterface
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -225,43 +229,78 @@ internal class Rr3WorkshopPages(
                 .setPositiveButton("OK", null).show()
             return
         }
-        val body = column().apply { setPadding(dp(12), dp(4), dp(12), dp(4)) }
-        val query = input("Search car, manufacturer or folder")
-        val list = ListView(activity)
-        body.addView(query, wrap(bottom = 7))
-        body.addView(list, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(390)
-        ))
-        var filtered = available.take(5000)
-        val adapter = ArrayAdapter(activity, android.R.layout.simple_list_item_1,
-            filtered.map { it.displayName + "  ·  " + it.modelFolder }.toMutableList())
-        list.adapter = adapter
-        val dialog = AlertDialog.Builder(activity).setTitle(title).setView(body)
-            .setNegativeButton("Cancel", null).create()
-        list.setOnItemClickListener { _, _, position, _ ->
-            val selected = filtered.getOrNull(position) ?: return@setOnItemClickListener
-            dialog.dismiss()
-            onPicked(selected)
+        val brands = available.map { it.brand.ifBlank { "Other" } }
+            .distinct()
+            .sortedBy { it.lowercase(Locale.ROOT) }
+        val body = column().apply { setPadding(dp(14), dp(8), dp(14), dp(4)) }
+        body.addView(label("BRAND", 10, muted = true, bold = true), wrap(bottom = 4))
+        val brandSpinner = Spinner(activity)
+        val brandAdapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, brands)
+        brandAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        brandSpinner.adapter = brandAdapter
+        body.addView(brandSpinner, wrap(bottom = 12))
+
+        body.addView(label("MODEL", 10, muted = true, bold = true), wrap(bottom = 4))
+        val modelSpinner = Spinner(activity)
+        val models = mutableListOf<WorkshopCar>()
+        val modelAdapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, mutableListOf<String>())
+        modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        modelSpinner.adapter = modelAdapter
+        body.addView(modelSpinner, wrap(bottom = 8))
+
+        fun updateModels(brand: String) {
+            models.clear()
+            models.addAll(
+                available.filter { (it.brand.ifBlank { "Other" }).equals(brand, true) }
+                    .sortedWith(compareBy<WorkshopCar>(
+                        { Rr3EditorLogic.vehicleYear(it.displayName) ?: Int.MAX_VALUE },
+                        { it.displayName.lowercase(Locale.ROOT) },
+                        { it.modelFolder.lowercase(Locale.ROOT) }
+                    ))
+            )
+            modelAdapter.clear()
+            modelAdapter.addAll(models.map { it.displayName + "  ·  " + it.modelFolder })
+            modelAdapter.notifyDataSetChanged()
+            if (models.isNotEmpty()) modelSpinner.setSelection(0)
         }
-        query.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val term = s?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                filtered = available.asSequence()
-                    .filter {
-                        term.isEmpty() ||
-                            it.displayName.lowercase(Locale.ROOT).contains(term) ||
-                            it.modelFolder.lowercase(Locale.ROOT).contains(term) ||
-                            it.brand.lowercase(Locale.ROOT).contains(term)
-                    }
-                    .take(120)
-                    .toList()
-                adapter.clear()
-                adapter.addAll(filtered.map { it.displayName + "  ·  " + it.modelFolder })
-                adapter.notifyDataSetChanged()
+
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setView(body)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Select", null)
+            .create()
+        brandSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {
+                models.clear()
+                modelAdapter.clear()
+                modelAdapter.notifyDataSetChanged()
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
             }
-            override fun afterTextChanged(s: Editable?) = Unit
-        })
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?,
+                view: View?,
+                position: Int,
+                id: Long
+            ) {
+                updateModels(brands.getOrNull(position).orEmpty())
+                if (dialog.isShowing) dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = models.isNotEmpty()
+            }
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val selected = models.getOrNull(modelSpinner.selectedItemPosition)
+                if (selected == null) {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                onPicked(selected)
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+            updateModels(brands.first())
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = models.isNotEmpty()
+        }
         dialog.show()
         dialog.window?.setLayout(
             (activity.resources.displayMetrics.widthPixels * 0.94f).toInt(),
@@ -395,10 +434,38 @@ internal class Rr3WorkshopPages(
         }
         val gear = a.fields.entries.firstOrNull { it.key.contains("gear", true) }
         if (gear != null) summary.addView(label(gear.key + ": " + gear.value.second, 11, muted = true), wrap(top = 5))
+
+        if (b == null) {
+            parent.addView(
+                label("Choose Vehicle B to compare the speed profile and performance figures side by side.", 11, muted = true),
+                wrap(top = 8, bottom = 10)
+            )
+        } else {
+            val profileA = speedProfile(a)
+            val profileB = speedProfile(b)
+            val graphCard = card(
+                parent,
+                "0 → maximum-speed gearing profile",
+                "Estimated speed at each gear change, derived from the stored ratios and shift RPM. This is not measured acceleration telemetry."
+            )
+            if (profileA != null && profileB != null) {
+                val maximumSpeed = maxOf(profileA.last(), profileB.last()).coerceAtLeast(1.0)
+                graphCard.addView(
+                    speedComparisonGraph(profileA, profileB, maximumSpeed, a.car.displayName, b.car.displayName),
+                    wrap(top = 8)
+                )
+            } else {
+                graphCard.addView(
+                    label("The overlay needs top speed, limiter, shift RPM and at least one valid gear ratio for both vehicles.", 11, muted = true),
+                    wrap(top = 8)
+                )
+            }
+            renderPerformanceComparison(parent, a, b)
+        }
+
         val all = card(parent, "Stored vehicle fields", "Exact keys and values returned by the RR3 native reader.")
         for ((key, pair) in a.fields) {
-            val line = label(pair.first + "  ·  " + pair.second + "   [" + key + "]", 11)
-            all.addView(line, wrap(top = 4))
+            all.addView(label(pair.first + "  ·  " + pair.second + "   [" + key + "]", 11), wrap(top = 4))
         }
         if (b != null) {
             val compare = card(parent, "Differences against " + b.car.displayName, "Numeric deltas use B − A. Text changes are shown verbatim.")
@@ -418,6 +485,160 @@ internal class Rr3WorkshopPages(
             }
             if (differences == 0) compare.addView(label("No differing inspected fields.", 12, muted = true), wrap(top = 6))
         }
+    }
+
+    private fun fieldNumber(snapshot: CarSnapshot, key: String, fallback: String? = null): Double? =
+        (snapshot.fields[key]?.second ?: fallback?.let { snapshot.fields[it]?.second })
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() }
+
+    private fun speedProfile(snapshot: CarSnapshot): List<Double>? {
+        val topSpeed = fieldNumber(snapshot, "top_speed_max") ?: fieldNumber(snapshot, "top_speed") ?: return null
+        val limiter = fieldNumber(snapshot, "limiter") ?: fieldNumber(snapshot, "redline") ?: return null
+        val shift = fieldNumber(snapshot, "shift_up") ?: limiter
+        val ratios = snapshot.fields["gear_ratios"]?.second
+            ?.split(',')
+            ?.mapNotNull { it.trim().toDoubleOrNull()?.takeIf { value -> value.isFinite() && value > 0.0 } }
+            .orEmpty()
+        if (ratios.isEmpty()) return null
+        return Rr3EditorLogic.speedAtGearChanges(topSpeed, limiter, shift, ratios)
+    }
+
+    private fun speedComparisonGraph(
+        a: List<Double>,
+        b: List<Double>,
+        maximumSpeed: Double,
+        labelA: String,
+        labelB: String
+    ): View = object : View(activity) {
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.outline
+            strokeWidth = dp(1).toFloat()
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.textMuted
+            textSize = dp(10).toFloat()
+        }
+        private val lineA = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.primary
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val lineB = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.accent
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.primary }
+        private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.accent }
+
+        init {
+            minimumHeight = dp(230)
+            contentDescription = "Vehicle A and Vehicle B estimated gear progression by speed."
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val left = dp(42).toFloat()
+            val right = (width - dp(12)).toFloat()
+            val top = dp(36).toFloat()
+            val bottom = (height - dp(32)).toFloat()
+            val plotWidth = (right - left).coerceAtLeast(1f)
+            val plotHeight = (bottom - top).coerceAtLeast(1f)
+            val maxGear = maxOf(a.size, b.size).coerceAtLeast(1)
+            val maxSpeed = maximumSpeed.coerceAtLeast(1.0)
+            fun x(speed: Double): Float = left + (speed / maxSpeed).toFloat().coerceIn(0f, 1f) * plotWidth
+            fun y(gear: Int): Float = bottom - gear.toFloat() / maxGear.toFloat() * plotHeight
+
+            for (step in 0..4) {
+                val speed = maxSpeed * step / 4.0
+                val px = x(speed)
+                canvas.drawLine(px, top, px, bottom, gridPaint)
+                canvas.drawText(String.format(Locale.ROOT, "%.0f", speed), px - dp(9), bottom + dp(15), textPaint)
+            }
+            for (gear in 0..maxGear) {
+                val py = y(gear)
+                canvas.drawLine(left, py, right, py, gridPaint)
+                canvas.drawText(gear.toString(), dp(8).toFloat(), py + dp(4), textPaint)
+            }
+            canvas.drawText("GEAR", dp(8).toFloat(), dp(17).toFloat(), textPaint)
+            canvas.drawText("SPEED (MPH)", left, height - dp(7).toFloat(), textPaint)
+
+            fun drawProfile(values: List<Double>, pathPaint: Paint, pointPaint: Paint) {
+                val path = Path()
+                path.moveTo(x(0.0), y(0))
+                values.forEachIndexed { index, speed -> path.lineTo(x(speed), y(index + 1)) }
+                canvas.drawPath(path, pathPaint)
+                values.forEachIndexed { index, speed ->
+                    canvas.drawCircle(x(speed), y(index + 1), dp(4).toFloat(), pointPaint)
+                }
+            }
+            drawProfile(a, lineA, markerA)
+            drawProfile(b, lineB, markerB)
+
+            val legendY = dp(18).toFloat()
+            canvas.drawLine(left + dp(64), legendY, left + dp(82), legendY, lineA)
+            canvas.drawText("A · " + labelA.take(18), left + dp(87), legendY + dp(4), textPaint)
+            val secondStart = left + dp(190)
+            canvas.drawLine(secondStart, legendY, secondStart + dp(18), legendY, lineB)
+            canvas.drawText("B · " + labelB.take(18), secondStart + dp(23), legendY + dp(4), textPaint)
+        }
+    }
+
+    private fun renderPerformanceComparison(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot) {
+        data class Metric(val key: String, val title: String, val unit: String, val higherIsBetter: Boolean)
+        val metrics = listOf(
+            Metric("top_speed_max", "Maximum speed", "mph", true),
+            Metric("accel_max", "0–60 mph", "s", false),
+            Metric("braking_max", "60–0 braking", "ft", false),
+            Metric("grip_max", "Maximum grip", "g", true),
+            Metric("power_hp", "Engine power", "hp", true),
+            Metric("pr_max", "Maximum PR", "PR", true)
+        )
+        val available = metrics.mapNotNull { metric ->
+            val av = fieldNumber(a, metric.key) ?: return@mapNotNull null
+            val bv = fieldNumber(b, metric.key) ?: return@mapNotNull null
+            Triple(metric, av, bv)
+        }
+        val metricCard = card(parent, "Performance comparison",
+            "RR3 stored upgrade-maximum figures; higher or lower is better as indicated by each metric.")
+        if (available.isEmpty()) {
+            metricCard.addView(label("No comparable maximum-performance fields were present in both records.", 11, muted = true), wrap(top = 6))
+            return
+        }
+        var winsA = 0
+        var winsB = 0
+        for ((metric, av, bv) in available) {
+            val winner = when {
+                kotlin.math.abs(av - bv) < 0.0001 -> "Even"
+                (av > bv) == metric.higherIsBetter -> { winsA++; "A leads" }
+                else -> { winsB++; "B leads" }
+            }
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            metricCard.addView(row, wrap(top = 8))
+            row.addView(label(metric.title, 11, bold = true), wrap())
+            row.addView(
+                label(
+                    "A  " + String.format(Locale.ROOT, "%.2f", av) + " " + metric.unit +
+                        "     B  " + String.format(Locale.ROOT, "%.2f", bv) + " " + metric.unit +
+                        "     ·  " + winner,
+                    10, muted = true
+                ),
+                wrap(top = 2)
+            )
+        }
+        metricCard.addView(
+            label(
+                "A leads in $winsA of ${available.size} comparable measures · B leads in $winsB. " +
+                    "These are individual performance dimensions, not a single overall ranking.",
+                10, muted = true
+            ),
+            wrap(top = 10)
+        )
     }
 
     private fun liveryStudio(): View {
