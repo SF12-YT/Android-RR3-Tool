@@ -412,6 +412,7 @@ class MainActivity : Activity() {
     private var loadedCareerAutoLoadKey: String? = null
     private var careerTrackNames: List<String> = emptyList()
     private val careerTrackDetailsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private val careerTrackFileDetailsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private var careerAvailableEventTypes: List<Int> = emptyList()
     private var careerPackageWriteInProgress = false
     private lateinit var camTweaksStatus: TextView
@@ -9531,6 +9532,35 @@ class MainActivity : Activity() {
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
                 if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not load this tier's events."))
                 val events = payload.optJSONArray("eventItems") ?: org.json.JSONArray()
+                val requestedTrackNames = (0 until events.length()).mapNotNull { index ->
+                    events.optJSONObject(index)?.optString("track")?.takeIf { it.isNotBlank() }
+                }.toSet()
+                val unresolvedTrackNames = requestedTrackNames.map { it.lowercase(Locale.ROOT) }.toMutableSet()
+                unresolvedTrackNames.removeAll(careerTrackDetailsCache.keys)
+                if (unresolvedTrackNames.isNotEmpty()) {
+                    val trackEntries = indexedGameFiles.filter { entry ->
+                        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                        path.startsWith("tracks/data/") && path.endsWith(".bin.nct")
+                    }
+                    for (trackEntry in trackEntries) {
+                        if (unresolvedTrackNames.isEmpty()) break
+                        val fileKey = trackEntry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                        val trackInfo = careerTrackFileDetailsCache[fileKey] ?: runCatching {
+                            JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(trackEntry)))
+                        }.getOrNull()?.takeIf { it.optBoolean("ok") }?.also {
+                            careerTrackFileDetailsCache[fileKey] = it
+                        }
+                        val displayName = trackInfo?.optString("name").orEmpty()
+                        if (displayName.isNotBlank()) {
+                            val displayKey = displayName.lowercase(Locale.ROOT)
+                            careerTrackDetailsCache[displayKey] = trackInfo!!
+                            unresolvedTrackNames.remove(displayKey)
+                        }
+                    }
+                }
+                val eventTrackDetails = requestedTrackNames.associateWith { trackName ->
+                    careerTrackDetailsCache[trackName.lowercase(Locale.ROOT)]
+                }
                 runOnUiThread {
                     it?.let { button -> tierCard.removeView(button) }
                     if (events.length() == 0) {
@@ -9541,13 +9571,21 @@ class MainActivity : Activity() {
                             val eventId = event.optInt("id", -1)
                             val eventType = event.optInt("type")
                             val eventTrack = event.optString("track")
+                            val trackInfo = eventTrackDetails[eventTrack]
+                            val circuitName = trackInfo?.optString("name")?.takeIf { it.isNotBlank() } ?: eventTrack
+                            val circuitLayout = trackInfo?.optString("layout").orEmpty()
+                            val eventPathLabel = buildList {
+                                add(careerEventTypeLabel(eventType).uppercase(Locale.ROOT).replace("-", " "))
+                                if (circuitName.isNotBlank()) add(circuitName)
+                                if (circuitLayout.isNotBlank()) add(circuitLayout)
+                            }.joinToString("  >  ")
                             val eventRow = LinearLayout(this).apply {
                                 orientation = LinearLayout.VERTICAL
                                 setPadding(dp(9), dp(8), dp(9), dp(8))
                                 background = rounded(UiPalette.background, dp(8).toFloat())
                             }
                             tierCard.addView(eventRow, matchWrap(top = 5))
-                            eventRow.addView(text("Event $eventId  ·  $eventTrack", 12, UiPalette.text, bold = true), matchWrap())
+                            eventRow.addView(text(eventPathLabel.ifBlank { "Event $eventId  ·  $eventTrack" }, 12, UiPalette.text, bold = true), matchWrap())
                             eventRow.addView(
                                 text("${careerEventTypeLabel(eventType)} · ${event.optInt("laps")} laps · Fame ${event.optInt("fame")} · Reward ${event.optInt("reward")}", 10, UiPalette.textSecondary),
                                 matchWrap(top = 3)
