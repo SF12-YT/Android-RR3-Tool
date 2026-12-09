@@ -105,6 +105,111 @@ internal object Rr3EditorLogic {
         }
     }
 
+    /**
+     * Builds an estimated speed/time profile from RR3's stored 0–60 time,
+     * power, weight and grip. A simple longitudinal model is calibrated to
+     * the game's 0–60 figure, then extended to the stored top speed.
+     * Returned points are (elapsed seconds, speed mph).
+     */
+    fun longitudinalSpeedProfile(
+        weightLb: Double,
+        powerHp: Double,
+        gripG: Double,
+        zeroToSixtySeconds: Double,
+        topSpeedMph: Double
+    ): List<Pair<Double, Double>>? {
+        if (!weightLb.isFinite() || weightLb <= 0.0 ||
+            !powerHp.isFinite() || powerHp <= 0.0 ||
+            !gripG.isFinite() || gripG <= 0.0 ||
+            !zeroToSixtySeconds.isFinite() || zeroToSixtySeconds <= 0.0 ||
+            !topSpeedMph.isFinite() || topSpeedMph < 60.0
+        ) return null
+
+        val massSlugs = weightLb / 32.174
+        val tractionAcceleration = gripG * 32.174
+        val enginePowerFtLbPerSecond = powerHp * 550.0 * 0.86
+        val mphToFeetPerSecond = 5280.0 / 3600.0
+
+        fun integrate(scale: Double, limitMph: Double, stepMph: Double): List<Pair<Double, Double>> {
+            val points = ArrayList<Pair<Double, Double>>()
+            var speed = 0.0
+            var time = 0.0
+            points += time to speed
+            while (speed < limitMph - 1e-9) {
+                val nextSpeed = minOf(limitMph, speed + stepMph)
+                val midpointFps = ((speed + nextSpeed) * 0.5) * mphToFeetPerSecond
+                val tractionLimited = tractionAcceleration
+                val powerLimited = enginePowerFtLbPerSecond /
+                    (massSlugs * midpointFps.coerceAtLeast(2.0))
+                val acceleration = minOf(tractionLimited, powerLimited) * scale
+                if (!acceleration.isFinite() || acceleration <= 1e-6) return emptyList()
+                val deltaSpeedFps = (nextSpeed - speed) * mphToFeetPerSecond
+                time += deltaSpeedFps / acceleration
+                speed = nextSpeed
+                points += time to speed
+            }
+            return points
+        }
+
+        fun timeToSixty(scale: Double): Double {
+            val profile = integrate(scale, 60.0, 0.25)
+            return profile.lastOrNull()?.first ?: Double.POSITIVE_INFINITY
+        }
+
+        var low = 0.0001
+        var high = 10000.0
+        if (timeToSixty(low) < zeroToSixtySeconds ||
+            timeToSixty(high) > zeroToSixtySeconds
+        ) return null
+        repeat(64) {
+            val middle = (low + high) * 0.5
+            if (timeToSixty(middle) > zeroToSixtySeconds) low = middle else high = middle
+        }
+        val calibratedScale = (low + high) * 0.5
+        val profile = integrate(calibratedScale, topSpeedMph, 1.0)
+        if (profile.size < 2) return null
+        return profile
+    }
+
+    /**
+     * Constant-deceleration stopping curve constrained by RR3's official
+     * 60–0 braking distance. Returned points are (elapsed seconds, speed mph).
+     */
+    fun brakingSpeedProfile(
+        brakingDistanceFeet: Double,
+        initialSpeedMph: Double = 60.0,
+        samples: Int = 60
+    ): List<Pair<Double, Double>>? {
+        if (!brakingDistanceFeet.isFinite() || brakingDistanceFeet <= 0.0 ||
+            !initialSpeedMph.isFinite() || initialSpeedMph <= 0.0 || samples < 2
+        ) return null
+        val initialFps = initialSpeedMph * 5280.0 / 3600.0
+        val deceleration = initialFps * initialFps / (2.0 * brakingDistanceFeet)
+        if (!deceleration.isFinite() || deceleration <= 0.0) return null
+        val stopTime = initialFps / deceleration
+        return (0..samples).map { index ->
+            val fraction = index.toDouble() / samples.toDouble()
+            val speedFps = (initialFps - deceleration * stopTime * fraction).coerceAtLeast(0.0)
+            (stopTime * fraction) to (speedFps * 3600.0 / 5280.0)
+        }
+    }
+
+    fun timeAtSpeed(profile: List<Pair<Double, Double>>, requestedSpeedMph: Double): Double? {
+        if (profile.size < 2 || !requestedSpeedMph.isFinite() || requestedSpeedMph < 0.0) return null
+        if (requestedSpeedMph <= profile.first().second) return profile.first().first
+        for (index in 1 until profile.size) {
+            val previous = profile[index - 1]
+            val current = profile[index]
+            if (requestedSpeedMph <= current.second) {
+                val span = current.second - previous.second
+                if (span <= 0.0) return current.first
+                val fraction = ((requestedSpeedMph - previous.second) / span).coerceIn(0.0, 1.0)
+                return previous.first + (current.first - previous.first) * fraction
+            }
+        }
+        return profile.last().first.takeIf { requestedSpeedMph <= profile.last().second + 1e-6 }
+    }
+
     fun estimateLapSeconds(distanceKm: Double, maxSpeedMph: Double, averageSpeedFraction: Double): Double? {
         if (!distanceKm.isFinite() || distanceKm <= 0.0 ||
             !maxSpeedMph.isFinite() || maxSpeedMph <= 0.0 ||
