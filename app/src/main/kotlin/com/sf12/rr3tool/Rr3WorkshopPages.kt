@@ -1039,10 +1039,12 @@ internal class Rr3WorkshopPages(
                 (width - padding * 2f) / spanX,
                 (height - padding * 2f) / spanZ
             )
-            val offsetX = (width - spanX * scale) * 0.5f - minX.toFloat() * scale
-            val offsetY = (height - spanZ * scale) * 0.5f + maxZ.toFloat() * scale
-            fun sx(p: TrackRoutePoint) = offsetX + p.xMeters.toFloat() * scale
-            fun sy(p: TrackRoutePoint) = offsetY - p.zMeters.toFloat() * scale
+            val left = (width - spanX * scale) * 0.5f
+            val top = (height - spanZ * scale) * 0.5f
+            // Mirror both drawing axes (a 180-degree map flip) without changing
+            // the spline's point order or the simulated lap's travel direction.
+            fun sx(p: TrackRoutePoint) = left + (maxX - p.xMeters).toFloat() * scale
+            fun sy(p: TrackRoutePoint) = top + (p.zMeters - minZ).toFloat() * scale
 
             // The caution colours now occupy 70% of the vehicle speed range:
             // green is reserved for the fastest 30%, with yellow/red shifted
