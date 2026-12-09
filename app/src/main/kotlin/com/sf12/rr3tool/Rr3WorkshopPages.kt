@@ -499,6 +499,15 @@ internal class Rr3WorkshopPages(
     private fun normalizedTrackKey(value: String): String =
         value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
 
+    /**
+     * RR3's Tracks/data entries are time-of-day records, not separate circuits.
+     * The metadata folder identifies the physical circuit shared by Day/Dusk/Night.
+     */
+    private fun trackCircuitKey(variant: TrackVariant): String =
+        normalizedTrackKey(variant.folder).ifBlank {
+            normalizedTrackKey(variant.trackName)
+        }
+
     private fun inspectTrackVariant(entry: GameDataFile): TrackVariant? = runCatching {
         val info = JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
         if (!info.optBoolean("ok")) return@runCatching null
@@ -2758,12 +2767,11 @@ internal class Rr3WorkshopPages(
                     val knownPresets = presets.filter { it.aliases.isNotEmpty() }
                     val customPreset = presets.firstOrNull { it.aliases.isEmpty() }
                         ?: TrackPreset("Custom distance", 5.000, emptyList())
+                    // Track-level matching deliberately ignores time and layout.
+                    // Those are record-level choices that belong in the variant picker.
                     fun matches(preset: TrackPreset, variant: TrackVariant): Boolean {
                         val identity = normalizedTrackKey(
-                            listOf(
-                                variant.trackDataPath, variant.trackName, variant.folder,
-                                variant.assetFile, variant.time, variant.layout
-                            ).joinToString(" ")
+                            listOf(variant.trackName, variant.folder).joinToString(" ")
                         )
                         return preset.aliases.map(::normalizedTrackKey)
                             .filter { it.length >= 3 }
@@ -2772,26 +2780,46 @@ internal class Rr3WorkshopPages(
                     val refreshedKnown = knownPresets.map { preset ->
                         preset.copy(variants = catalog.filter { matches(preset, it) })
                     }
+                    val knownCircuitKeys = refreshedKnown
+                        .flatMap { it.variants }
+                        .map(::trackCircuitKey)
+                        .toSet()
+                    // Group by RR3's physical folder so Day/Dusk/Night records
+                    // become one circuit entry rather than duplicate track choices.
                     val dynamicPresets = catalog
-                        .groupBy { normalizedTrackKey(it.trackName) }
+                        .groupBy(::trackCircuitKey)
                         .values
                         .mapNotNull { variants ->
                             val firstVariant = variants.firstOrNull() ?: return@mapNotNull null
-                            if (refreshedKnown.any { known -> variants.any { matches(known, it) } }) {
-                                return@mapNotNull null
-                            }
+                            val circuitKey = trackCircuitKey(firstVariant)
+                            if (circuitKey in knownCircuitKeys ||
+                                knownPresets.any { known -> variants.any { matches(known, it) } }
+                            ) return@mapNotNull null
+
+                            val canonicalName = variants
+                                .groupingBy { it.trackName.trim() }
+                                .eachCount()
+                                .maxWithOrNull(compareBy<Map.Entry<String, Int>>(
+                                    { it.value }, { -it.key.length }
+                                ))
+                                ?.key
+                                ?.ifBlank { firstVariant.folder.substringAfterLast('/') }
+                                ?: firstVariant.folder.substringAfterLast('/')
                             val folderAlias = firstVariant.folder.substringAfterLast('/')
-                            val aliases = listOf(firstVariant.trackName, folderAlias)
+                            val aliases = listOf(canonicalName, firstVariant.folder, folderAlias)
                                 .filter { normalizedTrackKey(it).length >= 3 }
                                 .distinct()
                             TrackPreset(
-                                name = firstVariant.trackName,
+                                name = canonicalName,
                                 distanceKm = 5.000,
                                 aliases = aliases,
-                                variants = variants
+                                variants = variants.sortedWith(compareBy<TrackVariant>(
+                                    { it.time.lowercase(Locale.ROOT) },
+                                    { it.layout.lowercase(Locale.ROOT) },
+                                    { it.trackDataPath.lowercase(Locale.ROOT) }
+                                ))
                             )
                         }
-                        .distinctBy { normalizedTrackKey(it.name) }
                         .sortedBy { it.name.lowercase(Locale.ROOT) }
 
                     presets = (refreshedKnown + dynamicPresets + customPreset).toMutableList()
