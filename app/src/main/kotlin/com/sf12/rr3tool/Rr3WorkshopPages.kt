@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
 import android.content.DialogInterface
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -67,6 +68,86 @@ internal class Rr3WorkshopPages(
     private val openTool: (String) -> Unit,
     private val exportFile: (File, String) -> Unit
 ) {
+    private val requestImportM3g = 23817
+    private val requestImportUv = 23818
+    private var importedM3gBytes: ByteArray? = null
+    private var importedM3gName: String? = null
+    private var importedUvBytes: ByteArray? = null
+    private var importedUvName: String? = null
+    private var currentModelStatus: TextView? = null
+    private var refreshCurrentModelPreview: (() -> Unit)? = null
+    private var currentModelUsesUv = false
+
+    fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        val isModel = requestCode == requestImportM3g
+        val isUv = requestCode == requestImportUv
+        if (!isModel && !isUv) return false
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            currentModelStatus?.text = if (isModel) "M3G import cancelled." else "UV image import cancelled."
+            return true
+        }
+        currentModelStatus?.text = if (isModel) "Reading and validating the selected M3G…" else "Reading the UV wireframe image…"
+        Thread {
+            try {
+                val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Android could not open the selected file.")
+                val limit = if (isModel) 64 * 1024 * 1024 else 24 * 1024 * 1024
+                if (bytes.isEmpty() || bytes.size > limit) {
+                    throw IllegalStateException("The selected file is empty or exceeds the ${limit / (1024 * 1024)} MB import limit.")
+                }
+                val name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+                    ?.takeIf { it.isNotBlank() } ?: if (isModel) "Imported M3G" else "Imported UV image"
+                if (isModel) {
+                    val report = JSONObject(NativeBridge.nativeInspectRr3M3g(bytes))
+                    if (!report.optBoolean("ok")) {
+                        throw IllegalArgumentException(
+                            report.optString("error", "The selected file is not a readable JSR-184 M3G model.")
+                        )
+                    }
+                } else {
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: throw IllegalArgumentException("The UV image must be a readable PNG or JPEG.")
+                    bitmap.recycle()
+                }
+                activity.runOnUiThread {
+                    if (isModel) {
+                        importedM3gBytes = bytes
+                        importedM3gName = name
+                    } else {
+                        importedUvBytes = bytes
+                        importedUvName = name
+                    }
+                    currentModelStatus?.text = "Imported $name · rendering preview…"
+                    refreshCurrentModelPreview?.invoke()
+                }
+            } catch (error: Exception) {
+                activity.runOnUiThread {
+                    currentModelStatus?.text = error.message ?: "The selected file could not be imported."
+                }
+            }
+        }.start()
+        return true
+    }
+
+    private fun chooseM3gImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivityForResult(intent, requestImportM3g)
+    }
+
+    private fun chooseUvImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivityForResult(intent, requestImportUv)
+    }
+
     private fun dp(value: Int): Int =
         (value * activity.resources.displayMetrics.density).toInt()
 
@@ -648,6 +729,7 @@ internal class Rr3WorkshopPages(
         } ?: uvEntries.singleOrNull()
         var previewRequest = 0
         val status = label("Looking for the selected car's exterior M3G…", 11, muted = true)
+        currentModelStatus = status
         box.addView(status, wrap(top = 8))
         val preview = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -659,23 +741,32 @@ internal class Rr3WorkshopPages(
         box.addView(preview, wrap(top = 7).apply { height = dp(220) })
 
         fun render(useUv: Boolean) {
+            currentModelUsesUv = useUv
             val modelEntry = selectedModel
-            if (modelEntry == null) {
-                status.text = "No M3G found under ${folderRoot}. Re-index the depot or check the vehicle model folder."
+            val externalModel = importedM3gBytes
+            if (externalModel == null && modelEntry == null) {
+                status.text = "No M3G found under ${folderRoot}. Import an M3G file or re-index the depot."
                 preview.setImageDrawable(null)
                 return
             }
             val uvEntry = if (useUv) selectedUv else null
-            if (useUv && uvEntry == null) {
-                status.text = "No a_LODA_ext.png is indexed for this vehicle. Add the UV atlas to the vehicle folder, then re-index."
+            val externalUv = if (useUv) importedUvBytes else null
+            if (useUv && externalUv == null && uvEntry == null) {
+                status.text = "No UV atlas selected. Import a_LODA_ext.png or choose one from the indexed depot."
                 return
             }
             val token = ++previewRequest
             status.text = if (useUv) "Rendering model with UV wireframe…" else "Rendering textured M3G model…"
             Thread {
                 try {
-                    val modelBytes = readFile(modelEntry)
-                    val uvBytes = uvEntry?.let(readFile)
+                    val modelBytes = externalModel ?: readFile(modelEntry!!)
+                    val uvBytes = externalUv ?: uvEntry?.let(readFile)
+                    val modelName = importedM3gName
+                        ?: modelEntry?.relativePath?.substringAfterLast('/')
+                        ?: "M3G model"
+                    val uvName = importedUvName
+                        ?: uvEntry?.relativePath?.substringAfterLast('/')
+                        ?: "UV atlas"
                     val inspection = JSONObject(NativeBridge.nativeInspectRr3M3g(modelBytes))
                     if (!inspection.optBoolean("ok")) {
                         throw IllegalStateException(
@@ -695,7 +786,7 @@ internal class Rr3WorkshopPages(
                         status.text = buildString {
                             append(if (useUv) "UV wireframe" else "3D model")
                             append(" · ")
-                            append(modelEntry.relativePath.substringAfterLast('/'))
+                            append(modelName)
                             append(" · ")
                             append(inspection.optInt("meshes"))
                             append(" meshes · ")
@@ -703,9 +794,9 @@ internal class Rr3WorkshopPages(
                             append(" triangles · ")
                             append(inspection.optInt("uvMeshes"))
                             append(" UV meshes")
-                            if (useUv && uvEntry != null) {
+                            if (useUv) {
                                 append(" · ")
-                                append(uvEntry.relativePath.substringAfterLast('/'))
+                                append(uvName)
                             }
                         }
                     }
@@ -718,6 +809,7 @@ internal class Rr3WorkshopPages(
                 }
             }.start()
         }
+        refreshCurrentModelPreview = { render(currentModelUsesUv) }
 
         val controls = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -745,6 +837,17 @@ internal class Rr3WorkshopPages(
             }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         box.addView(controls, wrap(top = 8))
+        val importControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        importControls.addView(compactButton("Import M3G") {
+            chooseM3gImport()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginEnd = dp(5) })
+        importControls.addView(compactButton("Import UV PNG") {
+            chooseUvImport()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(importControls, wrap(top = 6))
 
         if (uvEntries.isNotEmpty()) {
             box.addView(compactButton("Choose UV atlas") {
