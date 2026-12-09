@@ -1879,6 +1879,77 @@ internal class Rr3WorkshopPages(
         ))
         telemetryCard.addView(transport, wrap(top = 10))
 
+        val optimisationStatus = label(
+            "Deterministic grip-envelope search · no neural networks.",
+            9,
+            muted = true
+        )
+        val optimiseButton = compactButton("Optimise Vehicle A lap") {
+            if (playbackRunning) {
+                optimisationStatus.text = "Pause the lap before running optimisation."
+                return@compactButton
+            }
+            val baseRoute = telemetryBaseRoute
+            val profile = telemetryVehicleProfile
+            val braking = telemetryBrakingDistanceFeet
+            val grip = telemetryGripG
+            if (baseRoute == null || profile == null || braking == null || grip == null) {
+                optimisationStatus.text = "Vehicle A does not have enough data for optimisation."
+                return@compactButton
+            }
+            val requestToken = mapRequest
+            val oldLap = telemetryLap
+            val progress = if (oldLap != null && oldLap.totalSeconds > 0.0) {
+                (simulationTime / oldLap.totalSeconds).coerceIn(0.0, 1.0)
+            } else 0.0
+            optimisationStatus.text = "Searching 17 deterministic corner-grip candidates…"
+            optimiseButton.isEnabled = false
+            Thread {
+                val result = Rr3TrackRouteParser.optimiseLap(
+                    path = baseRoute,
+                    accelerationProfile = profile.acceleration,
+                    brakingDistanceFeet = braking,
+                    gripG = grip,
+                    speedLimitFraction = speedLimitFraction,
+                    gearShiftSpeedsMph = telemetryGearShiftSpeedsMph,
+                    shiftRpm = telemetryShiftRpm,
+                    attempts = 17
+                )
+                activity.runOnUiThread {
+                    optimiseButton.isEnabled = true
+                    if (requestToken != mapRequest) return@runOnUiThread
+                    if (result == null) {
+                        optimisationStatus.text = "No grip-valid candidate could be produced from the current vehicle data."
+                    } else {
+                        val previousSeconds = oldLap?.totalSeconds ?: result.lap.totalSeconds
+                        val gain = previousSeconds - result.lap.totalSeconds
+                        val comparison = when {
+                            gain > 0.005 -> String.format(Locale.ROOT, " · %.2f s faster", gain)
+                            gain < -0.005 -> String.format(Locale.ROOT, " · %.2f s slower", -gain)
+                            else -> " · no measurable time change"
+                        }
+                        telemetryLap = result.lap
+                        corneringUtilization = result.corneringUtilization
+                        simulationTime = result.lap.totalSeconds * progress
+                        refreshGraphSamples()
+                        updateTelemetryAt(simulationTime)
+                        optimisationStatus.text =
+                            "Search complete · ${result.attempts} candidates · " +
+                                String.format(Locale.ROOT, "%.0f%% grip use", result.corneringUtilization * 100.0) +
+                                comparison +
+                                ". Grip envelope checked; track-edge and wall geometry are not present in this spline."
+                        playbackSeekBar.isEnabled = true
+                        speedLimitSeekBar.isEnabled = true
+                    }
+                }
+            }.start()
+        }.apply {
+            isEnabled = false
+            alpha = 0.55f
+        }
+        telemetryCard.addView(optimiseButton, wrap(top = 8))
+        telemetryCard.addView(optimisationStatus, wrap(top = 4))
+
         playbackSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 val lap = telemetryLap ?: return
