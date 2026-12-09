@@ -639,55 +639,249 @@ internal class Rr3WorkshopPages(
     }
 
     private fun renderPerformanceComparison(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot) {
-        data class Metric(val key: String, val title: String, val unit: String, val higherIsBetter: Boolean)
         val metrics = listOf(
-            Metric("top_speed_max", "Maximum speed", "mph", true),
-            Metric("accel_max", "0–60 mph", "s", false),
-            Metric("braking_max", "60–0 braking", "ft", false),
-            Metric("grip_max", "Maximum grip", "g", true),
-            Metric("power_hp", "Engine power", "hp", true),
-            Metric("pr_max", "Maximum PR", "PR", true)
+            VehicleMetric("top_speed_max", "Maximum speed", "mph", true, listOf("top_speed")),
+            VehicleMetric("accel_max", "0–60 mph", "s", false, listOf("acceleration_max", "accel_0_60", "zero_to_sixty")),
+            VehicleMetric("braking_max", "60–0 braking", "ft", false, listOf("brake_max", "braking_distance", "brake_60_0")),
+            VehicleMetric("grip_max", "Maximum grip", "g", true, listOf("max_grip", "grip")),
+            VehicleMetric("power_hp", "Engine power", "hp", true, listOf("engine_hp", "horsepower", "hp")),
+            VehicleMetric("pr_max", "Maximum PR", "PR", true, listOf("max_pr", "performance_rating", "pr"))
         )
+        fun metricValue(snapshot: CarSnapshot, metric: VehicleMetric): Double? {
+            val candidates = listOf(metric.key) + metric.aliases
+            val field = snapshot.fields.entries.firstOrNull { entry ->
+                candidates.any { it.equals(entry.key, ignoreCase = true) }
+            } ?: return null
+            return field.value.second.toDoubleOrNull()?.takeIf { it.isFinite() }
+        }
         val available = metrics.mapNotNull { metric ->
-            val av = fieldNumber(a, metric.key) ?: return@mapNotNull null
-            val bv = fieldNumber(b, metric.key) ?: return@mapNotNull null
+            val av = metricValue(a, metric) ?: return@mapNotNull null
+            val bv = metricValue(b, metric) ?: return@mapNotNull null
             Triple(metric, av, bv)
         }
-        val metricCard = card(parent, "Performance comparison",
-            "RR3 stored upgrade-maximum figures; higher or lower is better as indicated by each metric.")
+        val metricCard = card(
+            parent,
+            "Performance graph",
+            "Choose which stored RR3 performance dimensions to plot. Lines show a relative score where 100 is the better value between A and B; raw values remain visible below."
+        )
         if (available.isEmpty()) {
-            metricCard.addView(label("No comparable maximum-performance fields were present in both records.", 11, muted = true), wrap(top = 6))
+            metricCard.addView(
+                label("No recognised comparable performance fields were present in both vehicle records.", 11, muted = true),
+                wrap(top = 6)
+            )
             return
         }
-        var winsA = 0
-        var winsB = 0
-        for ((metric, av, bv) in available) {
-            val winner = when {
-                kotlin.math.abs(av - bv) < 0.0001 -> "Even"
-                (av > bv) == metric.higherIsBetter -> { winsA++; "A leads" }
-                else -> { winsB++; "B leads" }
+        val toggles = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        metricCard.addView(label("GRAPH DATA", 10, muted = true, bold = true), wrap(top = 9))
+        metricCard.addView(toggles, wrap(top = 4))
+        val graphContainer = column()
+        val valueContainer = column()
+        metricCard.addView(graphContainer, wrap(top = 5))
+        metricCard.addView(valueContainer, wrap(top = 5))
+        val checked = available.map { it.first.key }.toMutableSet()
+
+        fun renderSelectedMetrics() {
+            val selected = available.filter { it.first.key in checked }
+            graphContainer.removeAllViews()
+            valueContainer.removeAllViews()
+            if (selected.isEmpty()) {
+                graphContainer.addView(label("Select at least one metric to draw the graph.", 11, muted = true), wrap(top = 6))
+                return
             }
-            val row = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-            metricCard.addView(row, wrap(top = 8))
-            row.addView(label(metric.title, 11, bold = true), wrap())
-            row.addView(
-                label(
-                    "A  " + String.format(Locale.ROOT, "%.2f", av) + " " + metric.unit +
-                        "     B  " + String.format(Locale.ROOT, "%.2f", bv) + " " + metric.unit +
-                        "     ·  " + winner,
-                    10, muted = true
-                ),
-                wrap(top = 2)
-            )
+            val points = selected.map { (metric, av, bv) ->
+                val scoreA = Rr3EditorLogic.comparisonScorePercent(av, bv, metric.higherIsBetter) ?: 0.0
+                val scoreB = Rr3EditorLogic.comparisonScorePercent(bv, av, metric.higherIsBetter) ?: 0.0
+                VehicleMetricPoint(metric.title, av, bv, metric.unit, scoreA, scoreB)
+            }
+            graphContainer.addView(performanceMetricGraph(points, a.car.displayName, b.car.displayName), wrap())
+            valueContainer.addView(label("SELECTED VALUES", 10, muted = true, bold = true), wrap(top = 7))
+            for (point in points) {
+                val leading = when {
+                    kotlin.math.abs(point.aValue - point.bValue) < 0.0001 -> "Even"
+                    point.scoreA > point.scoreB -> "A leads"
+                    else -> "B leads"
+                }
+                valueContainer.addView(
+                    label(
+                        "${point.title}  ·  A " + String.format(Locale.ROOT, "%.2f", point.aValue) + " ${point.unit}" +
+                            "  |  B " + String.format(Locale.ROOT, "%.2f", point.bValue) + " ${point.unit}  ·  " + leading,
+                        10, muted = true
+                    ),
+                    wrap(top = 5)
+                )
+            }
         }
-        metricCard.addView(
-            label(
-                "A leads in $winsA of ${available.size} comparable measures · B leads in $winsB. " +
-                    "These are individual performance dimensions, not a single overall ranking.",
-                10, muted = true
-            ),
-            wrap(top = 10)
+
+        available.forEach { (metric, _, _) ->
+            val toggle = CheckBox(activity).apply {
+                text = metric.title
+                textSize = 12f
+                setTextColor(UiPalette.text)
+                buttonTintList = android.content.res.ColorStateList.valueOf(UiPalette.primary)
+                isChecked = true
+                setPadding(dp(3), dp(2), dp(6), dp(2))
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (isChecked) checked.add(metric.key) else checked.remove(metric.key)
+                    renderSelectedMetrics()
+                }
+            }
+            toggles.addView(toggle, wrap())
+        }
+        renderSelectedMetrics()
+    }
+
+    private fun performanceMetricGraph(
+        points: List<VehicleMetricPoint>,
+        labelA: String,
+        labelB: String
+    ): View = object : View(activity) {
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.outline
+            strokeWidth = dp(1).toFloat()
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.textMuted
+            textSize = dp(9).toFloat()
+        }
+        private val lineA = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.primary
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val lineB = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.accent
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val markerA = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.primary }
+        private val markerB = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiPalette.accent }
+
+        init {
+            minimumHeight = dp(235)
+            contentDescription = "Smooth comparison graph of selected vehicle performance metrics."
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val left = dp(34).toFloat()
+            val right = (width - dp(12)).toFloat()
+            val top = dp(30).toFloat()
+            val bottom = (height - dp(48)).toFloat()
+            val plotWidth = (right - left).coerceAtLeast(1f)
+            fun x(index: Int): Float = if (points.size <= 1) left + plotWidth / 2f
+                else left + index.toFloat() / (points.size - 1).toFloat() * plotWidth
+            fun y(score: Double): Float = bottom -
+                (score / 100.0).toFloat().coerceIn(0f, 1f) * (bottom - top)
+
+            for (step in 0..4) {
+                val score = step * 25
+                val py = y(score.toDouble())
+                canvas.drawLine(left, py, right, py, gridPaint)
+                canvas.drawText(score.toString(), dp(5).toFloat(), py + dp(3), textPaint)
+            }
+            canvas.drawText("RELATIVE SCORE  ·  100 = BETTER", left, dp(15).toFloat(), textPaint)
+            val pointsA = points.mapIndexed { index, point -> x(index) to y(point.scoreA) }
+            val pointsB = points.mapIndexed { index, point -> x(index) to y(point.scoreB) }
+            canvas.drawPath(smoothPath(pointsA), lineA)
+            canvas.drawPath(smoothPath(pointsB), lineB)
+            pointsA.forEach { canvas.drawCircle(it.first, it.second, dp(4).toFloat(), markerA) }
+            pointsB.forEach { canvas.drawCircle(it.first, it.second, dp(4).toFloat(), markerB) }
+            points.forEachIndexed { index, point ->
+                val title = point.title.take(13)
+                canvas.drawText(title, x(index) - textPaint.measureText(title) / 2f, bottom + dp(15), textPaint)
+            }
+            val legendY = (height - dp(7)).toFloat()
+            canvas.drawLine(left, legendY - dp(3), left + dp(18), legendY - dp(3), lineA)
+            canvas.drawText("A · " + labelA.take(13), left + dp(23), legendY, textPaint)
+            val secondStart = (width / 2f).coerceAtLeast(left + dp(110))
+            canvas.drawLine(secondStart, legendY - dp(3), secondStart + dp(18), legendY - dp(3), lineB)
+            canvas.drawText("B · " + labelB.take(13), secondStart + dp(23), legendY, textPaint)
+        }
+    }
+
+    private fun renderTrackTimeSimulator(parent: LinearLayout, a: CarSnapshot, b: CarSnapshot?) {
+        val presets = listOf(
+            TrackPreset("Mount Panorama", 6.213, 65),
+            TrackPreset("Spa-Francorchamps", 7.004, 70),
+            TrackPreset("Suzuka", 5.807, 66),
+            TrackPreset("Silverstone GP", 5.891, 70),
+            TrackPreset("Monza", 5.793, 74),
+            TrackPreset("Monaco", 3.337, 50),
+            TrackPreset("Melbourne GP", 5.278, 67),
+            TrackPreset("Le Mans", 13.626, 73),
+            TrackPreset("Custom distance", 5.000, 65)
         )
+        val box = card(
+            parent,
+            "Track-time simulator",
+            "A baseline estimate using track length and a selectable average-speed percentage of each car's stored maximum speed. This is not RR3 physics or measured telemetry."
+        )
+        val trackSpinner = Spinner(activity)
+        val adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, presets.map { it.name })
+            .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        trackSpinner.adapter = adapter
+        box.addView(label("TRACK PRESET", 10, muted = true, bold = true), wrap(top = 9))
+        box.addView(trackSpinner, wrap(top = 3))
+        val distanceInput = input("Track length in kilometres", presets.first().distanceKm.toString())
+        distanceInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+            android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        box.addView(label("TRACK LENGTH (KM)", 10, muted = true, bold = true), wrap(top = 8))
+        box.addView(distanceInput, wrap(top = 3))
+        val averageLabel = label("Assumed average speed: 65% of maximum", 11, muted = true)
+        box.addView(averageLabel, wrap(top = 8))
+        val averageSeek = SeekBar(activity).apply { max = 55; progress = 25 }
+        box.addView(averageSeek, wrap(top = 2))
+        val output = label("Select a track and adjust the assumptions to calculate an estimate.", 12)
+        box.addView(output, wrap(top = 8))
+
+        fun displayTime(seconds: Double?): String {
+            if (seconds == null || !seconds.isFinite()) return "Unavailable"
+            val minutes = (seconds / 60.0).toInt()
+            return String.format(Locale.ROOT, "%d:%05.2f (%.1f s)", minutes, seconds - minutes * 60.0, seconds)
+        }
+        fun updateEstimate() {
+            val distance = distanceInput.text.toString().trim().toDoubleOrNull()
+            val fraction = (40 + averageSeek.progress) / 100.0
+            averageLabel.text = "Assumed average speed: ${(fraction * 100).toInt()}% of maximum"
+            if (distance == null || distance <= 0.0) {
+                output.text = "Enter a valid track distance greater than zero."
+                return
+            }
+            fun estimate(snapshot: CarSnapshot): String {
+                val maximum = fieldNumber(snapshot, "top_speed_max") ?: fieldNumber(snapshot, "top_speed")
+                return displayTime(maximum?.let { Rr3EditorLogic.estimateLapSeconds(distance, it, fraction) })
+            }
+            output.text = buildString {
+                append("Vehicle A · ").append(estimate(a))
+                if (b != null) append("\nVehicle B · ").append(estimate(b))
+                append("\nTrack length: ").append(String.format(Locale.ROOT, "%.3f km", distance))
+                append("  ·  assumed average: ").append((fraction * 100).toInt()).append("% of max speed")
+            }
+        }
+        trackSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parentView: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parentView: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val preset = presets.getOrNull(position) ?: return
+                distanceInput.setText(String.format(Locale.ROOT, "%.3f", preset.distanceKm))
+                averageSeek.progress = preset.averageSpeedFraction - 40
+                updateEstimate()
+            }
+        }
+        distanceInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateEstimate()
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        averageSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateEstimate()
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        updateEstimate()
     }
 
     private fun liveryStudio(): View {
