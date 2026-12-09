@@ -2,6 +2,8 @@ package com.sf12.rr3tool
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
 import android.content.DialogInterface
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -425,7 +427,10 @@ internal class Rr3WorkshopPages(
         val label: String,
         val trackDataPath: String,
         val trackName: String,
-        val folder: String
+        val folder: String,
+        val assetFile: String,
+        val time: String,
+        val layout: String
     )
 
     private data class TrackMapAssets(
@@ -434,30 +439,52 @@ internal class Rr3WorkshopPages(
         val aiMetadata: TrackAiMetadata?
     )
 
+    private fun normalizedTrackKey(value: String): String =
+        value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+
     private fun discoverTrackVariants(preset: TrackPreset): List<TrackVariant> {
         if (preset.aliases.isEmpty()) return emptyList()
-        val aliases = preset.aliases.map { it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "") }
-        return indexedFiles().asSequence().filter { entry ->
-            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-            path.startsWith("tracks/data/") && path.endsWith(".bin.nct") &&
-                aliases.any { it.isNotBlank() && path.replace(Regex("[^a-z0-9]"), "").contains(it) }
-        }.mapNotNull { entry ->
-            val info = runCatching { JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry))) }.getOrNull()
-                ?: return@mapNotNull null
+        val aliases = preset.aliases.map(::normalizedTrackKey).filter { it.length >= 3 }
+        val entries = indexedFiles().filter { entry ->
+            val path = entry.relativePath.replace('\\', '/')
+            path.startsWith("tracks/data/", ignoreCase = true) &&
+                path.endsWith(".bin.nct", ignoreCase = true)
+        }
+        return entries.mapNotNull { entry ->
+            val info = runCatching {
+                JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
+            }.getOrNull() ?: return@mapNotNull null
             if (!info.optBoolean("ok")) return@mapNotNull null
+
             val name = info.optString("name").ifBlank { preset.name }
-            val folder = info.optString("folder").replace('\\', '/').trimEnd('/')
+            val folder = info.optString("folder").replace('\\', '/').trim('/')
             if (folder.isBlank()) return@mapNotNull null
+            val assetFile = info.optString("file")
             val time = info.optString("time").ifBlank {
                 entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
             }
             val layout = info.optString("layout")
-            val display = listOf(name, time, layout).filter { it.isNotBlank() }
-                .distinct().joinToString(" · ")
-            TrackVariant(display, entry.relativePath, name, folder)
-        }.distinctBy { it.trackDataPath }.sortedBy { it.label.lowercase(Locale.ROOT) }.toList()
-    }
+            // RR3's native metadata is authoritative; don't assume the circuit
+            // name must also appear in the depot filename.
+            val identity = normalizedTrackKey(
+                listOf(entry.relativePath, name, folder, assetFile, time, layout)
+                    .joinToString(" ")
+            )
+            if (aliases.none { identity.contains(it) }) return@mapNotNull null
 
+            val display = listOf(name, time, layout)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" · ")
+            TrackVariant(display, entry.relativePath, name, folder, assetFile, time, layout)
+        }.distinctBy { it.trackDataPath.lowercase(Locale.ROOT) }
+            .sortedWith(compareBy<TrackVariant>(
+                { it.trackName.lowercase(Locale.ROOT) },
+                { it.time.lowercase(Locale.ROOT) },
+                { it.layout.lowercase(Locale.ROOT) },
+                { it.trackDataPath.lowercase(Locale.ROOT) }
+            ))
+    }
     /**
      * Shape-preserving cubic Hermite interpolation. Unlike Catmull–Rom this
      * limits tangents to the slope of adjacent samples, so the plotted line
@@ -830,43 +857,133 @@ internal class Rr3WorkshopPages(
         vehicleTopSpeedKmh: Double
     ): TrackMapAssets? {
         if (preset.aliases.isEmpty()) return null
-        val folderPrefix = variant.folder.lowercase(Locale.ROOT).trimEnd('/') + "/"
-        val routeFiles = indexedFiles().filter { entry ->
-            val lower = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-            lower.startsWith(folderPrefix) &&
-                (lower.endsWith(".spline") || lower.endsWith(".rr_ai"))
-        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
 
-        var splinePath: TrackRoutePath? = null
-        var aiMetadata: TrackAiMetadata? = null
-        for (entry in routeFiles) {
-            val lower = entry.relativePath.lowercase(Locale.ROOT)
-            if (lower.endsWith(".spline") && splinePath == null) {
-                splinePath = runCatching { Rr3TrackRouteParser.parseSpline(readFile(entry)) }.getOrNull()
-            } else if (lower.endsWith(".rr_ai") && aiMetadata == null) {
-                aiMetadata = runCatching {
-                    val decoded = NativeBridge.nativeDecodeRr3TrackAi(readFile(entry))
+        fun cleanPath(value: String): String =
+            value.replace('\\', '/').trim('/').lowercase(Locale.ROOT)
+        fun stripAssetSuffix(value: String): String {
+            var result = value.lowercase(Locale.ROOT)
+            if (result.endsWith(".nct")) result = result.removeSuffix(".nct")
+            return result
+        }
+
+        val allRouteFiles = indexedFiles().filter { entry ->
+            val path = cleanPath(entry.relativePath)
+            path.endsWith(".spline") || path.endsWith(".spline.nct") ||
+                path.endsWith(".rr_ai") || path.endsWith(".rr_ai.nct")
+        }
+        val folder = cleanPath(variant.folder)
+        val folderLeaf = folder.substringAfterLast('/')
+        fun isInSelectedFolder(path: String): Boolean {
+            val candidate = cleanPath(path)
+            return candidate.startsWith("$folder/") ||
+                candidate.contains("/$folder/") ||
+                (folderLeaf.isNotBlank() &&
+                    (candidate.substringBeforeLast('/', "").endsWith("/$folderLeaf") ||
+                        candidate.substringBeforeLast('/', "") == folderLeaf))
+        }
+
+        val exactFolderFiles = allRouteFiles.filter { isInSelectedFolder(it.relativePath) }
+        val identityTokens = listOf(
+            variant.trackName,
+            variant.assetFile.substringAfterLast('/').substringBeforeLast('.'),
+            variant.time,
+            variant.layout,
+            variant.trackDataPath.substringAfterLast('/').removeSuffix(".bin.nct")
+        ).map(::normalizedTrackKey).filter { it.length >= 4 }.distinct()
+        val fallbackFiles = if (exactFolderFiles.isNotEmpty()) exactFolderFiles else {
+            allRouteFiles.filter { entry ->
+                val key = normalizedTrackKey(entry.relativePath)
+                identityTokens.any { key.contains(it) }
+            }
+        }
+        if (fallbackFiles.isEmpty()) return null
+
+        val splineEntries = fallbackFiles.filter {
+            val path = cleanPath(it.relativePath)
+            path.endsWith(".spline") || path.endsWith(".spline.nct")
+        }
+        val aiEntries = fallbackFiles.filter {
+            val path = cleanPath(it.relativePath)
+            path.endsWith(".rr_ai") || path.endsWith(".rr_ai.nct")
+        }
+        if (splineEntries.isEmpty()) return null
+
+        data class Candidate(
+            val route: TrackRoutePath,
+            val metadata: TrackAiMetadata?,
+            val title: String,
+            val score: Int
+        )
+
+        val nameKey = normalizedTrackKey(variant.trackName)
+        val timeKey = normalizedTrackKey(variant.time)
+        val layoutKey = normalizedTrackKey(variant.layout)
+        val candidates = splineEntries.mapNotNull { splineEntry ->
+            val rawSpline = runCatching { readFile(splineEntry) }.getOrNull()
+                ?: return@mapNotNull null
+            val splineBytes = if (cleanPath(splineEntry.relativePath).endsWith(".nct")) {
+                NativeBridge.nativeUnwrapRr3Asset(splineEntry.relativePath, rawSpline) ?: rawSpline
+            } else rawSpline
+            val parsed = runCatching { Rr3TrackRouteParser.parseSpline(splineBytes) }.getOrNull()
+                ?: return@mapNotNull null
+
+            val splineStem = stripAssetSuffix(cleanPath(splineEntry.relativePath))
+                .removeSuffix(".spline")
+            val splineParent = splineStem.substringBeforeLast('/', "")
+            val pairedAi = aiEntries.firstOrNull { aiEntry ->
+                val aiStem = stripAssetSuffix(cleanPath(aiEntry.relativePath)).removeSuffix(".rr_ai")
+                aiStem == splineStem
+            } ?: aiEntries.firstOrNull { aiEntry ->
+                val aiStem = stripAssetSuffix(cleanPath(aiEntry.relativePath)).removeSuffix(".rr_ai")
+                aiStem.substringBeforeLast('/', "") == splineParent
+            }
+            val metadata = pairedAi?.let { aiEntry ->
+                runCatching {
+                    val decoded = NativeBridge.nativeDecodeRr3TrackAi(readFile(aiEntry))
                         ?: return@runCatching null
                     Rr3TrackRouteParser.parseAiMetadata(decoded)
                 }.getOrNull()
+            }?.let { it }
+
+            var score = if (exactFolderFiles.isNotEmpty() &&
+                isInSelectedFolder(splineEntry.relativePath)
+            ) 100 else 0
+            val pathKey = normalizedTrackKey(splineEntry.relativePath)
+            if (nameKey.length >= 4 && pathKey.contains(nameKey)) score += 45
+            if (timeKey.length >= 4 && pathKey.contains(timeKey)) score += 35
+            if (layoutKey.length >= 4 && pathKey.contains(layoutKey)) score += 30
+            if (metadata != null) {
+                val metadataKey = normalizedTrackKey(metadata.trackName)
+                if (metadataKey == nameKey) score += 120
+                else if (nameKey.length >= 4 && metadataKey.contains(nameKey)) score += 70
+                if (timeKey.length >= 4 && metadataKey.contains(timeKey)) score += 25
             }
+            Candidate(parsed, metadata, variant.label, score)
         }
-        val estimatedRoute = splinePath?.let {
-            Rr3TrackRouteParser.estimateCorneringSpeeds(it, vehicleGripG, vehicleTopSpeedKmh)
-        }
-        if (estimatedRoute == null) return null
-        return TrackMapAssets(variant.label.ifBlank { variant.trackName }, estimatedRoute, aiMetadata)
+        val selected = candidates.maxWithOrNull(
+            compareBy<Candidate>({ it.score }, { it.route.points.size })
+        ) ?: return null
+        val estimatedRoute = Rr3TrackRouteParser.estimateCorneringSpeeds(
+            selected.route, vehicleGripG, vehicleTopSpeedKmh
+        ) ?: return null
+        return TrackMapAssets(selected.title, estimatedRoute, selected.metadata)
     }
 
     private inner class TrackRouteOverlayView : View(activity) {
         var routePoints: List<TrackRoutePoint> = emptyList()
             set(value) {
                 field = value
+                activePointIndex = -1
                 invalidate()
             }
         var speedTopSpeedKmh: Double = 300.0
             set(value) {
                 field = value.coerceAtLeast(1.0)
+                invalidate()
+            }
+        var activePointIndex: Int = -1
+            set(value) {
+                field = value
                 invalidate()
             }
 
@@ -879,6 +996,16 @@ internal class Rr3WorkshopPages(
         private val startPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.rgb(25, 145, 82)
             style = Paint.Style.FILL
+        }
+        private val playbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = Paint.Style.FILL
+            setShadowLayer(dp(4).toFloat(), 0f, 0f, android.graphics.Color.BLACK)
+        }
+        private val playbackRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(0, 165, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
         }
         private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
@@ -916,10 +1043,12 @@ internal class Rr3WorkshopPages(
             val offsetY = (height - spanZ * scale) * 0.5f + maxZ.toFloat() * scale
             fun sx(p: TrackRoutePoint) = offsetX + p.xMeters.toFloat() * scale
             fun sy(p: TrackRoutePoint) = offsetY - p.zMeters.toFloat() * scale
-            // Green covers 43.5% of the speed range; yellow + red cover
-            // 56.5%, making caution colours 30% more prevalent than green.
-            val greenFloor = speedTopSpeedKmh * 0.565
-            val yellowFloor = speedTopSpeedKmh * 0.2825
+
+            // The caution colours now occupy 70% of the vehicle speed range:
+            // green is reserved for the fastest 30%, with yellow/red shifted
+            // noticeably farther into what was previously green.
+            val greenFloor = speedTopSpeedKmh * 0.70
+            val yellowFloor = speedTopSpeedKmh * 0.40
             fun colour(speed: Double): Int = when {
                 speed >= greenFloor -> android.graphics.Color.rgb(0, 235, 125)
                 speed >= yellowFloor -> android.graphics.Color.rgb(255, 205, 0)
@@ -929,18 +1058,53 @@ internal class Rr3WorkshopPages(
             for (index in 0 until points.lastIndex) {
                 val a = points[index]
                 val b = points[index + 1]
-                val x1 = sx(a)
-                val y1 = sy(a)
-                val x2 = sx(b)
-                val y2 = sy(b)
                 routePaint.strokeWidth = dp(3).toFloat()
                 routePaint.color = colour((a.estimatedSpeedKmh + b.estimatedSpeedKmh) * 0.5)
                 routePaint.alpha = 235
-                canvas.drawLine(x1, y1, x2, y2, routePaint)
+                canvas.drawLine(sx(a), sy(a), sx(b), sy(b), routePaint)
             }
             val first = points.first()
             canvas.drawCircle(sx(first), sy(first), dp(5).toFloat(), startPaint)
             canvas.drawText("START", sx(first) + dp(7), sy(first) - dp(7), labelPaint)
+
+            val active = points.getOrNull(activePointIndex)
+            if (active != null) {
+                canvas.drawCircle(sx(active), sy(active), dp(8).toFloat(), playbackRingPaint)
+                canvas.drawCircle(sx(active), sy(active), dp(4).toFloat(), playbackPaint)
+            }
+        }
+    }
+
+    private inner class TrackTelemetryBarView(private val barColor: Int) : View(activity) {
+        var fraction: Double = 0.0
+            set(value) {
+                field = value.coerceIn(0.0, 1.0)
+                invalidate()
+            }
+        private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiPalette.surfaceRaised
+            style = Paint.Style.FILL
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = barColor
+            style = Paint.Style.FILL
+        }
+        init {
+            minimumHeight = dp(11)
+        }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val desiredHeight = dp(12)
+            val measuredHeight = resolveSize(desiredHeight, heightMeasureSpec)
+            setMeasuredDimension(resolveSize(suggestedMinimumWidth, widthMeasureSpec), measuredHeight)
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val radius = height / 2f
+            canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, backgroundPaint)
+            val fillWidth = width * fraction.toFloat()
+            if (fillWidth > 0f) {
+                canvas.drawRoundRect(0f, 0f, fillWidth, height.toFloat(), radius, radius, fillPaint)
+            }
         }
     }
 
