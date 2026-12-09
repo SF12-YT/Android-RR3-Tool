@@ -45,18 +45,73 @@ internal object Rr3EditorLogic {
             rawQuery
         )
 
+    fun cleanCareerMenuLabel(raw: String, kind: String = "auto"): String {
+        var value = raw.trim().replace(Regex("\\s+"), " ")
+        if (value.isBlank()) return ""
+        val normalizedKind = kind.lowercase(Locale.ROOT)
+        if (normalizedKind == "class" || normalizedKind == "auto") {
+            value = value.replace(
+                Regex("""(?i)^(?:group|class)(?:\\s+name(?:\\s+numbered)?)?\\s*[:：\\-–—•·]?\\s*"""),
+                ""
+            )
+        }
+        if (normalizedKind == "variant" || normalizedKind == "season" || normalizedKind == "auto") {
+            value = value.replace(
+                Regex("""(?i)^(?:(?:season|variant)(?:\\s*/\\s*(?:season|variant))?)\\s+(?:name(?:\\s+numbered)?|numbered)\\b\\s*[:：\\-–—•·]?\\s*"""),
+                ""
+            )
+            value = value.replace(
+                Regex("""(?i)^(?:season\\s*/\\s*variant|season|variant)\\s+"""),
+                ""
+            )
+        }
+        return value.trim().trimStart('•', '·', ':', '-', '–', '—').trim()
+    }
+
     fun formatCareerTierName(name: String, displayTemplate: String, tierIndex: Int): String {
         val ordinal = (tierIndex + 1).coerceAtLeast(1)
-        val expanded = displayTemplate.trim()
-            .replace(Regex("""(?i)\[\s*tier[_ -]?num[^\]]*\]"""), ordinal.toString())
+        fun expand(raw: String): String = raw.trim()
+            // Some RR3 text entries are truncated before the closing bracket.
+            .replace(Regex("""(?i)\\[\\s*tier[_ -]?num[^\\]]*(?:\\]|$)"""), ordinal.toString())
+            .replace(Regex("""(?i)\\btier[_ -]?num(?:ber)?\\b(?:\\.{2,3})?"""), ordinal.toString())
             .replace(Regex("\\s+"), " ")
             .trim()
-        val primary = name.trim().replace(Regex("\\s+"), " ")
+        val primary = expand(name)
+            .replace(Regex("""(?i)^tier[\\s_-]*name(?:\\s+numbered)?\\s*(?:[•·:–—-]\\s*)?"""), "")
+            .trim()
+        val template = expand(displayTemplate)
+            .replace(Regex("""(?i)^tier[\\s_-]*name(?:\\s+numbered)?\\s*(?:[•·:–—-]\\s*)?"""), "")
+            .trim()
         return when {
-            primary.isBlank() -> expanded
-            expanded.isBlank() || expanded.equals(primary, ignoreCase = true) -> primary
-            else -> "$primary • $expanded"
+            template.isNotBlank() && primary.isBlank() -> template
+            primary.isNotBlank() && template.isBlank() -> primary
+            primary.isNotBlank() && template.equals(primary, ignoreCase = true) -> primary
+            primary.isNotBlank() && template.isNotBlank() -> "$primary • $template"
+            else -> "Tier $ordinal"
         }
+    }
+
+    fun comparisonScorePercent(value: Double, other: Double, higherIsBetter: Boolean): Double? {
+        if (!value.isFinite() || !other.isFinite() || value < 0.0 || other < 0.0) return null
+        if (kotlin.math.abs(value - other) < 1e-9) return 100.0
+        return if (higherIsBetter) {
+            val best = maxOf(value, other)
+            if (best == 0.0) 100.0 else (value / best * 100.0).coerceIn(0.0, 100.0)
+        } else {
+            val best = minOf(value, other)
+            if (value == 0.0) 100.0
+            else if (best == 0.0) 0.0
+            else (best / value * 100.0).coerceIn(0.0, 100.0)
+        }
+    }
+
+    fun estimateLapSeconds(distanceKm: Double, maxSpeedMph: Double, averageSpeedFraction: Double): Double? {
+        if (!distanceKm.isFinite() || distanceKm <= 0.0 ||
+            !maxSpeedMph.isFinite() || maxSpeedMph <= 0.0 ||
+            !averageSpeedFraction.isFinite() || averageSpeedFraction !in 0.1..0.95
+        ) return null
+        val averageSpeedKmh = maxSpeedMph * 1.609344 * averageSpeedFraction
+        return distanceKm / averageSpeedKmh * 3600.0
     }
 
     fun trackBaseName(name: String, folder: String, time: String): String {
