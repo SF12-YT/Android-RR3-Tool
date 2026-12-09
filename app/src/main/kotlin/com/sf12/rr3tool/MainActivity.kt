@@ -1480,12 +1480,16 @@ class MainActivity : Activity() {
         val homePage = categoryPages.getValue("Home")
         val heroCard = card(homePage)
         heroCard.addView(
-            text("RR3 TOOL  /  ANDROID EDITION", 10, UiPalette.accent, bold = true).apply {
+            text("REAL RACING 3  /  ANDROID EDITION", 10, UiPalette.accent, bold = true).apply {
                 letterSpacing = 0.13f
             },
             matchWrap()
         )
-        heroCard.addView(text("RR3 Tool", 30, UiPalette.text, bold = true), matchWrap(top = 7))
+        heroCard.addView(
+            text("REAL RACING 3", 27, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
+            matchWrap(top = 7)
+        )
+        heroCard.addView(text("Toolkit", 14, UiPalette.textMuted), matchWrap(top = 2))
         heroCard.addView(
             text("A focused workspace for Real Racing 3 assets, vehicle data and depot files.", 13, UiPalette.textMuted),
             matchWrap(top = 5)
@@ -1771,7 +1775,11 @@ class MainActivity : Activity() {
             },
             matchWrap()
         )
-        setupPage.addView(text("RR3 Tool", 32, UiPalette.text, bold = true), matchWrap(top = 7))
+        setupPage.addView(
+            text("REAL RACING 3", 27, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
+            matchWrap(top = 7)
+        )
+        setupPage.addView(text("Toolkit", 14, UiPalette.textMuted), matchWrap(top = 2))
         setupPage.addView(
             text(
                 "A quick setup. Root/Shizuku access the installed depot directly; Android Files grants rootless read access without copying the game files.",
