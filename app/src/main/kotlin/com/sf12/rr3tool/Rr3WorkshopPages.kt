@@ -1,5 +1,6 @@
 package com.sf12.rr3tool
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Handler
@@ -1279,23 +1280,83 @@ internal class Rr3WorkshopPages(
         private var sectorCalloutNumber: Int = 0
         private var sectorCalloutDistance: Double = 0.0
         private var sectorCalloutValue: String? = null
+        private var previousSectorCalloutValue: String? = null
+        private var sectorCalloutAlpha = 0f
+        private var sectorTextCrossfade = 1f
+        private var sectorCalloutAnimator: ValueAnimator? = null
+
+        private fun animateSectorValue(from: Float, to: Float, durationMs: Long, onEnd: (() -> Unit)? = null) {
+            sectorCalloutAnimator?.cancel()
+            sectorCalloutAnimator = ValueAnimator.ofFloat(from, to).apply {
+                duration = durationMs
+                addUpdateListener {
+                    sectorCalloutAlpha = it.animatedValue as Float
+                    invalidate()
+                }
+                if (onEnd != null) {
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            onEnd()
+                        }
+                    })
+                }
+                start()
+            }
+        }
 
         fun showSectorCallout(number: Int, distanceMeters: Double) {
             sectorCalloutNumber = number.coerceIn(1, 3)
             sectorCalloutDistance = distanceMeters
             sectorCalloutValue = null
-            invalidate()
+            previousSectorCalloutValue = null
+            sectorTextCrossfade = 1f
+            sectorCalloutAlpha = 0f
+            animateSectorValue(0f, 1f, 240L)
         }
 
         fun setSectorCalloutTime(value: String) {
             if (sectorCalloutNumber <= 0) return
+            previousSectorCalloutValue = sectorCalloutValue ?: "SECTOR $sectorCalloutNumber"
             sectorCalloutValue = value
-            invalidate()
+            sectorTextCrossfade = 0f
+            sectorCalloutAnimator?.cancel()
+            sectorCalloutAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 360L
+                addUpdateListener {
+                    sectorTextCrossfade = it.animatedValue as Float
+                    invalidate()
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        previousSectorCalloutValue = null
+                        sectorTextCrossfade = 1f
+                        invalidate()
+                    }
+                })
+                start()
+            }
+        }
+
+        fun hideSectorCallout() {
+            if (sectorCalloutNumber <= 0) return
+            val startAlpha = sectorCalloutAlpha
+            animateSectorValue(startAlpha, 0f, 1_000L) {
+                sectorCalloutNumber = 0
+                sectorCalloutValue = null
+                previousSectorCalloutValue = null
+                sectorTextCrossfade = 1f
+                invalidate()
+            }
         }
 
         fun clearSectorCallout() {
+            sectorCalloutAnimator?.cancel()
+            sectorCalloutAnimator = null
             sectorCalloutNumber = 0
             sectorCalloutValue = null
+            previousSectorCalloutValue = null
+            sectorCalloutAlpha = 0f
+            sectorTextCrossfade = 1f
             invalidate()
         }
 
@@ -1480,13 +1541,16 @@ internal class Rr3WorkshopPages(
                 canvas.drawText(tag, ax + dp(8), ay - dp(7), sectorTextPaint)
             }
 
-            if (sectorCalloutNumber > 0) {
+            if (sectorCalloutNumber > 0 && sectorCalloutAlpha > 0.005f) {
                 val anchor = pointAtDistance(sectorCalloutDistance)
                 val anchorX = sx(anchor)
                 val anchorY = sy(anchor)
-                val text = sectorCalloutValue ?: "SECTOR ${sectorCalloutNumber}"
+                val currentText = sectorCalloutValue ?: "SECTOR ${sectorCalloutNumber}"
+                val previousText = previousSectorCalloutValue
                 sectorTextPaint.textSize = dp(9).toFloat()
-                val chipWidth = sectorTextPaint.measureText(text) + dp(18)
+                val currentWidth = sectorTextPaint.measureText(currentText)
+                val previousWidth = previousText?.let(sectorTextPaint::measureText) ?: 0f
+                val chipWidth = maxOf(currentWidth, previousWidth) + dp(18)
                 val chipHeight = dp(23).toFloat()
                 val chipLeft = (anchorX - chipWidth * 0.5f)
                     .coerceIn(dp(5).toFloat(), (width - dp(5) - chipWidth).coerceAtLeast(dp(5).toFloat()))
@@ -1495,15 +1559,50 @@ internal class Rr3WorkshopPages(
                 val chipRect = android.graphics.RectF(
                     chipLeft, chipTop, chipLeft + chipWidth, chipTop + chipHeight
                 )
-                val connectorX = (anchorX - chipLeft).coerceIn(dp(7).toFloat(), chipWidth - dp(7).toFloat())
-                canvas.drawLine(
-                    anchorX, anchorY, chipLeft + connectorX,
-                    chipTop + chipHeight, sectorTickPaint
-                )
+
+                // A curled brace replaces the old straight leader line.
+                val bracePath = Path().apply {
+                    val braceX = chipRect.centerX()
+                    val braceTop = chipRect.bottom
+                    val middleY = (braceTop + anchorY) * 0.5f
+                    val braceWidth = dp(6).toFloat()
+                    moveTo(braceX, braceTop)
+                    cubicTo(
+                        braceX, braceTop + dp(7), braceX - braceWidth,
+                        middleY - dp(8), braceX, middleY
+                    )
+                    cubicTo(
+                        braceX + braceWidth, middleY + dp(8),
+                        anchorX, anchorY - dp(7), anchorX, anchorY
+                    )
+                }
+                val originalTickAlpha = sectorTickPaint.alpha
+                val originalChipAlpha = sectorChipPaint.alpha
+                val originalBorderAlpha = sectorChipBorderPaint.alpha
+                val originalTextAlpha = sectorTextPaint.alpha
+                val visibilityAlpha = (255f * sectorCalloutAlpha).toInt().coerceIn(0, 255)
+                sectorTickPaint.alpha = visibilityAlpha
+                sectorChipPaint.alpha = visibilityAlpha
+                sectorChipBorderPaint.alpha = visibilityAlpha
+                sectorTextPaint.alpha = visibilityAlpha
+                canvas.drawPath(bracePath, sectorTickPaint)
                 canvas.drawRoundRect(chipRect, dp(5).toFloat(), dp(5).toFloat(), sectorChipPaint)
                 canvas.drawRoundRect(chipRect, dp(5).toFloat(), dp(5).toFloat(), sectorChipBorderPaint)
                 val baseline = chipTop + (chipHeight - sectorTextPaint.ascent() - sectorTextPaint.descent()) * 0.5f
-                canvas.drawText(text, chipRect.centerX(), baseline, sectorTextPaint)
+                if (previousText != null && sectorTextCrossfade < 1f) {
+                    sectorTextPaint.alpha =
+                        (visibilityAlpha * (1f - sectorTextCrossfade)).toInt().coerceIn(0, 255)
+                    canvas.drawText(previousText, chipRect.centerX(), baseline, sectorTextPaint)
+                    sectorTextPaint.alpha =
+                        (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
+                } else {
+                    sectorTextPaint.alpha = visibilityAlpha
+                }
+                canvas.drawText(currentText, chipRect.centerX(), baseline, sectorTextPaint)
+                sectorTickPaint.alpha = originalTickAlpha
+                sectorChipPaint.alpha = originalChipAlpha
+                sectorChipBorderPaint.alpha = originalBorderAlpha
+                sectorTextPaint.alpha = originalTextAlpha
             }
 
             val first = points.first()
