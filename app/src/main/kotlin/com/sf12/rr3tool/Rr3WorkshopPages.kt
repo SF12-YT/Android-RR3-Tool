@@ -532,7 +532,7 @@ internal class Rr3WorkshopPages(
         val name = info.optString("name").ifBlank {
             entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
         }
-        val folder = info.optString("folder").replace('\\\\', '/').trim('/')
+        val folder = info.optString("folder").replace('\\', '/').trim('/')
         if (folder.isBlank()) return@runCatching null
         val assetFile = info.optString("file")
         val time = info.optString("time").ifBlank {
