@@ -4222,7 +4222,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             // JSR-184 mesh names are recovered from user parameters and may
             // prefix the LOD token (for example A_LODA_EXT). Do not require
             // the token to be at character zero or lose the A/B suffix.
-            std::string name = mesh.lod.empty() ? mesh.name : mesh.lod;
+            std::string name = mesh.lod + " " + mesh.name;
             for (char& ch : name) {
                 if (ch >= 'a' && ch <= 'z')
                     ch = static_cast<char>(ch - 'a' + 'A');
@@ -4254,6 +4254,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
 
         std::string bestLod;
         for (const nfsnl::Mesh& mesh : model.meshes) {
+            if (hasExteriorAtlasMeshes && !isExteriorAtlasMesh(mesh)) continue;
             const std::string lod = meshLod(mesh);
             if (lod.compare(0, 3, "LOD") == 0 &&
                 (bestLod.empty() || lod < bestLod))
@@ -4269,8 +4270,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
                 identity.find("CAMERA") != std::string::npos ||
                 identity.find("COLLISION") != std::string::npos)
                 return false;
-            if (hasExteriorAtlasMeshes &&
-                identity.find("_MM_EXT") == std::string::npos)
+            if (hasExteriorAtlasMeshes && !isExteriorAtlasMesh(mesh))
                 return false;
             const std::string lod = meshLod(mesh);
             if (!bestLod.empty() && lod.compare(0, 3, "LOD") == 0 && lod != bestLod)
