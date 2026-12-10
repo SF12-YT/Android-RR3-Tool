@@ -1793,7 +1793,7 @@ class MainActivity : Activity() {
         setupPage.addView(text("Toolkit", 14, UiPalette.textMuted), matchWrap(top = 2))
         setupPage.addView(
             text(
-                "A quick setup. Connect Root or Shizuku to access the installed RR3 depot directly."
+                "A quick setup. Connect Root or Shizuku to access the installed RR3 depot directly.",
                 14, UiPalette.textMuted
             ),
             matchWrap(top = 5, bottom = 20)
@@ -1802,7 +1802,7 @@ class MainActivity : Activity() {
         detectCard.addView(text("STEP 1  ·  DETECT RR3 FILES", 12, UiPalette.accent, bold = true), matchWrap())
         detectCard.addView(
             text(
-                "Detect the installed RR3 depot using Root or Shizuku. Android Files folder selection is not supported."
+                "Detect the installed RR3 depot using Root or Shizuku. Android Files folder selection is not supported.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 7)
