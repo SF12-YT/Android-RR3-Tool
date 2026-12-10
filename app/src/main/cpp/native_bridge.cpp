@@ -3641,6 +3641,15 @@ nfsnl::Rr3GroupNode* rr3CareerNodeAt(
     return node;
 }
 
+const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
+    const std::vector<nfsnl::Rr3GroupNode>& nodes) {
+    for (const auto& node : nodes) {
+        if (node.type == 2 && !node.type2.empty()) return &node;
+        if (const auto* nested = rr3CareerFindHubTemplate(node.children)) return nested;
+    }
+    return nullptr;
+}
+
 std::vector<nfsnl::Rr3GroupNode>* rr3CareerNodeListAt(
     nfsnl::Rr3SuperGroup& group, const std::vector<size_t>& parentPath) {
     if (parentPath.empty()) return &group.groups;
@@ -4033,14 +4042,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 return toJava(env, errorJson("The selected class or parent menu node no longer exists."));
             if (pathParts.size() != 1)
                 return toJava(env, errorJson("A new season/variant must be added directly under a class, not inside another season."));
-            const auto templateIt = std::find_if(
-                parent->children.begin(), parent->children.end(),
-                [](const nfsnl::Rr3GroupNode& item) {
-                    return item.type == 2 && !item.type2.empty();
-                });
             const nfsnl::Rr3GroupNode* templateNode =
-                templateIt != parent->children.end() ? &*templateIt :
-                (parent->children.empty() ? parent : &parent->children.front());
+                rr3CareerFindHubTemplate(superGroup.groups);
+            if (!templateNode)
+                return toJava(env, errorJson(
+                    "This Career category has no existing season hub to use as a template. "
+                    "No menu entries or event records were changed."));
             nfsnl::Rr3GroupNode added = *templateNode;
             if (!rr3CareerClearNodeContent(added, why))
                 return toJava(env, errorJson(why));
