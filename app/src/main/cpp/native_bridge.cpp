@@ -4212,30 +4212,46 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         // The earlier checks read those empty fields, merging every texture
         // category and damaged-state overlay into one dense UV image.
         auto meshIdentity = [](const nfsnl::Mesh& mesh) {
-            std::string identity = mesh.name + " " + mesh.lod + " " + mesh.part;
+            // RR3 sometimes stores the livery atlas label in the material or
+            // texture reference rather than the mesh's own name.
+            std::string identity = mesh.name + " " + mesh.lod + " " + mesh.part +
+                " " + mesh.material + " " + mesh.texture;
             for (char& ch : identity) {
                 if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
             }
             return identity;
         };
         auto meshLod = [](const nfsnl::Mesh& mesh) {
-            // JSR-184 mesh names are recovered from user parameters and may
-            // prefix the LOD token (for example A_LODA_EXT). Do not require
-            // the token to be at character zero or lose the A/B suffix.
-            std::string name = mesh.lod + " " + mesh.name;
-            for (char& ch : name) {
-                if (ch >= 'a' && ch <= 'z')
-                    ch = static_cast<char>(ch - 'a' + 'A');
+            auto tokenFrom = [](const std::string& value) {
+                std::string name = value;
+                for (char& ch : name) {
+                    if (ch >= 'a' && ch <= 'z')
+                        ch = static_cast<char>(ch - 'a' + 'A');
+                }
+                const size_t at = name.find("LOD");
+                if (at == std::string::npos) return std::string();
+                size_t end = at + 3;
+                if (end < name.size() && (name[end] == '_' || name[end] == '-')) ++end;
+                const size_t tokenStart = end;
+                while (end < name.size() &&
+                       std::isalnum(static_cast<unsigned char>(name[end]))) ++end;
+                if (end == tokenStart) return std::string();
+                return name.substr(at, end - at);
+            };
+            // Prefer a material/texture's explicit A/B livery LOD over a
+            // generic numeric detail label such as LOD00 in mesh.lod.
+            const std::string labels[] = {
+                mesh.name, mesh.part, mesh.material, mesh.texture, mesh.lod
+            };
+            std::string fallback;
+            for (const std::string& label : labels) {
+                const std::string token = tokenFrom(label);
+                if (token.empty()) continue;
+                if (token == "LODA" || token == "LODB" || token == "LODC")
+                    return token;
+                if (fallback.empty()) fallback = token;
             }
-            const size_t at = name.find("LOD");
-            if (at == std::string::npos) return std::string();
-            size_t end = at + 3;
-            if (end < name.size() && (name[end] == '_' || name[end] == '-')) ++end;
-            const size_t tokenStart = end;
-            while (end < name.size() &&
-                   std::isalnum(static_cast<unsigned char>(name[end]))) ++end;
-            if (end == tokenStart) return std::string();
-            return name.substr(at, end - at);
+            return fallback;
         };
         auto isExteriorAtlasMesh = [&](const nfsnl::Mesh& mesh) {
             const std::string identity = meshIdentity(mesh);
