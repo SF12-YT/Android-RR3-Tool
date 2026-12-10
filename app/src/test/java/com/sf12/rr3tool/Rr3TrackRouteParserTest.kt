@@ -22,6 +22,14 @@ class Rr3TrackRouteParserTest {
     }
 
     @Test
+    fun acceptsASingleCircuitNamedSplineSectionWhenAiSplineNameIsAbsent() {
+        val route = Rr3TrackRouteParser.parseSpline(syntheticSpline("spa_spline"))
+        assertNotNull(route)
+        assertEquals("spa_spline", route!!.sectionName)
+        assertEquals(8, route.points.size)
+    }
+
+    @Test
     fun curvatureEstimatorReturnsFiniteVehicleSpecificSpeeds() {
         val route = Rr3TrackRouteParser.parseSpline(syntheticSpline())!!
         val estimated = Rr3TrackRouteParser.estimateCorneringSpeeds(
@@ -200,7 +208,7 @@ class Rr3TrackRouteParserTest {
         assertNull(Rr3TrackRouteParser.parseSpline(syntheticSpline().copyOf(80)))
     }
 
-    private fun syntheticSpline(): ByteArray {
+    private fun syntheticSpline(sectionName: String = "ai_spline"): ByteArray {
         val bytes = ByteArrayOutputStream()
         fun writeShortLe(value: Int) {
             bytes.write(value and 0xff)
@@ -218,7 +226,7 @@ class Rr3TrackRouteParserTest {
         writeIntLe(hash.size)
         bytes.write(hash)
         writeShortLe(1) // One spline section.
-        val name = "ai_spline".toByteArray(Charsets.UTF_8)
+        val name = sectionName.toByteArray(Charsets.UTF_8)
         writeIntLe(name.size)
         bytes.write(name)
         val raw = listOf(
