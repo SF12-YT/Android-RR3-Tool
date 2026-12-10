@@ -3503,6 +3503,639 @@ Java_com_sf12_rr3tool_NativeBridge_nativeHideRr3SeriesPackage(
     }
 }
 
+
+namespace {
+
+struct Rr3CareerHubCard {
+    int32_t seriesId = -1;
+    std::array<std::string, 5> fields{};
+    int32_t flags = 0;
+    std::string tail;
+};
+
+struct Rr3CareerHubData {
+    int32_t seriesId = -1;
+    std::array<std::vector<int32_t>, 3> seriesLists;
+    int32_t unknownA = 0;
+    std::array<std::string, 5> headerStrings{};
+    uint8_t enabled = 0;
+    int32_t unknownB = 0;
+    std::array<std::string, 14> footerStrings{};
+    std::vector<Rr3CareerHubCard> cards;
+};
+
+bool rr3CareerHubRead(const nfsnl::Bytes& bytes, Rr3CareerHubData& hub) {
+    size_t at = 0;
+    bool ok = true;
+    auto readU32 = [&]() -> uint32_t {
+        if (!ok || at + 4 > bytes.size()) { ok = false; return 0; }
+        uint32_t v = static_cast<uint32_t>(bytes[at]) |
+            (static_cast<uint32_t>(bytes[at + 1]) << 8) |
+            (static_cast<uint32_t>(bytes[at + 2]) << 16) |
+            (static_cast<uint32_t>(bytes[at + 3]) << 24);
+        at += 4;
+        return v;
+    };
+    auto readI32 = [&]() -> int32_t { return static_cast<int32_t>(readU32()); };
+    auto readU8 = [&]() -> uint8_t {
+        if (!ok || at >= bytes.size()) { ok = false; return 0; }
+        return bytes[at++];
+    };
+    auto readCount = [&]() -> uint32_t {
+        const int32_t value = readI32();
+        if (!ok || value < 0 || value > 1000000) { ok = false; return 0; }
+        return static_cast<uint32_t>(value);
+    };
+    auto readString = [&]() -> std::string {
+        const uint32_t length = readU32();
+        if (!ok || length > 0x800 || length > bytes.size() - at) {
+            ok = false;
+            return {};
+        }
+        std::string value(reinterpret_cast<const char*>(bytes.data() + at), length);
+        at += length;
+        return value;
+    };
+
+    hub = Rr3CareerHubData{};
+    hub.seriesId = readI32();
+    for (auto& list : hub.seriesLists) {
+        const uint32_t count = readCount();
+        list.reserve(count);
+        for (uint32_t i = 0; i < count && ok; ++i) list.push_back(readI32());
+    }
+    hub.unknownA = readI32();
+    for (auto& value : hub.headerStrings) value = readString();
+    hub.enabled = readU8();
+    hub.unknownB = readI32();
+    for (auto& value : hub.footerStrings) value = readString();
+    const uint32_t cardCount = readCount();
+    hub.cards.reserve(cardCount);
+    for (uint32_t i = 0; i < cardCount && ok; ++i) {
+        Rr3CareerHubCard card;
+        card.seriesId = readI32();
+        for (auto& value : card.fields) value = readString();
+        card.flags = readI32();
+        card.tail = readString();
+        hub.cards.push_back(std::move(card));
+    }
+    return ok && at == bytes.size();
+}
+
+nfsnl::Bytes rr3CareerHubWrite(const Rr3CareerHubData& hub) {
+    nfsnl::Bytes out;
+    auto putU32 = [&](uint32_t value) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<uint8_t>(value >> (i * 8)));
+    };
+    auto putI32 = [&](int32_t value) { putU32(static_cast<uint32_t>(value)); };
+    auto putString = [&](const std::string& value) {
+        putU32(static_cast<uint32_t>(value.size()));
+        out.insert(out.end(), value.begin(), value.end());
+    };
+    putI32(hub.seriesId);
+    for (const auto& list : hub.seriesLists) {
+        putI32(static_cast<int32_t>(list.size()));
+        for (int32_t id : list) putI32(id);
+    }
+    putI32(hub.unknownA);
+    for (const auto& value : hub.headerStrings) putString(value);
+    out.push_back(hub.enabled);
+    putI32(hub.unknownB);
+    for (const auto& value : hub.footerStrings) putString(value);
+    putI32(static_cast<int32_t>(hub.cards.size()));
+    for (const auto& card : hub.cards) {
+        putI32(card.seriesId);
+        for (const auto& value : card.fields) putString(value);
+        putI32(card.flags);
+        putString(card.tail);
+    }
+    return out;
+}
+
+bool rr3CareerParseNodePath(const std::string& value, std::vector<size_t>& path) {
+    path.clear();
+    if (value.empty()) return true;
+    std::stringstream input(value);
+    std::string part;
+    while (std::getline(input, part, '/')) {
+        if (part.empty() || part.size() > 8) return false;
+        size_t index = 0;
+        for (char ch : part) {
+            if (ch < '0' || ch > '9') return false;
+            index = index * 10 + static_cast<size_t>(ch - '0');
+            if (index > 100000) return false;
+        }
+        path.push_back(index);
+    }
+    return !path.empty();
+}
+
+nfsnl::Rr3GroupNode* rr3CareerNodeAt(
+    nfsnl::Rr3SuperGroup& group, const std::vector<size_t>& path) {
+    if (path.empty() || path[0] >= group.groups.size()) return nullptr;
+    nfsnl::Rr3GroupNode* node = &group.groups[path[0]];
+    for (size_t depth = 1; depth < path.size(); ++depth) {
+        if (path[depth] >= node->children.size()) return nullptr;
+        node = &node->children[path[depth]];
+    }
+    return node;
+}
+
+std::vector<nfsnl::Rr3GroupNode>* rr3CareerNodeListAt(
+    nfsnl::Rr3SuperGroup& group, const std::vector<size_t>& parentPath) {
+    if (parentPath.empty()) return &group.groups;
+    nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(group, parentPath);
+    return parent ? &parent->children : nullptr;
+}
+
+std::string rr3CareerUniqueTextKey(
+    const nfsnl::Rr3Texts& texts, const std::string& prefix,
+    const std::string& slug, int32_t id, int field = 0) {
+    std::string key = prefix + slug + "_" + std::to_string(id);
+    if (field) key += "_" + std::to_string(field);
+    for (int suffix = 2; texts.keyLine.find(key) != texts.keyLine.end() && suffix < 10000; ++suffix)
+        key = prefix + slug + "_" + std::to_string(id) + "_" +
+            std::to_string(field) + "_" + std::to_string(suffix);
+    return key;
+}
+
+bool rr3CareerSetNodeLabels(
+    nfsnl::Rr3GroupNode& node, nfsnl::Rr3Texts& texts,
+    const std::string& name, const std::string& flavour,
+    int32_t id, std::string& why) {
+    if (node.base.size() < 4) {
+        why = "The selected menu node has an incomplete RR3 label record.";
+        return false;
+    }
+    if (name.empty() || name.size() > 128 || flavour.size() > 256) {
+        why = "Enter a name up to 128 characters and flavour text up to 256 characters.";
+        return false;
+    }
+    const std::string slug = rr3NativeSlug(name);
+    if (slug.empty()) {
+        why = "The menu name needs at least one letter or number.";
+        return false;
+    }
+    const std::string nameKey =
+        rr3CareerUniqueTextKey(texts, "STREAM_GROUP_", slug, id);
+    const std::string flavourKey =
+        rr3CareerUniqueTextKey(texts, "GAMETEXT_GROUP_FLAVOUR_TEXT_", slug, id);
+    node.base[0].s = nameKey;
+    node.base[1].s = flavourKey;
+    texts.set(nameKey, name);
+    texts.set(flavourKey, flavour.empty() ? name : flavour);
+    return true;
+}
+
+void rr3CareerSetHubLabels(
+    nfsnl::Rr3GroupNode& node, nfsnl::Rr3Texts& texts,
+    const std::string& name, const std::string& flavour,
+    int32_t id) {
+    if (node.type != 2 || node.type2.empty()) return;
+    Rr3CareerHubData hub;
+    if (!rr3CareerHubRead(node.type2, hub)) return;
+    const std::string slug = rr3NativeSlug(name);
+    for (size_t i : {size_t(0), size_t(1), size_t(2), size_t(4)}) {
+        const std::string& oldKey = hub.headerStrings[i];
+        if (oldKey.rfind("GAMETEXT_", 0) != 0) continue;
+        const std::string key = rr3CareerUniqueTextKey(
+            texts, "GAMETEXT_RR3_HUB_", slug, id, static_cast<int>(i + 1));
+        texts.set(key, i == 2 ? (flavour.empty() ? name : flavour) : name);
+        hub.headerStrings[i] = key;
+    }
+    node.type2 = rr3CareerHubWrite(hub);
+}
+
+void rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node) {
+    node.children.clear();
+    node.pages.clear();
+    if (node.type == 2 && !node.type2.empty()) {
+        Rr3CareerHubData hub;
+        if (rr3CareerHubRead(node.type2, hub)) {
+            hub.seriesId = -1;
+            for (auto& list : hub.seriesLists) list.clear();
+            hub.cards.clear();
+            node.type2 = rr3CareerHubWrite(hub);
+        }
+    }
+}
+
+bool rr3CareerWritePackage(
+    const std::string& assetRoot,
+    const std::vector<std::string>& assets,
+    const std::function<bool(const std::string&, nfsnl::Bytes&)>& read,
+    const std::string& outputRoot,
+    const std::string& eventsPath,
+    const std::string& assetListPath,
+    const nfsnl::Rr3Career& career,
+    const std::vector<std::pair<std::string, nfsnl::Bytes>>& textFiles,
+    const std::string& report,
+    std::string& why) {
+    (void)assetRoot;
+    (void)assets;
+    nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
+    nfsnl::Rr3Career verify;
+    if (rebuilt.empty() ||
+        !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verify, why))
+        return false;
+    nfsnl::Bytes encoded = rr3EncodeNct(rebuilt, "events.dat");
+    nfsnl::Bytes decodedAgain;
+    if (!nfsnl::nctTransform(encoded.data(), encoded.size(), decodedAgain, nullptr) ||
+        decodedAgain != rebuilt) {
+        why = "The updated events.dat failed its NCT round-trip check.";
+        return false;
+    }
+    std::vector<std::pair<std::string, nfsnl::Bytes>> changed = {{eventsPath, encoded}};
+    std::vector<nfsnl::Rr3CarOutput> outputs;
+    outputs.push_back({eventsPath, encoded, "career"});
+    for (const auto& item : textFiles) {
+        outputs.push_back({item.first, item.second, "text"});
+        changed.push_back(item);
+    }
+    nfsnl::Bytes assetRaw;
+    if (assetListPath.empty() || !read(assetListPath, assetRaw)) {
+        why = "The asset list could not be read; no Career changes were written.";
+        return false;
+    }
+    outputs.push_back({
+        assetListPath,
+        rr3RemoveAssetListEntries(assetRaw, {}, changed),
+        "asset list"
+    });
+    return rr3NativeWriteOutputs(outputRoot, outputs, why);
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerTierPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText,
+    jobjectArray assetPathsArray, jint seriesId, jint tierId, jint templateTierId,
+    jstring operationText, jstring nameText, jstring displayText, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string operation = fromJava(env, operationText);
+    const std::string name = fromJava(env, nameText);
+    const std::string display = fromJava(env, displayText);
+    if (assetRoot.empty() || outputRoot.empty() || seriesId < 0)
+        return toJava(env, errorJson("The indexed assets, output folder or series ID is invalid."));
+    if (operation != "add" && operation != "rename" && operation != "remove")
+        return toJava(env, errorJson("Unknown Career tier operation."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::string eventsPath, assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string eventsSuffix = "data/events.dat.nct";
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= eventsSuffix.size() &&
+                lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0)
+                eventsPath = path;
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0)
+                assetListPath = path;
+        }
+        nfsnl::Bytes raw, plain;
+        if (eventsPath.empty() || !read(eventsPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+        nfsnl::Rr3Career career;
+        std::string why;
+        if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+            return toJava(env, errorJson("Could not parse events.dat: " + why));
+        auto series = std::find_if(career.series.begin(), career.series.end(),
+            [&](const nfsnl::Rr3Series& item) { return item.id() == seriesId; });
+        if (series == career.series.end())
+            return toJava(env, errorJson("The selected Career series no longer exists."));
+        auto tier = career.tiers.end();
+        if (operation != "add") {
+            tier = std::find_if(career.tiers.begin(), career.tiers.end(),
+                [&](const nfsnl::Rr3Tier& item) {
+                    return item.id() == tierId && item.seriesId() == seriesId;
+                });
+            if (tier == career.tiers.end())
+                return toJava(env, errorJson("The selected tier no longer belongs to this series."));
+        }
+        nfsnl::Rr3Texts texts;
+        if (!texts.load(assets, read))
+            return toJava(env, errorJson("Could not load the indexed Career language files."));
+        std::string report;
+        int32_t resultTierId = tierId;
+        if (operation == "add") {
+            auto templateTier = std::find_if(career.tiers.begin(), career.tiers.end(),
+                [&](const nfsnl::Rr3Tier& item) {
+                    return item.id() == templateTierId && item.seriesId() == seriesId;
+                });
+            if (templateTier == career.tiers.end())
+                return toJava(env, errorJson("Choose an existing tier in this series as the new tier template."));
+            int32_t maxTierId = -1;
+            int32_t maxPosition = -1;
+            for (const auto& item : career.tiers) {
+                maxTierId = std::max(maxTierId, item.id());
+                if (item.seriesId() == seriesId) maxPosition = std::max(maxPosition, item.indexInSeries());
+            }
+            if (maxTierId == std::numeric_limits<int32_t>::max() ||
+                maxPosition == std::numeric_limits<int32_t>::max())
+                return toJava(env, errorJson("No unused Career tier ID or position remains."));
+            nfsnl::Rr3Tier added = *templateTier;
+            resultTierId = maxTierId + 1;
+            added.head[2].u = static_cast<uint32_t>(maxPosition + 1);
+            added.head[3].u = static_cast<uint32_t>(resultTierId);
+            added.head[4].u = static_cast<uint32_t>(seriesId);
+            if (!name.empty()) {
+                const std::string nameKey = rr3CareerUniqueTextKey(
+                    texts, "GAMETEXT_RR3_TIER_NAME_", rr3NativeSlug(name), resultTierId);
+                const std::string displayKey = rr3CareerUniqueTextKey(
+                    texts, "GAMETEXT_RR3_TIER_DISPLAY_", rr3NativeSlug(display.empty() ? name : display), resultTierId);
+                added.head[0].s = nameKey;
+                added.head[1].s = displayKey;
+                texts.set(nameKey, name);
+                texts.set(displayKey, display.empty() ? name : display);
+            }
+            career.tiers.push_back(std::move(added));
+            report = "Added tier " + std::to_string(resultTierId) +
+                " to series " + std::to_string(seriesId) +
+                " by copying tier " + std::to_string(templateTierId) + ".";
+        } else if (operation == "rename") {
+            if (name.empty())
+                return toJava(env, errorJson("Enter a name for the tier."));
+            const std::string nameKey = rr3CareerUniqueTextKey(
+                texts, "GAMETEXT_RR3_TIER_NAME_", rr3NativeSlug(name), tierId);
+            const std::string displayKey = rr3CareerUniqueTextKey(
+                texts, "GAMETEXT_RR3_TIER_DISPLAY_", rr3NativeSlug(display.empty() ? name : display), tierId);
+            tier->head[0].s = nameKey;
+            tier->head[1].s = displayKey;
+            texts.set(nameKey, name);
+            texts.set(displayKey, display.empty() ? name : display);
+            report = "Updated the display name for tier " + std::to_string(tierId) + ".";
+        } else {
+            size_t sameSeries = 0;
+            for (const auto& item : career.tiers) if (item.seriesId() == seriesId) ++sameSeries;
+            if (sameSeries <= 1)
+                return toJava(env, errorJson("A series must retain at least one tier. Remove the series from its menu instead."));
+            career.tiers.erase(tier);
+            std::vector<nfsnl::Rr3Tier*> remaining;
+            for (auto& item : career.tiers) if (item.seriesId() == seriesId) remaining.push_back(&item);
+            std::sort(remaining.begin(), remaining.end(), [](const auto* a, const auto* b) {
+                return a->indexInSeries() < b->indexInSeries();
+            });
+            for (size_t i = 0; i < remaining.size(); ++i)
+                remaining[i]->head[2].u = static_cast<uint32_t>(i);
+            report = "Removed tier " + std::to_string(tierId) +
+                " from series " + std::to_string(seriesId) + ".";
+            resultTierId = -1;
+        }
+        std::string whyWrite;
+        const auto changedTexts = texts.changedFiles();
+        if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
+                                   eventsPath, assetListPath, career,
+                                   changedTexts, report, whyWrite))
+            return toJava(env, errorJson(whyWrite.empty() ? "The Career tier package failed verification." : whyWrite));
+        return toJava(env, rr3NativePackageJson(2 + changedTexts.size(), report, resultTierId));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of memory while editing Career tiers. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not edit Career tiers: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The Career tier operation failed unexpectedly. No depot files were changed."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jint superGroupIndex, jstring nodePathText, jstring operationText,
+    jstring nameText, jstring flavourText, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string nodePathTextValue = fromJava(env, nodePathText);
+    const std::string operation = fromJava(env, operationText);
+    const std::string name = fromJava(env, nameText);
+    const std::string flavour = fromJava(env, flavourText);
+    if (assetRoot.empty() || outputRoot.empty() || superGroupIndex < 0)
+        return toJava(env, errorJson("The indexed assets, output folder or category is invalid."));
+    const bool addClass = operation == "add_class";
+    const bool addVariant = operation == "add_variant";
+    const bool renameNode = operation == "rename_class" || operation == "rename_variant";
+    const bool removeNode = operation == "remove_class" || operation == "remove_variant";
+    if (!addClass && !addVariant && !renameNode && !removeNode)
+        return toJava(env, errorJson("Unknown Career class or season/variant operation."));
+    if ((addClass && !nodePathTextValue.empty()) || (addVariant && nodePathTextValue.empty()) ||
+        ((renameNode || removeNode) && nodePathTextValue.empty()))
+        return toJava(env, errorJson("The menu selection path is missing or invalid."));
+    std::vector<size_t> pathParts;
+    if (!rr3CareerParseNodePath(nodePathTextValue, pathParts))
+        return toJava(env, errorJson("The selected menu path is invalid."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::string eventsPath, assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string eventsSuffix = "data/events.dat.nct";
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= eventsSuffix.size() &&
+                lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0)
+                eventsPath = path;
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0)
+                assetListPath = path;
+        }
+        nfsnl::Bytes raw, plain;
+        if (eventsPath.empty() || !read(eventsPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+        nfsnl::Rr3Career career;
+        std::string why;
+        if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+            return toJava(env, errorJson("Could not parse events.dat: " + why));
+        if (static_cast<size_t>(superGroupIndex) >= career.superGroups.size())
+            return toJava(env, errorJson("The selected Career category no longer exists."));
+        auto& superGroup = career.superGroups[static_cast<size_t>(superGroupIndex)];
+        nfsnl::Rr3Texts texts;
+        if (!texts.load(assets, read))
+            return toJava(env, errorJson("Could not load the indexed Career language files."));
+        std::string report;
+        if (addClass) {
+            auto& roots = superGroup.groups;
+            auto templateNode = std::find_if(roots.begin(), roots.end(),
+                [](const nfsnl::Rr3GroupNode& item) { return item.type == 0 || item.type == 1; });
+            if (templateNode == roots.end())
+                return toJava(env, errorJson("This category has no compatible class selection to use as a template."));
+            int32_t madeId = static_cast<int32_t>(roots.size());
+            nfsnl::Rr3GroupNode added = *templateNode;
+            added.type = 0;
+            rr3CareerClearNodeContent(added);
+            if (!rr3CareerSetNodeLabels(added, texts, name, flavour, madeId, why))
+                return toJava(env, errorJson(why));
+            roots.push_back(std::move(added));
+            report = "Added class selection \"" + name + "\" to " + superGroup.name + ".";
+        } else if (addVariant) {
+            nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(superGroup, pathParts);
+            if (!parent)
+                return toJava(env, errorJson("The selected class or parent menu node no longer exists."));
+            const nfsnl::Rr3GroupNode* templateNode =
+                parent->children.empty() ? parent : &parent->children.front();
+            nfsnl::Rr3GroupNode added = *templateNode;
+            rr3CareerClearNodeContent(added);
+            if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
+                                        static_cast<int32_t>(parent->children.size()), why))
+                return toJava(env, errorJson(why));
+            rr3CareerSetHubLabels(added, texts, name, flavour,
+                                  static_cast<int32_t>(parent->children.size()));
+            parent->children.push_back(std::move(added));
+            report = "Added season/variant \"" + name + "\" under " +
+                (parent->base.empty() ? superGroup.name : parent->base[0].s) + ".";
+        } else {
+            nfsnl::Rr3GroupNode* target = rr3CareerNodeAt(superGroup, pathParts);
+            if (!target)
+                return toJava(env, errorJson("The selected class or season/variant no longer exists."));
+            if (renameNode) {
+                if (!rr3CareerSetNodeLabels(*target, texts, name, flavour,
+                                            static_cast<int32_t>(pathParts.back()), why))
+                    return toJava(env, errorJson(why));
+                rr3CareerSetHubLabels(*target, texts, name, flavour,
+                                      static_cast<int32_t>(pathParts.back()));
+                report = "Updated the menu selection name to \"" + name + "\".";
+            } else {
+                std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
+                auto* siblings = rr3CareerNodeListAt(superGroup, parentPath);
+                if (!siblings || pathParts.back() >= siblings->size())
+                    return toJava(env, errorJson("The selected menu node could not be removed."));
+                const bool hasChildren = !target->children.empty();
+                siblings->erase(siblings->begin() + static_cast<std::ptrdiff_t>(pathParts.back()));
+                report = "Removed the menu selection. Its linked series, tiers and event records were retained.";
+                if (hasChildren)
+                    report += " All nested season/variant selections were removed with it.";
+            }
+        }
+        const auto changedTexts = texts.changedFiles();
+        std::string whyWrite;
+        if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
+                                   eventsPath, assetListPath, career,
+                                   changedTexts, report, whyWrite))
+            return toJava(env, errorJson(whyWrite.empty() ? "The Career menu package failed verification." : whyWrite));
+        return toJava(env, rr3NativePackageJson(2 + changedTexts.size(), report));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of memory while editing Career menu selections. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not edit Career menu selections: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The Career menu edit failed unexpectedly. No depot files were changed."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jint superGroupIndex, jstring nodePathText, jint seriesId, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string pathText = fromJava(env, nodePathText);
+    if (assetRoot.empty() || outputRoot.empty() || superGroupIndex < 0 || seriesId < 0)
+        return toJava(env, errorJson("The indexed assets, category, series or output folder is invalid."));
+    std::vector<size_t> pathParts;
+    if (!rr3CareerParseNodePath(pathText, pathParts))
+        return toJava(env, errorJson("Choose a class or season/variant before linking a series."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::string eventsPath, assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string eventsSuffix = "data/events.dat.nct";
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= eventsSuffix.size() &&
+                lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0)
+                eventsPath = path;
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0)
+                assetListPath = path;
+        }
+        nfsnl::Bytes raw, plain;
+        if (eventsPath.empty() || !read(eventsPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+        nfsnl::Rr3Career career;
+        std::string why;
+        if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+            return toJava(env, errorJson("Could not parse events.dat: " + why));
+        if (static_cast<size_t>(superGroupIndex) >= career.superGroups.size())
+            return toJava(env, errorJson("The selected Career category no longer exists."));
+        auto* node = rr3CareerNodeAt(career.superGroups[static_cast<size_t>(superGroupIndex)], pathParts);
+        if (!node)
+            return toJava(env, errorJson("The selected class or season/variant no longer exists."));
+        auto series = std::find_if(career.series.begin(), career.series.end(),
+            [&](const nfsnl::Rr3Series& item) { return item.id() == seriesId; });
+        if (series == career.series.end())
+            return toJava(env, errorJson("The selected series no longer exists in events.dat."));
+        bool added = false;
+        if (node->type == 0 || node->type == 1) {
+            for (const auto& page : node->pages)
+                if (std::find(page.begin(), page.end(), seriesId) != page.end()) added = true;
+            if (!added) {
+                if (node->pages.empty()) node->pages.push_back({});
+                node->pages.back().push_back(seriesId);
+                added = true;
+            }
+        } else if (node->type == 2) {
+            Rr3CareerHubData hub;
+            if (!rr3CareerHubRead(node->type2, hub))
+                return toJava(env, errorJson("The selected season/variant has an unsupported hub record layout."));
+            for (const auto& list : hub.seriesLists)
+                if (std::find(list.begin(), list.end(), seriesId) != list.end()) added = true;
+            for (const auto& card : hub.cards) if (card.seriesId == seriesId) added = true;
+            if (!added) {
+                hub.seriesLists[0].push_back(seriesId);
+                Rr3CareerHubCard card;
+                if (!hub.cards.empty()) card = hub.cards.back();
+                card.seriesId = seriesId;
+                card.fields[1] = series->titleKey();
+                card.fields[2] = series->descKey();
+                hub.cards.push_back(std::move(card));
+                node->type2 = rr3CareerHubWrite(hub);
+                added = true;
+            }
+        } else {
+            return toJava(env, errorJson("The selected menu node type cannot contain series."));
+        }
+        if (!added)
+            return toJava(env, errorJson("That series is already linked to this class or season/variant."));
+        std::string report = "Linked series " + std::to_string(seriesId) +
+            " to " + (node->base.empty() ? std::string("the selected menu node") : node->base[0].s) + ".";
+        std::string whyWrite;
+        if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
+                                   eventsPath, assetListPath, career, {}, report, whyWrite))
+            return toJava(env, errorJson(whyWrite.empty() ? "The Career series link failed verification." : whyWrite));
+        return toJava(env, rr3NativePackageJson(2, report));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of memory while linking the series. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not link the Career series: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The Career series link failed unexpectedly. No depot files were changed."));
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerEventPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
