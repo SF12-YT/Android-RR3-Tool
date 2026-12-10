@@ -1526,11 +1526,10 @@ internal class Rr3WorkshopPages(
         }
         private val sectorBraceGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.rgb(190, 195, 202)
-            textSize = dp(34).toFloat()
-            // A normal serif glyph gives the brace a lighter stroke; the old
-            // bold 42dp glyph visually dominated the small sector labels.
-            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-            textAlign = Paint.Align.CENTER
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
             setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
         }
 
@@ -1689,63 +1688,91 @@ internal class Rr3WorkshopPages(
                 val braceRotation: Float
                 val braceX: Float
                 val braceY: Float
+                val textBaselineOffset = dp(4).toFloat()
+                val fontMetrics = sectorTextPaint.fontMetrics
+                val labelWidth = sectorTextPaint.measureText(currentText).coerceAtLeast(dp(10).toFloat())
+                val labelHeight = (fontMetrics.descent - fontMetrics.ascent).coerceAtLeast(dp(8).toFloat())
+                val labelCenterOffsetY = textBaselineOffset + (fontMetrics.ascent + fontMetrics.descent) * 0.5f
+                val labelCenterY: Float
+                val braceGap = dp(5).toFloat()
                 when (nearestEdge) {
                     0 -> {
                         centerX = clampAlongEdge(anchorX, trackLeft, trackRight)
                         centerY = trackTop - dp(19).toFloat()
-                        // The brace's narrow centre must point inward, toward
-                        // the track. In screen coordinates that is -90° here.
+                        // The brace's narrow centre points inward, towards the track.
                         braceRotation = -90f
+                        labelCenterY = centerY + labelCenterOffsetY
                         braceX = centerX
-                        braceY = centerY + dp(8).toFloat()
+                        braceY = labelCenterY + labelHeight * 0.5f + braceGap
                     }
                     1 -> {
                         centerX = clampAlongEdge(anchorX, trackLeft, trackRight)
                         centerY = trackBottom + dp(19).toFloat()
                         braceRotation = 90f
+                        labelCenterY = centerY + labelCenterOffsetY
                         braceX = centerX
-                        braceY = centerY + dp(8).toFloat()
+                        braceY = labelCenterY - labelHeight * 0.5f - braceGap
                     }
                     2 -> {
                         centerX = trackLeft - dp(22).toFloat()
                         centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
                         braceRotation = 180f
-                        braceX = centerX - dp(15).toFloat()
-                        braceY = centerY
+                        labelCenterY = centerY + labelCenterOffsetY
+                        braceX = centerX - labelWidth * 0.5f - braceGap
+                        braceY = labelCenterY
                     }
                     else -> {
                         centerX = trackRight + dp(22).toFloat()
                         centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
                         braceRotation = 0f
-                        braceX = centerX - dp(15).toFloat()
-                        braceY = centerY
+                        labelCenterY = centerY + labelCenterOffsetY
+                        braceX = centerX + labelWidth * 0.5f + braceGap
+                        braceY = labelCenterY
                     }
                 }
 
                 val visibilityAlpha = (255f * sectorCalloutAlpha).toInt().coerceIn(0, 255)
                 val oldTextAlpha = sectorTextPaint.alpha
                 val oldBraceAlpha = sectorBraceGlyphPaint.alpha
+                val oldBraceStrokeWidth = sectorBraceGlyphPaint.strokeWidth
+                val openFraction = sectorBraceOpenFraction.coerceIn(0.04f, 1f)
                 sectorTextPaint.alpha =
                     (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
                 sectorBraceGlyphPaint.alpha = visibilityAlpha
-                sectorBraceGlyphPaint.textSize =
-                    dp(34).toFloat() * sectorBraceOpenFraction.coerceIn(0.04f, 1f)
+                sectorBraceGlyphPaint.strokeWidth = dp(1).toFloat() * openFraction
 
-                // The anchor is independent of the displayed string width.
-                // Only the text changes during the crossfade, never its centre.
+                // Draw a fine outlined curly brace sized from the actual label.
+                // The long axis follows the label width on horizontal edges and
+                // its text height on vertical edges, so the brace never crosses
+                // a longer timing string.
+                val braceSpan = if (nearestEdge == 0 || nearestEdge == 1) {
+                    labelWidth + dp(8).toFloat()
+                } else {
+                    labelHeight + dp(8).toFloat()
+                }.coerceIn(dp(14).toFloat(), dp(100).toFloat()) * openFraction
+                val halfSpan = braceSpan * 0.5f
+                val halfWidth = dp(4).toFloat() * openFraction
+                val bracePath = Path().apply {
+                    moveTo(halfWidth, -halfSpan)
+                    cubicTo(-halfWidth, -halfSpan, -halfWidth, -halfSpan * 0.72f, -halfWidth, -halfSpan * 0.56f)
+                    cubicTo(-halfWidth, -halfSpan * 0.36f, -halfWidth * 0.25f, -halfSpan * 0.18f, -halfWidth, 0f)
+                    cubicTo(-halfWidth * 0.25f, halfSpan * 0.18f, -halfWidth, halfSpan * 0.36f, -halfWidth, halfSpan * 0.56f)
+                    cubicTo(-halfWidth, halfSpan * 0.72f, -halfWidth, halfSpan, halfWidth, halfSpan)
+                }
+
                 canvas.save()
-                canvas.drawText(currentText, centerX, centerY + dp(4).toFloat(), sectorTextPaint)
+                canvas.drawText(currentText, centerX, centerY + textBaselineOffset, sectorTextPaint)
                 canvas.restore()
 
-                // Draw a real typographic curly brace, oriented to the nearest
-                // circuit edge instead of approximating it with a shallow spline.
                 canvas.save()
-                canvas.rotate(braceRotation, braceX, braceY)
-                canvas.drawText("{", braceX, braceY + dp(11).toFloat(), sectorBraceGlyphPaint)
+                canvas.translate(braceX, braceY)
+                canvas.rotate(braceRotation)
+                canvas.drawPath(bracePath, sectorBraceGlyphPaint)
                 canvas.restore()
 
                 sectorTextPaint.alpha = oldTextAlpha
                 sectorBraceGlyphPaint.alpha = oldBraceAlpha
+                sectorBraceGlyphPaint.strokeWidth = oldBraceStrokeWidth
             }
             val first = points.first()
             canvas.drawCircle(sx(first), sy(first), dp(5).toFloat(), startPaint)
