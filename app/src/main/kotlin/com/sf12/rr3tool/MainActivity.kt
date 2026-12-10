@@ -418,6 +418,7 @@ class MainActivity : Activity() {
     private var careerAvailableEventTypes: List<Int> = emptyList()
     private var careerPackageWriteInProgress = false
     private var careerPackageRefreshPending = false
+    private var afterCareerPackageRefresh: (() -> Unit)? = null
     private var careerPackageProgressDialog: AlertDialog? = null
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
@@ -9690,11 +9691,19 @@ class MainActivity : Activity() {
             return
         }
 
+        val dropdownHeaderRows = mutableMapOf<String, LinearLayout>()
+
         fun addDropdown(label: String): Spinner {
-            careerPathSelectorContainer.addView(
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(
                 text(label.uppercase(Locale.ROOT), 10, UiPalette.textMuted, bold = true),
-                matchWrap(top = 7, bottom = 3)
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
+            dropdownHeaderRows[label] = header
+            careerPathSelectorContainer.addView(header, matchWrap(top = 7, bottom = 3))
             return Spinner(this).also { spinner ->
                 spinner.background = rounded(UiPalette.surfaceRaised, dp(11).toFloat()).apply {
                     setStroke(dp(1), UiPalette.outline)
@@ -9707,6 +9716,23 @@ class MainActivity : Activity() {
                 spinner.minimumHeight = dp(48)
                 careerPathSelectorContainer.addView(spinner, matchWrap(bottom = 5))
             }
+        }
+
+        fun addDropdownPlus(label: String, onClick: () -> Unit) {
+            val header = dropdownHeaderRows[label] ?: return
+            val plus = compactActionButton("+", onClick).apply {
+                textSize = 19f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                minWidth = dp(40)
+                minHeight = dp(34)
+                setPadding(dp(4), 0, dp(4), 0)
+                contentDescription = "Add $label"
+            }
+            header.addView(
+                plus,
+                LinearLayout.LayoutParams(dp(42), dp(34)).apply { marginStart = dp(6) }
+            )
         }
 
         fun setOptions(
@@ -9808,7 +9834,7 @@ class MainActivity : Activity() {
         }
 
         val categorySpinner = addDropdown("Category")
-        val classSpinner = addDropdown("Class selections")
+        val classSpinner = addDropdown("Class")
         val variantSpinner = addDropdown("Season / Variant")
         val seriesSpinner = addDropdown("Series")
         val tierSpinner = addDropdown("Tier")
@@ -9818,6 +9844,48 @@ class MainActivity : Activity() {
         var activeClass: JSONObject? = null
         var activeVariant: JSONObject? = null
         var activeVariantPath = ""
+
+        if (currentCareerEntry != null) {
+            addDropdownPlus("Class") {
+                currentCareerEntry?.let {
+                    showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, "", "add_class", null)
+                }
+            }
+            addDropdownPlus("Season / Variant") {
+                currentCareerEntry?.let {
+                    showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "add_variant", null)
+                }
+            }
+            addDropdownPlus("Series") {
+                if (activeVariant != null) {
+                    currentCareerEntry?.let {
+                        showNewCareerSeriesDialog(seriesById.values.toList(), selectedCareerSuperGroupIndex, activeVariantPath)
+                    }
+                } else {
+                    careerInspectorStatus.text = "Choose a class or season before adding a series."
+                }
+            }
+            addDropdownPlus("Tier") {
+                val seriesId = selectedCareerSeriesId
+                val entry = currentCareerEntry
+                if (entry == null || seriesId < 0) {
+                    careerInspectorStatus.text = "Choose a series before adding a tier."
+                } else {
+                    val availableTiers = tiersBySeriesId[seriesId].orEmpty().sortedBy { it.optInt("index") }
+                    val template = availableTiers.firstOrNull { it.optInt("id", -1) == selectedCareerTierId }
+                        ?: availableTiers.firstOrNull()
+                    if (template == null) {
+                        careerInspectorStatus.text = "This series has no tier to use as a template."
+                    } else {
+                        showCareerTierDialog(
+                            entry, seriesId, template.optInt("id", -1), "add",
+                            template.optString("displayName").ifBlank { template.optString("nameText") },
+                            template.optString("displayTitle").ifBlank { template.optString("displayText") }
+                        )
+                    }
+                }
+            }
+        }
 
         val categoryLabels = categories.map { it.optString("name").ifBlank { "Career" } }
         val savedCategoryIndex = selectedCareerSuperGroupIndex.takeIf {
@@ -9945,15 +10013,6 @@ class MainActivity : Activity() {
                                     matchWrap(top = 6)
                                 )
                                 card.addView(
-                                    compactActionButton("＋  Add tier from this template") {
-                                        showCareerTierDialog(
-                                            currentCareerEntry!!, seriesId, tierId, "add",
-                                            tier.optString("displayName").ifBlank { tier.optString("nameText") }
-                                        )
-                                    },
-                                    matchWrap(top = 5)
-                                )
-                                card.addView(
                                     compactActionButton("Rename tier") {
                                         showCareerTierDialog(
                                             currentCareerEntry!!, seriesId, tierId, "rename",
@@ -10005,11 +10064,6 @@ class MainActivity : Activity() {
 
         if (currentCareerEntry != null) {
             addActionRow(listOf(
-                compactActionButton("＋ Class") {
-                    currentCareerEntry?.let {
-                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, "", "add_class", null)
-                    }
-                },
                 compactActionButton("Rename class") {
                     val node = activeClass
                     if (node != null) currentCareerEntry?.let {
@@ -10024,11 +10078,6 @@ class MainActivity : Activity() {
                 }
             ))
             addActionRow(listOf(
-                compactActionButton("＋ Season / Variant") {
-                    currentCareerEntry?.let {
-                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "add_variant", null)
-                    }
-                },
                 compactActionButton("Rename variant") {
                     val node = activeVariant
                     if (node != null && activeVariantPath != selectedCareerClassPath) currentCareerEntry?.let {
