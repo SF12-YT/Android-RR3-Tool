@@ -1280,10 +1280,11 @@ internal class Rr3WorkshopPages(
         private var sectorCalloutNumber: Int = 0
         private var sectorCalloutDistance: Double = 0.0
         private var sectorCalloutValue: String? = null
-        private var previousSectorCalloutValue: String? = null
         private var sectorCalloutAlpha = 0f
         private var sectorTextCrossfade = 1f
+        private var sectorBraceOpenFraction = 1f
         private var sectorCalloutAnimator: ValueAnimator? = null
+        private var sectorBraceAnimator: ValueAnimator? = null
         private var sectorCalloutAnimationToken = 0
 
         private fun animateSectorValue(from: Float, to: Float, durationMs: Long, onEnd: (() -> Unit)? = null) {
@@ -1306,49 +1307,69 @@ internal class Rr3WorkshopPages(
             }
         }
 
+        private fun animateSectorBrace(from: Float, to: Float, durationMs: Long, onEnd: (() -> Unit)? = null) {
+            val token = sectorCalloutAnimationToken
+            sectorBraceAnimator?.cancel()
+            sectorBraceAnimator = ValueAnimator.ofFloat(from, to).apply {
+                duration = durationMs
+                addUpdateListener {
+                    sectorBraceOpenFraction = it.animatedValue as Float
+                    invalidate()
+                }
+                if (onEnd != null) {
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            if (token == sectorCalloutAnimationToken) onEnd()
+                        }
+                    })
+                }
+                start()
+            }
+        }
+
         fun showSectorCallout(number: Int, distanceMeters: Double) {
             sectorCalloutNumber = number.coerceIn(1, 3)
             sectorCalloutDistance = distanceMeters
             sectorCalloutValue = null
-            previousSectorCalloutValue = null
             sectorTextCrossfade = 1f
+            sectorBraceOpenFraction = 1f
+            sectorBraceAnimator?.cancel()
             sectorCalloutAlpha = 0f
             animateSectorValue(0f, 1f, 240L)
         }
 
         fun setSectorCalloutTime(value: String) {
             if (sectorCalloutNumber <= 0) return
-            previousSectorCalloutValue = sectorCalloutValue ?: "SECTOR $sectorCalloutNumber"
-            sectorCalloutValue = value
-            sectorTextCrossfade = 0f
             val token = ++sectorCalloutAnimationToken
             sectorCalloutAnimator?.cancel()
-            sectorCalloutAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 360L
-                addUpdateListener {
-                    sectorTextCrossfade = it.animatedValue as Float
-                    invalidate()
-                }
-                addListener(object : android.animation.AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: android.animation.Animator) {
-                        if (token != sectorCalloutAnimationToken) return
-                        previousSectorCalloutValue = null
-                        sectorTextCrossfade = 1f
+            sectorBraceAnimator?.cancel()
+            // Close the brace first. Change the label only once it has folded
+            // into its centre, then reopen around the completed sector time.
+            animateSectorBrace(sectorBraceOpenFraction, 0.04f, 180L) {
+                if (token != sectorCalloutAnimationToken) return@animateSectorBrace
+                sectorCalloutValue = value
+                sectorTextCrossfade = 0f
+                animateSectorBrace(0.04f, 1f, 220L)
+                val textAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 180L
+                    addUpdateListener {
+                        sectorTextCrossfade = it.animatedValue as Float
                         invalidate()
                     }
-                })
-                start()
+                }
+                textAnimator.start()
             }
         }
 
         fun hideSectorCallout() {
             if (sectorCalloutNumber <= 0) return
+            sectorBraceAnimator?.cancel()
             val startAlpha = sectorCalloutAlpha
             animateSectorValue(startAlpha, 0f, 1_000L) {
                 sectorCalloutNumber = 0
                 sectorCalloutValue = null
-                previousSectorCalloutValue = null
                 sectorTextCrossfade = 1f
+                sectorBraceOpenFraction = 1f
                 invalidate()
             }
         }
@@ -1356,12 +1377,14 @@ internal class Rr3WorkshopPages(
         fun clearSectorCallout() {
             sectorCalloutAnimationToken++
             sectorCalloutAnimator?.cancel()
+            sectorBraceAnimator?.cancel()
             sectorCalloutAnimator = null
+            sectorBraceAnimator = null
             sectorCalloutNumber = 0
             sectorCalloutValue = null
-            previousSectorCalloutValue = null
             sectorCalloutAlpha = 0f
             sectorTextCrossfade = 1f
+            sectorBraceOpenFraction = 1f
             invalidate()
         }
 
@@ -1434,7 +1457,8 @@ internal class Rr3WorkshopPages(
             val maxZ = points.maxOf { it.zMeters }
             val spanX = (maxX - minX).coerceAtLeast(1.0).toFloat()
             val spanZ = (maxZ - minZ).coerceAtLeast(1.0).toFloat()
-            val padding = dp(18).toFloat()
+            // Reserve a clear outer band for sector callouts, keeping them outside the circuit.
+            val padding = dp(44).toFloat()
             val scale = minOf(
                 (width - padding * 2f) / spanX,
                 (height - padding * 2f) / spanZ
@@ -1542,54 +1566,70 @@ internal class Rr3WorkshopPages(
                 val anchorX = sx(anchor)
                 val anchorY = sy(anchor)
                 val currentText = sectorCalloutValue ?: "SECTOR ${sectorCalloutNumber}"
-                val previousText = previousSectorCalloutValue
                 sectorTextPaint.textSize = dp(9).toFloat()
-                val currentWidth = sectorTextPaint.measureText(currentText)
-                val previousWidth = previousText?.let(sectorTextPaint::measureText) ?: 0f
-                val braceHalfWidth = maxOf(currentWidth, previousWidth) * 0.5f + dp(6)
+
+                // Keep the callout in the reserved band beyond the route's
+                // bounding rectangle. Align it with the sector's X position,
+                // and choose the upper or lower outside edge from its location.
+                val trackTop = top
+                val trackBottom = top + spanZ * scale
+                val trackCenterY = (trackTop + trackBottom) * 0.5f
+                val baseHalfWidth = sectorTextPaint.measureText(currentText) * 0.5f + dp(9)
                 val centerX = anchorX.coerceIn(
-                    dp(5).toFloat() + braceHalfWidth,
-                    (width - dp(5).toFloat() - braceHalfWidth).coerceAtLeast(dp(5).toFloat() + braceHalfWidth)
+                    left + baseHalfWidth + dp(2),
+                    (left + spanX * scale - baseHalfWidth - dp(2))
+                        .coerceAtLeast(left + baseHalfWidth + dp(2))
                 )
-                // The sector label sits directly above a small horizontal bottom
-                // brace. Its centre points towards the sector boundary marker.
-                val baseline = (anchorY - dp(22).toFloat())
-                    .coerceIn(dp(12).toFloat(), (height - dp(15)).toFloat())
+                val isAboveTrack = anchorY <= trackCenterY
+                val baseline = if (isAboveTrack) {
+                    trackTop - dp(22).toFloat()
+                } else {
+                    trackBottom + dp(31).toFloat()
+                }
+
+                // A real horizontal curly brace: two distinct lobes, shoulders,
+                // and a pinched centre rather than one shallow arc.
+                val open = sectorBraceOpenFraction.coerceIn(0.04f, 1f)
+                val braceHalfWidth = baseHalfWidth * open
+                val braceHeight = dp(9).toFloat() * open
                 val braceTop = baseline + dp(4).toFloat()
-                val braceBottom = baseline + dp(11).toFloat()
+                val braceMid = braceTop + braceHeight * 0.48f
+                val braceBottom = braceTop + braceHeight
                 val bracePath = Path().apply {
                     moveTo(centerX - braceHalfWidth, braceTop)
                     cubicTo(
                         centerX - braceHalfWidth * 0.72f, braceTop,
-                        centerX - braceHalfWidth * 0.42f, braceBottom,
+                        centerX - braceHalfWidth * 0.58f, braceMid,
+                        centerX - braceHalfWidth * 0.12f, braceMid
+                    )
+                    cubicTo(
+                        centerX - braceHalfWidth * 0.035f, braceMid,
+                        centerX - braceHalfWidth * 0.035f, braceBottom,
                         centerX, braceBottom
                     )
                     cubicTo(
-                        centerX + braceHalfWidth * 0.42f, braceBottom,
+                        centerX + braceHalfWidth * 0.035f, braceBottom,
+                        centerX + braceHalfWidth * 0.035f, braceMid,
+                        centerX + braceHalfWidth * 0.12f, braceMid
+                    )
+                    cubicTo(
+                        centerX + braceHalfWidth * 0.58f, braceMid,
                         centerX + braceHalfWidth * 0.72f, braceTop,
                         centerX + braceHalfWidth, braceTop
                     )
                 }
+
                 val originalTickAlpha = sectorTickPaint.alpha
                 val originalTextAlpha = sectorTextPaint.alpha
                 val visibilityAlpha = (255f * sectorCalloutAlpha).toInt().coerceIn(0, 255)
                 sectorTickPaint.alpha = visibilityAlpha
-                sectorTextPaint.alpha = visibilityAlpha
+                sectorTextPaint.alpha =
+                    (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
                 canvas.drawPath(bracePath, sectorTickPaint)
-                if (previousText != null && sectorTextCrossfade < 1f) {
-                    sectorTextPaint.alpha =
-                        (visibilityAlpha * (1f - sectorTextCrossfade)).toInt().coerceIn(0, 255)
-                    canvas.drawText(previousText, centerX, baseline, sectorTextPaint)
-                    sectorTextPaint.alpha =
-                        (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
-                } else {
-                    sectorTextPaint.alpha = visibilityAlpha
-                }
                 canvas.drawText(currentText, centerX, baseline, sectorTextPaint)
                 sectorTickPaint.alpha = originalTickAlpha
                 sectorTextPaint.alpha = originalTextAlpha
             }
-
             val first = points.first()
             canvas.drawCircle(sx(first), sy(first), dp(5).toFloat(), startPaint)
             canvas.drawText("START", sx(first) + dp(7), sy(first) - dp(7), labelPaint)
