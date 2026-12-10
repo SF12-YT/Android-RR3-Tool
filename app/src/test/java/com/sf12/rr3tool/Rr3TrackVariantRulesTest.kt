@@ -38,6 +38,15 @@ class Rr3TrackVariantRulesTest {
     }
 
     @Test
+    fun doesNotCollapseDifferentFoldersThatShareTheSameDisplayName() {
+        val items = listOf(
+            Variant("monza", "Monza GP Day", "Tracks/monza", "Day", "GP"),
+            Variant("monza-jr", "Monza GP Day", "Tracks/monza_jr", "Day", "GP")
+        )
+        assertEquals(listOf("monza", "monza-jr"), collapse(items).map { it.id })
+    }
+
+    @Test
     fun keepsOneAvailableTimeVariantAndPrefersDayWhenPresent() {
         val duskAndNight = listOf(
             Variant("night", "Spa Night", "Tracks/spa", "Night", ""),
