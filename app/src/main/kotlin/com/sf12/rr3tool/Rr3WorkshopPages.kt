@@ -1193,10 +1193,20 @@ internal class Rr3WorkshopPages(
         val candidates = splineEntries.mapNotNull { splineEntry ->
             val rawSpline = runCatching { readFile(splineEntry) }.getOrNull()
                 ?: return@mapNotNull null
-            val splineBytes = if (cleanPath(splineEntry.relativePath).endsWith(".nct")) {
-                NativeBridge.nativeUnwrapRr3Asset(splineEntry.relativePath, rawSpline) ?: rawSpline
-            } else rawSpline
-            val parsed = runCatching { Rr3TrackRouteParser.parseSpline(splineBytes) }.getOrNull()
+            val splinePath = cleanPath(splineEntry.relativePath)
+
+            fun parseStoredSpline(bytes: ByteArray, assetName: String): TrackRoutePath? {
+                val payload = NativeBridge.nativeUnwrapRr3Asset(assetName, bytes) ?: bytes
+                return runCatching { Rr3TrackRouteParser.parseSpline(payload) }.getOrNull()
+            }
+
+            // Some RR3 spline assets are stored without a .nct extension. Try
+            // their raw payload first; if it is not a valid spline, try the
+            // depot's RC4 transform and then unwrap an inner .bin container.
+            val parsed = parseStoredSpline(rawSpline, splinePath)
+                ?: NativeBridge.nativeTransformRr3Data(rawSpline.copyOf())?.let { transformed ->
+                    parseStoredSpline(transformed, splinePath.removeSuffix(".nct"))
+                }
                 ?: return@mapNotNull null
 
             val splineStem = Rr3TrackAssetPathRules.trackRouteAssetStem(
