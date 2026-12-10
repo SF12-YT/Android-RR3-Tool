@@ -22,7 +22,7 @@ internal object Rr3TrackVariantRules {
                 val baseName = Rr3EditorLogic.trackBaseName(
                     name(item), folder(item), time(item)
                 )
-                normalized(baseName) + "|" + normalized(layout(item))
+                normalized(folder(item)) + "|" + normalized(baseName) + "|" + normalized(layout(item))
             }
             .values
             .mapNotNull { group ->
