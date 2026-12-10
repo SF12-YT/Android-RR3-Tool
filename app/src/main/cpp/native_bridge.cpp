@@ -3659,6 +3659,31 @@ std::string rr3CareerUniqueTextKey(
     return key;
 }
 
+// Menu label keys normally need no generated numeric suffix. Only fall back
+// to an ID-derived key when the user's actual label already has a key in the
+// language table; this keeps generated menu labels from displaying a trailing
+// node index when a game build cannot resolve the newly-added text entry.
+std::string rr3CareerUniqueMenuTextKey(
+    const nfsnl::Rr3Texts& texts, const std::string& prefix,
+    const std::string& slug, int32_t id, int field = 0) {
+    std::string base = prefix + slug;
+    if (field) base += "_FIELD_" + std::to_string(field);
+    if (texts.keyLine.find(base) == texts.keyLine.end()) return base;
+
+    static const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (int attempt = 0; attempt < 10000; ++attempt) {
+        int value = std::max(0, id + attempt);
+        std::string suffix;
+        do {
+            suffix.insert(suffix.begin(), letters[value % 26]);
+            value = value / 26 - 1;
+        } while (value >= 0);
+        const std::string candidate = base + "_COPY_" + suffix;
+        if (texts.keyLine.find(candidate) == texts.keyLine.end()) return candidate;
+    }
+    return rr3CareerUniqueTextKey(texts, prefix, slug, id, field);
+}
+
 bool rr3CareerSetNodeLabels(
     nfsnl::Rr3GroupNode& node, nfsnl::Rr3Texts& texts,
     const std::string& name, const std::string& flavour,
@@ -3677,9 +3702,9 @@ bool rr3CareerSetNodeLabels(
         return false;
     }
     const std::string nameKey =
-        rr3CareerUniqueTextKey(texts, "STREAM_GROUP_", slug, id);
+        rr3CareerUniqueMenuTextKey(texts, "STREAM_GROUP_", slug, id);
     const std::string flavourKey =
-        rr3CareerUniqueTextKey(texts, "GAMETEXT_GROUP_FLAVOUR_TEXT_", slug, id);
+        rr3CareerUniqueMenuTextKey(texts, "GAMETEXT_GROUP_FLAVOUR_TEXT_", slug, id);
     node.base[0].s = nameKey;
     node.base[1].s = flavourKey;
     texts.set(nameKey, name);
@@ -3698,7 +3723,7 @@ void rr3CareerSetHubLabels(
     for (size_t i : {size_t(0), size_t(1), size_t(2), size_t(4)}) {
         const std::string& oldKey = hub.headerStrings[i];
         if (oldKey.rfind("GAMETEXT_", 0) != 0) continue;
-        const std::string key = rr3CareerUniqueTextKey(
+        const std::string key = rr3CareerUniqueMenuTextKey(
             texts, "GAMETEXT_RR3_HUB_", slug, id, static_cast<int>(i + 1));
         texts.set(key, i == 2 ? (flavour.empty() ? name : flavour) : name);
         hub.headerStrings[i] = key;
@@ -3706,18 +3731,21 @@ void rr3CareerSetHubLabels(
     node.type2 = rr3CareerHubWrite(hub);
 }
 
-void rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node) {
+bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
     node.children.clear();
     node.pages.clear();
-    if (node.type == 2 && !node.type2.empty()) {
+    if (node.type == 2) {
         Rr3CareerHubData hub;
-        if (rr3CareerHubRead(node.type2, hub)) {
-            hub.seriesId = -1;
-            for (auto& list : hub.seriesLists) list.clear();
-            hub.cards.clear();
-            node.type2 = rr3CareerHubWrite(hub);
+        if (node.type2.empty() || !rr3CareerHubRead(node.type2, hub)) {
+            why = "The season template has an unsupported hub record; its content was not copied.";
+            return false;
         }
+        hub.seriesId = -1;
+        for (auto& list : hub.seriesLists) list.clear();
+        hub.cards.clear();
+        node.type2 = rr3CareerHubWrite(hub);
     }
+    return true;
 }
 
 bool rr3CareerWritePackage(
@@ -3979,6 +4007,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         nfsnl::Rr3Texts texts;
         if (!texts.load(assets, read))
             return toJava(env, errorJson("Could not load the indexed Career language files."));
+        if (addVariant && pathParts.size() != 1)
+            return toJava(env, errorJson("Choose a class selection before adding a season/variant."));
+
         std::string report;
         if (addClass) {
             auto& roots = superGroup.groups;
@@ -3989,7 +4020,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             int32_t madeId = static_cast<int32_t>(roots.size());
             nfsnl::Rr3GroupNode added = *templateNode;
             added.type = 0;
-            rr3CareerClearNodeContent(added);
+            if (!rr3CareerClearNodeContent(added, why))
+                return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour, madeId, why))
                 return toJava(env, errorJson(why));
             roots.push_back(std::move(added));
@@ -3999,10 +4031,18 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(superGroup, pathParts);
             if (!parent)
                 return toJava(env, errorJson("The selected class or parent menu node no longer exists."));
-            const nfsnl::Rr3GroupNode* templateNode =
-                parent->children.empty() ? parent : &parent->children.front();
-            nfsnl::Rr3GroupNode added = *templateNode;
-            rr3CareerClearNodeContent(added);
+            if (pathParts.size() != 1)
+                return toJava(env, errorJson("A new season/variant must be added directly under a class, not inside another season."));
+            const auto templateIt = std::find_if(
+                parent->children.begin(), parent->children.end(),
+                [](const nfsnl::Rr3GroupNode& item) {
+                    return item.type == 2 && !item.type2.empty();
+                });
+            if (templateIt == parent->children.end())
+                return toJava(env, errorJson("This class has no supported season template to copy."));
+            nfsnl::Rr3GroupNode added = *templateIt;
+            if (!rr3CareerClearNodeContent(added, why))
+                return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
                 return toJava(env, errorJson(why));
