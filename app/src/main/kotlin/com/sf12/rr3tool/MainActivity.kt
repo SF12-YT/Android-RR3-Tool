@@ -1397,16 +1397,7 @@ class MainActivity : Activity() {
         )
         fullReindexButton = actionButton("Full Re-index") { indexGameDataFiles() }
         settingsCard.addView(fullReindexButton, matchWrap(top = 10))
-        settingsCard.addView(
-            actionButton("Choose depot folder with Android Files (rootless)") { chooseFolder(requestGameDataTree) },
-            matchWrap(top = 8)
-        )
-        settingsCard.addView(
-            text("Android Files / SAF uses a saved folder permission. Some operations that delete or replace files in place remain unavailable; exports are saved separately.",
-                11, UiPalette.textMuted),
-            matchWrap(top = 5)
-        )
-
+ 
         fun addCategoryHeader(category: String, description: String?, tools: List<String>) {
             val container = categoryPages.getValue(category)
             val titleRow = LinearLayout(this).apply {
@@ -1802,7 +1793,7 @@ class MainActivity : Activity() {
         setupPage.addView(text("Toolkit", 14, UiPalette.textMuted), matchWrap(top = 2))
         setupPage.addView(
             text(
-                "A quick setup. Root/Shizuku access the installed depot directly; Android Files grants rootless read access without copying the game files.",
+                "A quick setup. Connect Root or Shizuku to access the installed RR3 depot directly."
                 14, UiPalette.textMuted
             ),
             matchWrap(top = 5, bottom = 20)
@@ -1811,7 +1802,7 @@ class MainActivity : Activity() {
         detectCard.addView(text("STEP 1  ·  DETECT RR3 FILES", 12, UiPalette.accent, bold = true), matchWrap())
         detectCard.addView(
             text(
-                "Choose Root or Shizuku for direct access, or select Android/data (or an RR3 package/files folder) with Android Files. The rootless option keeps a saved document-tree permission and does not copy the depot.",
+                "Detect the installed RR3 depot using Root or Shizuku. Android Files folder selection is not supported."
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 7)
@@ -1824,15 +1815,10 @@ class MainActivity : Activity() {
             actionButton("Detect installed files with Shizuku") { locateShizukuGameDataFolder() },
             matchWrap(top = 8)
         )
-        detectCard.addView(
-            actionButton("Select RR3 folder with Android Files (no root)") { chooseFolder(requestGameDataTree) },
-            matchWrap(top = 8)
-        )
         val savedDepotDisplay = if (savedRootGameData.isNullOrBlank()) {
             "RR3 depot not detected yet."
         } else if ((preferences.getString("game_data_backend", "root") ?: "root") == "saf") {
-            runCatching { displayFolder(Uri.parse(savedRootGameData)) + " · Android Files (rootless)" }
-                .getOrDefault("Previously selected Android Files folder")
+            "Previously selected folder is no longer supported. Detect the depot with Root or Shizuku."
         } else {
             savedRootGameData
         }
@@ -2580,6 +2566,11 @@ class MainActivity : Activity() {
                 return
             }
         val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        if (backend != "root" && backend != "shizuku") {
+            setGameDataStatus("This app requires Root or Shizuku. Android Files folder access is no longer supported.")
+            setIndexButtonsEnabled(false)
+            return
+        }
         if (backend == "shizuku" && shizukuStorageService == null) {
             ensureShizukuStorageService { indexGameDataFiles() }
             return
