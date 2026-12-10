@@ -417,6 +417,8 @@ class MainActivity : Activity() {
     private val careerTrackFileDetailsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private var careerAvailableEventTypes: List<Int> = emptyList()
     private var careerPackageWriteInProgress = false
+    private var careerPackageRefreshPending = false
+    private var careerPackageProgressDialog: AlertDialog? = null
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
@@ -461,6 +463,12 @@ class MainActivity : Activity() {
     }
     private var selectedCareerDestinationIds: Pair<Int, Int>? = null
     private var selectedCareerDestinationLabel: String = ""
+    private var selectedCareerCategoryName: String = ""
+    private var selectedCareerSuperGroupIndex: Int = -1
+    private var selectedCareerClassPath: String = "0"
+    private var selectedCareerVariantPath: String = ""
+    private var selectedCareerSeriesId: Int = -1
+    private var selectedCareerTierId: Int = -1
     private lateinit var carEditorVehicleSearch: EditText
     private lateinit var trackIndexedSearch: EditText
     private lateinit var saveFieldsContainer: LinearLayout
@@ -8749,6 +8757,120 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun showCareerPackageProgress(message: String) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        content.addView(ProgressBar(this).apply { isIndeterminate = true }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        content.addView(
+            text(message, 12, UiPalette.text, bold = false),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(14)
+            }
+        )
+        careerPackageProgressDialog?.dismiss()
+        careerPackageProgressDialog = AlertDialog.Builder(this)
+            .setTitle("Updating RR3 Career")
+            .setView(content)
+            .setCancelable(false)
+            .create()
+            .also {
+                it.setCanceledOnTouchOutside(false)
+                it.show()
+            }
+    }
+
+    private fun hideCareerPackageProgress() {
+        careerPackageProgressDialog?.dismiss()
+        careerPackageProgressDialog = null
+    }
+
+    private fun runCareerPackageOperation(
+        entry: GameDataFile,
+        packageLabel: String,
+        progressMessage: String,
+        operation: (String, Array<String>, String) -> String,
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        if (careerPackageWriteInProgress) {
+            careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
+            return
+        }
+        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        if (!path.endsWith("data/events.dat.nct")) {
+            careerInspectorStatus.text = "Career editing requires the indexed data/events.dat.nct file."
+            return
+        }
+        careerPackageWriteInProgress = true
+        careerPackageRefreshPending = false
+        showCareerPackageProgress(progressMessage)
+        careerInspectorStatus.text = progressMessage
+        logRr3("events", "$packageLabel · \${entry.relativePath}")
+        Rr3BackgroundExecutor.execute {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-career-package-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-career-package-assets", true, false)
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
+                val result = JSONObject(
+                    operation(workspaceDir.absolutePath, staged.second, output.absolutePath)
+                )
+                if (!result.optBoolean("ok")) {
+                    throw IllegalStateException(result.optString("error", "The RR3 Career edit failed."))
+                }
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(output, packageLabel, expected)
+                val report = result.optString("report").ifBlank { "Career data updated." }
+                logRr3("events", "$report · verified \${written.size} depot file(s)")
+                careerPackageRefreshPending = true
+                runOnUiThread {
+                    afterBuild(result)
+                    careerInspectorStatus.text = "$report\nVerified \${written.size} depot file(s). Reloading the selected Career page…"
+                    val refreshedEntry = indexedGameFiles.firstOrNull {
+                        it.relativePath.equals(entry.relativePath, true)
+                    }
+                    if (refreshedEntry != null) {
+                        inspectCareerGameFile(refreshedEntry, forceReload = true)
+                    } else {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                        careerInspectorStatus.text = "$report\nVerified \${written.size} depot file(s). Re-index the depot to reload Career data."
+                    }
+                }
+            } catch (error: Exception) {
+                logRr3("events", "$packageLabel failed", error)
+                runOnUiThread {
+                    careerPackageRefreshPending = false
+                    careerPackageWriteInProgress = false
+                    hideCareerPackageProgress()
+                    careerInspectorStatus.text = error.message ?: "Could not update RR3 Career data."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    careerPackageRefreshPending = false
+                    careerPackageWriteInProgress = false
+                    hideCareerPackageProgress()
+                    careerInspectorStatus.text =
+                        "Android ran out of memory while preparing this Career edit. No depot files were deliberately modified."
+                }
+            } finally {
+                workspace?.deleteRecursively()
+                output.deleteRecursively()
+                runOnUiThread {
+                    if (!careerPackageRefreshPending) {
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                    }
+                }
+            }
+        }
+    }
+
     private fun runCareerEventPackage(
         entry: GameDataFile,
         seriesId: Int,
@@ -8760,83 +8882,90 @@ class MainActivity : Activity() {
         fame: Int,
         reward: Int
     ) {
-        if (careerPackageWriteInProgress) {
-            careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
-            return
+        runCareerPackageOperation(
+            entry,
+            "Career Event Editor",
+            if (eventId >= 0 && track.isBlank()) "Removing event $eventId and verifying events.dat…"
+            else if (eventId >= 0) "Updating event $eventId and verifying events.dat…"
+            else "Adding event to tier $tierId and verifying events.dat…"
+        ) { root, assets, output ->
+            NativeBridge.nativeEditRr3CareerEventPackage(
+                root, assets, seriesId, tierId, eventId, eventType,
+                track, laps, fame, reward, output
+            )
         }
-        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-        if (!path.endsWith("data/events.dat.nct")) {
-            careerInspectorStatus.text = "Career event editing requires the indexed data/events.dat.nct file."
-            return
-        }
-        careerPackageWriteInProgress = true
-        logRr3(
-            "events",
-            "Applying " + (if (eventId >= 0 && track.isBlank()) "remove" else if (eventId >= 0) "modify" else "add") +
-                " event · series=$seriesId tier=$tierId event=$eventId type=$eventType track=" +
-                track.ifBlank { "(removed)" }
+    }
+
+    private fun runCareerTierPackage(
+        entry: GameDataFile,
+        seriesId: Int,
+        tierId: Int,
+        templateTierId: Int,
+        operation: String,
+        name: String = "",
+        display: String = "",
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Tier Editor",
+            when (operation) {
+                "add" -> "Creating the tier from its template and verifying events.dat…"
+                "rename" -> "Updating tier labels and verifying the language tables…"
+                else -> "Removing the tier and verifying the remaining tier references…"
+            },
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerTierPackage(
+                    root, assets, seriesId, tierId, templateTierId,
+                    operation, name, display, output
+                )
+            },
+            afterBuild
         )
-        careerInspectorStatus.text = when {
-            eventId >= 0 && track.isBlank() -> "Preparing to remove event $eventId…"
-            eventId >= 0 -> "Preparing changes to event $eventId…"
-            else -> "Preparing the new event for tier $tierId…"
-        }
-        Rr3BackgroundExecutor.execute {
-            var workspace: File? = null
-            val output = newCacheFile("rr3-career-event-output")
-            try {
-                val staged = stageNativeAssetWorkspace("rr3-career-event-assets", true, false)
-                val workspaceDir = staged.first
-                workspace = workspaceDir
-                output.mkdirs()
-                val result = JSONObject(
-                    NativeBridge.nativeEditRr3CareerEventPackage(
-                        workspaceDir.absolutePath,
-                        staged.second,
-                        seriesId,
-                        tierId,
-                        eventId,
-                        eventType,
-                        track,
-                        laps,
-                        fame,
-                        reward,
-                        output.absolutePath
-                    )
+    }
+
+    private fun runCareerMenuNodePackage(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        operation: String,
+        name: String = "",
+        flavour: String = "",
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Menu Editor",
+            when (operation) {
+                "add_class" -> "Adding the class selection and updating its language keys…"
+                "add_variant" -> "Adding the season/variant and preserving the hub structure…"
+                "remove_class", "remove_variant" -> "Removing the menu selection and verifying linked records…"
+                else -> "Updating the menu selection and language keys…"
+            },
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerMenuNodePackage(
+                    root, assets, superGroupIndex, nodePath, operation,
+                    name, flavour, output
                 )
-                if (!result.optBoolean("ok")) {
-                    throw IllegalStateException(result.optString("error", "The RR3 Career event editor failed."))
-                }
-                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
-                val written = writeDepotPackageFromDirectory(
-                    output,
-                    "Career Event Editor",
-                    expected
-                )
-                logRr3("events", result.optString("report").ifBlank { "Career event package written" } +
-                    " · verified " + written.size + " depot file(s)")
-                runOnUiThread {
-                    careerInspectorStatus.text =
-                        result.optString("report").ifBlank { "Career event updated." } +
-                            "\nVerified ${written.size} depot file(s)."
-                    indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }
-                        ?.let { inspectCareerGameFile(it, forceReload = true) }
-                }
-            } catch (error: Exception) {
-                logRr3("events", "Career event edit failed", error)
-                runOnUiThread {
-                    careerInspectorStatus.text = error.message ?: "Could not update the Career event."
-                }
-            } catch (error: OutOfMemoryError) {
-                runOnUiThread {
-                    careerInspectorStatus.text =
-                        "Android ran out of memory while preparing the event edit. No depot files were deliberately modified."
-                }
-            } finally {
-                workspace?.deleteRecursively()
-                output.deleteRecursively()
-                runOnUiThread { careerPackageWriteInProgress = false }
-            }
+            },
+            afterBuild
+        )
+    }
+
+    private fun runCareerSeriesLinkPackage(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        seriesId: Int
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Menu Editor",
+            "Linking series $seriesId to the selected class/season and verifying events.dat…"
+        ) { root, assets, output ->
+            NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
+                root, assets, superGroupIndex, nodePath, seriesId, output
+            )
         }
     }
 
@@ -8848,62 +8977,18 @@ class MainActivity : Activity() {
         description: String,
         hideFromMenu: Boolean = false
     ) {
-        if (careerPackageWriteInProgress) {
-            careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
-            return
-        }
-        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
-        if (!path.endsWith("data/events.dat.nct")) {
-            careerInspectorStatus.text = "Career name editing requires the indexed data/events.dat.nct file."
-            return
-        }
-        careerPackageWriteInProgress = true
-        careerInspectorStatus.text = if (hideFromMenu) "Removing the series from standard Career pages…" else
-            "Preparing events.dat and the localized name files…"
-        Rr3BackgroundExecutor.execute {
-            var workspace: File? = null
-            val output = newCacheFile("rr3-series-output")
-            try {
-                val staged = stageNativeAssetWorkspace("rr3-series-assets", true, false)
-                val workspaceDir = staged.first
-                workspace = workspaceDir
-                output.mkdirs()
-                val result = JSONObject(
-                    if (hideFromMenu) {
-                        NativeBridge.nativeHideRr3SeriesPackage(
-                            workspaceDir.absolutePath, staged.second, seriesId, output.absolutePath
-                        )
-                    } else {
-                        NativeBridge.nativeBuildRr3SeriesPackage(
-                            workspaceDir.absolutePath, staged.second, seriesId, templateId,
-                            title, description, output.absolutePath
-                        )
-                    }
+        runCareerPackageOperation(
+            entry,
+            if (hideFromMenu) "Career Menu Editor" else "Career Name Editor",
+            if (hideFromMenu) "Removing the series from menu pages and verifying events.dat…"
+            else "Updating the series and localized names, then verifying the package…"
+        ) { root, assets, output ->
+            if (hideFromMenu) {
+                NativeBridge.nativeHideRr3SeriesPackage(root, assets, seriesId, output)
+            } else {
+                NativeBridge.nativeBuildRr3SeriesPackage(
+                    root, assets, seriesId, templateId, title, description, output
                 )
-                if (!result.optBoolean("ok")) {
-                    throw IllegalStateException(result.optString("error", "The RR3 career-name operation failed."))
-                }
-                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
-                val written = writeDepotPackageFromDirectory(
-                    output,
-                    if (hideFromMenu) "Career Menu Editor" else "Career Name Editor",
-                    expected
-                )
-                runOnUiThread {
-                    careerInspectorStatus.text =
-                        result.optString("report").ifBlank { "Career names updated." } +
-                            "\nVerified ${written.size} depot file(s)."
-                    indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }
-                        ?.let { inspectCareerGameFile(it, forceReload = true) }
-                }
-            } catch (error: Exception) {
-                runOnUiThread { careerInspectorStatus.text = error.message ?: "Could not update the Career names." }
-            } catch (error: OutOfMemoryError) {
-                runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while preparing the Career edit. The depot was not deliberately modified." }
-            } finally {
-                workspace?.deleteRecursively()
-                output.deleteRecursively()
-                runOnUiThread { careerPackageWriteInProgress = false }
             }
         }
     }
