@@ -8956,17 +8956,20 @@ class MainActivity : Activity() {
         entry: GameDataFile,
         superGroupIndex: Int,
         nodePath: String,
-        seriesId: Int
+        seriesId: Int,
+        afterBuild: (JSONObject) -> Unit = {}
     ) {
         runCareerPackageOperation(
             entry,
             "Career Menu Editor",
-            "Linking series $seriesId to the selected class/season and verifying events.dat…"
-        ) { root, assets, output ->
-            NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
-                root, assets, superGroupIndex, nodePath, seriesId, output
-            )
-        }
+            "Linking series " + seriesId + " to the selected class/season and verifying events.dat…",
+            { root, assets, output ->
+                NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
+                    root, assets, superGroupIndex, nodePath, seriesId, output
+                )
+            },
+            afterBuild
+        )
     }
 
     private fun runCareerSeriesPackage(
@@ -9996,6 +9999,140 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showCareerMenuNodeDialog(entry: GameDataFile, superGroupIndex: Int, nodePath: String, operation: String, node: JSONObject?) {
+        val isRename = operation.startsWith("rename")
+        val nameInput = editBox("Selection name", if (isRename) node?.optString("nameText").orEmpty() else "", numeric = false)
+        val flavourInput = editBox("Optional description", if (isRename) node?.optString("flavourText").orEmpty() else "", numeric = false)
+        val kind = if (operation.contains("variant")) "season / variant" else "class selection"
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(text(if (operation == "add_class") "A new class copies an existing class structure. Its menu records are independent." else if (operation == "add_variant") "A new season/variant copies the selected node's RR3 structure. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(nameInput, matchWrap(bottom = 9))
+            addView(text("DESCRIPTION / FLAVOUR", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(flavourInput, matchWrap())
+        }
+        val title = when (operation) { "add_class" -> "Add class selection"; "add_variant" -> "Add season / variant"; else -> "Rename " + kind }
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(body).setNegativeButton("Cancel", null).setPositiveButton(if (isRename) "Save changes" else "Add", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val flavour = flavourInput.text.toString().trim()
+                when {
+                    name.isBlank() -> careerInspectorStatus.text = "Enter a name for this " + kind + "."
+                    name.length > 128 -> careerInspectorStatus.text = "The name must be 128 characters or fewer."
+                    flavour.length > 256 -> careerInspectorStatus.text = "The description must be 256 characters or fewer."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerMenuNodePackage(entry, superGroupIndex, nodePath, operation, name, flavour) { result ->
+                            val madeIndex = result.optInt("id", -1)
+                            when (operation) {
+                                "add_class" -> if (madeIndex >= 0) {
+                                    selectedCareerClassPath = madeIndex.toString()
+                                    selectedCareerVariantPath = selectedCareerClassPath
+                                    selectedCareerSeriesId = -1
+                                    selectedCareerTierId = -1
+                                    selectedCareerDestinationIds = null
+                                }
+                                "add_variant" -> if (madeIndex >= 0) {
+                                    selectedCareerVariantPath = nodePath + "/" + madeIndex
+                                    selectedCareerSeriesId = -1
+                                    selectedCareerTierId = -1
+                                    selectedCareerDestinationIds = null
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmRemoveCareerMenuNode(entry: GameDataFile, superGroupIndex: Int, nodePath: String, kind: String, node: JSONObject) {
+        val displayName = Rr3EditorLogic.cleanCareerMenuLabel(node.optString("nameText").ifBlank { node.optString("nameKey") }, "auto")
+        val operation = if (kind == "class") "remove_class" else "remove_variant"
+        AlertDialog.Builder(this).setTitle("Remove " + displayName + "?")
+            .setMessage("This removes the " + kind + " selection from the Career menu. Its linked series, tiers and events remain in events.dat. Any nested season/variant selections beneath it are removed as menu entries too.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove selection") { _, _ ->
+                runCareerMenuNodePackage(entry, superGroupIndex, nodePath, operation) {
+                    if (kind == "class") { selectedCareerClassPath = "0"; selectedCareerVariantPath = "0" }
+                    else selectedCareerVariantPath = selectedCareerClassPath
+                    selectedCareerSeriesId = -1
+                    selectedCareerTierId = -1
+                    selectedCareerDestinationIds = null
+                    selectedCareerDestinationLabel = ""
+                }
+            }.show()
+    }
+
+    private fun showCareerLinkSeriesDialog(entry: GameDataFile, superGroupIndex: Int, nodePath: String, options: List<JSONObject>) {
+        if (options.isEmpty()) { careerInspectorStatus.text = "There are no series available to link."; return }
+        showSearchableChoiceDialog(
+            "Link a series", "Search series name, description or ID", options,
+            { it.optString("displayTitle").ifBlank { it.optString("titleText").ifBlank { it.optString("titleKey") } } + " · ID " + it.optInt("id") },
+            { item -> listOf(item.optString("titleText"), item.optString("titleKey"), item.optString("descriptionText"), item.optString("descriptionKey"), item.optInt("id").toString()) }
+        ) { selected ->
+            val id = selected.optInt("id", -1)
+            if (id >= 0) runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, id) {
+                selectedCareerSeriesId = id
+                selectedCareerTierId = -1
+                selectedCareerDestinationIds = null
+            }
+        }
+    }
+
+    private fun showCareerTierDialog(entry: GameDataFile, seriesId: Int, tierId: Int, operation: String, initialName: String, initialDisplay: String = "") {
+        val add = operation == "add"
+        val nameInput = editBox("Tier name", if (add) "" else initialName, numeric = false)
+        val displayInput = editBox("Tier display title (optional)", if (add) "" else initialDisplay, numeric = false)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(text(if (add) "The new tier copies this tier's RR3 event and allowed-car structure, then receives a new ID and position." else "Only the tier's localized labels change. Its events, allowed cars and series reference are preserved.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(nameInput, matchWrap(bottom = 9))
+            addView(text("DISPLAY TITLE", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(displayInput, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(if (add) "Add tier" else "Rename tier").setView(body).setNegativeButton("Cancel", null).setPositiveButton(if (add) "Create tier" else "Save changes", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val display = displayInput.text.toString().trim().ifBlank { name }
+                when {
+                    name.isBlank() -> careerInspectorStatus.text = "Enter a name for this tier."
+                    name.length > 128 || display.length > 128 -> careerInspectorStatus.text = "Tier labels must be 128 characters or fewer."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerTierPackage(entry, seriesId, if (add) -1 else tierId, if (add) tierId else -1, operation, name, display) { result ->
+                            selectedCareerSeriesId = seriesId
+                            selectedCareerTierId = if (add) result.optInt("id", -1) else tierId
+                            selectedCareerDestinationIds = selectedCareerTierId.takeIf { it >= 0 }?.let { seriesId to it }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmRemoveCareerTier(seriesId: Int, tierId: Int, displayName: String) {
+        val entry = currentCareerEntry ?: return
+        AlertDialog.Builder(this).setTitle("Remove " + displayName.ifBlank { "tier " + tierId } + "?")
+            .setMessage("This permanently removes the tier record and its event configurations from events.dat. The series must retain at least one tier. This cannot be undone from the editor.")
+            .setNegativeButton("Keep tier", null)
+            .setPositiveButton("Remove tier") { _, _ ->
+                runCareerTierPackage(entry, seriesId, tierId, -1, "remove") {
+                    selectedCareerSeriesId = seriesId
+                    selectedCareerTierId = -1
+                    selectedCareerDestinationIds = null
+                    selectedCareerDestinationLabel = ""
+                }
+            }.show()
+    }
     private fun careerMenuSeriesReferences(node: JSONObject): List<Int> {
         val refs = mutableListOf<Int>()
         val pages = node.optJSONArray("pages")
