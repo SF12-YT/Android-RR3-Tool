@@ -27,6 +27,19 @@ class Rr3TrackAssetPathRulesTest {
 
     @Test
     fun recognisesRawAndWrappedRouteCompanionFiles() {
+        // Spa uses circuit-named files, not bare "spline" / "ai" filenames.
+        assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/spa.spline"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/spa.spline.bin.nct"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/spa.rr_ai"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/spa.rr_ai.bin.nct"))
+        assertEquals(
+            ".depot/tracks/spa/circuit/spa",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.spline.bin.nct")
+        )
+        assertEquals(
+            ".depot/tracks/spa/circuit/spa",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.rr_ai.bin.nct")
+        )
         assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/ai_spline.spline"))
         assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/ai_spline.spline.bin.nct"))
         assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai_spline.rr_ai"))
