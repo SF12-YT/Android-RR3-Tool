@@ -1603,7 +1603,6 @@ internal class Rr3WorkshopPages(
 
                 val centerX: Float
                 val centerY: Float
-                val textRotation: Float
                 val braceRotation: Float
                 val braceX: Float
                 val braceY: Float
@@ -1611,32 +1610,30 @@ internal class Rr3WorkshopPages(
                     0 -> {
                         centerX = clampAlongEdge(anchorX, trackLeft, trackRight)
                         centerY = trackTop - dp(19).toFloat()
-                        textRotation = 0f
-                        braceRotation = 90f
+                        // The brace's narrow centre must point inward, toward
+                        // the track. In screen coordinates that is -90° here.
+                        braceRotation = -90f
                         braceX = centerX
                         braceY = centerY + dp(8).toFloat()
                     }
                     1 -> {
                         centerX = clampAlongEdge(anchorX, trackLeft, trackRight)
                         centerY = trackBottom + dp(19).toFloat()
-                        textRotation = 0f
-                        braceRotation = -90f
+                        braceRotation = 90f
                         braceX = centerX
                         braceY = centerY + dp(8).toFloat()
                     }
                     2 -> {
                         centerX = trackLeft - dp(22).toFloat()
                         centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
-                        textRotation = -90f
-                        braceRotation = 0f
+                        braceRotation = 180f
                         braceX = centerX - dp(15).toFloat()
                         braceY = centerY
                     }
                     else -> {
                         centerX = trackRight + dp(22).toFloat()
                         centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
-                        textRotation = 90f
-                        braceRotation = 180f
+                        braceRotation = 0f
                         braceX = centerX - dp(15).toFloat()
                         braceY = centerY
                     }
@@ -1654,7 +1651,6 @@ internal class Rr3WorkshopPages(
                 // The anchor is independent of the displayed string width.
                 // Only the text changes during the crossfade, never its centre.
                 canvas.save()
-                if (textRotation != 0f) canvas.rotate(textRotation, centerX, centerY)
                 canvas.drawText(currentText, centerX, centerY + dp(4).toFloat(), sectorTextPaint)
                 canvas.restore()
 
@@ -2905,7 +2901,15 @@ internal class Rr3WorkshopPages(
                 return
             }
             Rr3BackgroundExecutor.execute {
-                val variants = runCatching { discoverTrackVariants(preset) }.getOrDefault(emptyList())
+                val variants = runCatching {
+                    Rr3TrackVariantRules.collapseTimeOfDayDuplicates(
+                        discoverTrackVariants(preset),
+                        name = { it.trackName },
+                        folder = { it.folder },
+                        time = { it.time },
+                        layout = { it.layout }
+                    )
+                }.getOrDefault(emptyList())
                 activity.runOnUiThread {
                     if (token != variantRequest) return@runOnUiThread
                     val selectedPreset = presets.getOrNull(trackSpinner.selectedItemPosition)
