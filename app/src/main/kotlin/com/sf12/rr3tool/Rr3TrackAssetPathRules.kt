@@ -52,7 +52,7 @@ internal object Rr3TrackAssetPathRules {
     fun isTrackAiAsset(relativePath: String): Boolean {
         if (!isTrackRouteAsset(relativePath)) return false
         val name = routeAssetName(relativePath)
-        return name.endsWith(".rr_ai") || name == "ai"
+        return name.endsWith(".rr_ai") || name.endsWith(".ai") || name == "ai"
     }
 
     /** Returns the matching stem shared by a spline and its AI companion. */
@@ -63,6 +63,7 @@ internal object Rr3TrackAssetPathRules {
         return when {
             name.endsWith(".spline") -> path.removeSuffix(".spline")
             name.endsWith(".rr_ai") -> path.removeSuffix(".rr_ai")
+            name.endsWith(".ai") -> path.removeSuffix(".ai")
             name == "spline" || name == "ai" -> path.substringBeforeLast('/', "")
                 .takeIf { it.isNotBlank() }
             else -> null
