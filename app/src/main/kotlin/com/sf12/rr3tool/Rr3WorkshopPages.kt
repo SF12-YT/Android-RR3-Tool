@@ -1203,7 +1203,9 @@ internal class Rr3WorkshopPages(
                 val unwrapNames = linkedSetOf(
                     assetName,
                     "$assetName.bin",
-                    assetName.removeSuffix(".spline") + ".bin"
+                    "$assetName.z",
+                    assetName.removeSuffix(".spline") + ".bin",
+                    assetName.removeSuffix(".spline") + ".z"
                 )
                 for (name in unwrapNames) {
                     val unwrapped = NativeBridge.nativeUnwrapRr3Asset(name, bytes)
@@ -1250,7 +1252,9 @@ internal class Rr3WorkshopPages(
                         val unwrapNames = linkedSetOf(
                             aiPath,
                             "$aiPath.bin",
-                            aiPath.removeSuffix(".rr_ai") + ".bin"
+                            "$aiPath.z",
+                            aiPath.removeSuffix(".rr_ai") + ".bin",
+                            aiPath.removeSuffix(".rr_ai") + ".z"
                         )
                         val payloads = ArrayList<ByteArray>(unwrapNames.size + 1)
                         payloads += candidate
