@@ -127,6 +127,38 @@ internal object NativeBridge {
         assetRoot: String, assetPaths: Array<String>, seriesId: Int, outputRoot: String
     ): String
 
+    external fun nativeEditRr3CareerTierPackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        seriesId: Int,
+        tierId: Int,
+        templateTierId: Int,
+        operation: String,
+        name: String,
+        display: String,
+        outputRoot: String
+    ): String
+
+    external fun nativeEditRr3CareerMenuNodePackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        superGroupIndex: Int,
+        nodePath: String,
+        operation: String,
+        name: String,
+        flavour: String,
+        outputRoot: String
+    ): String
+
+    external fun nativeLinkRr3CareerSeriesMenuPackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        superGroupIndex: Int,
+        nodePath: String,
+        seriesId: Int,
+        outputRoot: String
+    ): String
+
     /** Adds one event to a tier, or removes it by ID when eventId is non-negative. */
     external fun nativeEditRr3CareerEventPackage(
         assetRoot: String,
