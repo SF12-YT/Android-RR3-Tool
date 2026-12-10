@@ -9262,16 +9262,31 @@ class MainActivity : Activity() {
                     loadedCareerAutoLoadKey = careerAutoLoadKey(entry)
                     careerInspectorStatus.text = "Loaded ${entry.relativePath} (${size} bytes). English names resolved for ${resolvedSeries}/${totalSeries} series and ${resolvedTiers}/${totalTiers} tiers; remaining keys use readable fallbacks."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
+                    if (careerPackageRefreshPending) {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     loadingCareerIndexPath = null
                     careerInspectorStatus.text = e.message ?: "Could not load this career file."
+                    if (careerPackageRefreshPending) {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                    }
                 }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread {
                     loadingCareerIndexPath = null
                     careerInspectorStatus.text = "Android ran out of memory while loading this career file."
+                    if (careerPackageRefreshPending) {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                    }
                 }
             } finally {
                 plainFile.delete()
