@@ -8973,6 +8973,23 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun runCareerDeleteSeriesPackage(entry: GameDataFile, seriesId: Int) {
+        runCareerPackageOperation(
+            entry,
+            "Career Series Deletion",
+            "Removing the series, its tiers and all menu references, then verifying events.dat…",
+            { root, assets, output ->
+                NativeBridge.nativeDeleteRr3CareerSeriesPackage(root, assets, seriesId, output)
+            },
+            {
+                selectedCareerSeriesId = -1
+                selectedCareerTierId = -1
+                selectedCareerDestinationIds = null
+                selectedCareerDestinationLabel = ""
+            }
+        )
+    }
+
     private fun runCareerSeriesPackage(
         entry: GameDataFile,
         seriesId: Int,
@@ -9091,6 +9108,28 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove from menu") { _, _ ->
                 runCareerSeriesPackage(entry, id, id, "", "", hideFromMenu = true)
+            }
+            .show()
+    }
+
+    private fun confirmDeleteCareerSeries(item: JSONObject) {
+        val entry = currentCareerEntry ?: return
+        val id = item.optInt("id", -1)
+        if (id < 0) return
+        val title = item.optString("displayTitle").ifBlank {
+            item.optString("titleText").ifBlank { "series " + id }
+        }
+        val tierCount = item.optInt("tiers")
+        val eventCount = item.optInt("events")
+        AlertDialog.Builder(this)
+            .setTitle("Delete " + title + "?")
+            .setMessage(
+                "This permanently deletes the series record, all of its tier/event records, and every class/season menu link to it. " +
+                    "The game-text entries are left harmlessly unused. This cannot be undone from the editor."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete series") { _, _ ->
+                runCareerDeleteSeriesPackage(entry, id)
             }
             .show()
     }
@@ -10476,6 +10515,10 @@ class MainActivity : Activity() {
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     )
                     card.addView(actions, matchWrap(top = 7))
+                    card.addView(
+                        compactActionButton("Delete series and all tiers") { confirmDeleteCareerSeries(item) },
+                        matchWrap(top = 5)
+                    )
                 }
             }
             if (matchingSeries.size > maxRowsPerGroup) {
