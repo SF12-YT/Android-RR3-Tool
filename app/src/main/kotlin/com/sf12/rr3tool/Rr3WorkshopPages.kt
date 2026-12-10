@@ -6,6 +6,8 @@ import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
 import android.content.DialogInterface
+import android.content.ContentValues
+import android.provider.MediaStore
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -114,6 +116,41 @@ internal class Rr3WorkshopPages(
         return true
     }
 
+    /** Saves a generated UV atlas into the user's public Pictures collection. */
+    private fun saveUvAtlasToPictures(png: ByteArray, modelName: String): String {
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            throw IllegalStateException("Saving UV atlases to Pictures requires Android 10 or newer.")
+        }
+        val cleanBase = modelName.substringAfterLast('/')
+            .substringBeforeLast('.')
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .trim('_', '.', '-')
+            .take(64)
+            .ifBlank { "RR3_M3G" }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val fileName = cleanBase + "_UV_" + stamp + ".png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/RR3 Tool")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = activity.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Android could not create the UV atlas in Pictures/RR3 Tool.")
+        try {
+            resolver.openOutputStream(uri, "w")?.use { output -> output.write(png) }
+                ?: throw IllegalStateException("Android could not open the new UV atlas for writing.")
+            val published = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, published, null, null)
+            return "Pictures/RR3 Tool/" + fileName
+        } catch (error: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw error
+        }
+    }
     private fun chooseM3gImport() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -752,6 +789,7 @@ internal class Rr3WorkshopPages(
                         if (useUv) "The M3G was decoded, but no UV triangles could be rasterised into an atlas."
                         else "M3G was decoded, but the 3D preview renderer could not draw its meshes."
                     )
+                    val savedUvPath = if (useUv) saveUvAtlasToPictures(png, modelName) else null
                     val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
                         ?: throw IllegalStateException("The native renderer returned an unreadable PNG.")
                     activity.runOnUiThread {
@@ -775,6 +813,8 @@ internal class Rr3WorkshopPages(
                             } else {
                                 append("mesh UVs · ")
                                 append("1024 × 1024")
+                                append(" · saved to ")
+                                append(savedUvPath)
                             }
                         }
                     }
