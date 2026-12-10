@@ -8793,7 +8793,8 @@ class MainActivity : Activity() {
         packageLabel: String,
         progressMessage: String,
         operation: (String, Array<String>, String) -> String,
-        afterBuild: (JSONObject) -> Unit = {}
+        afterBuild: (JSONObject) -> Unit = {},
+        afterRefresh: () -> Unit = {}
     ) {
         if (careerPackageWriteInProgress) {
             careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
@@ -8806,6 +8807,7 @@ class MainActivity : Activity() {
         }
         careerPackageWriteInProgress = true
         careerPackageRefreshPending = false
+        afterCareerPackageRefresh = null
         showCareerPackageProgress(progressMessage)
         careerInspectorStatus.text = progressMessage
         logRr3("events", "$packageLabel · ${entry.relativePath}")
@@ -8830,6 +8832,7 @@ class MainActivity : Activity() {
                 careerPackageRefreshPending = true
                 runOnUiThread {
                     afterBuild(result)
+                    afterCareerPackageRefresh = afterRefresh
                     careerInspectorStatus.text = "$report\nVerified ${written.size} depot file(s). Reloading the selected Career page…"
                     val refreshedEntry = indexedGameFiles.firstOrNull {
                         it.relativePath.equals(entry.relativePath, true)
@@ -8837,6 +8840,7 @@ class MainActivity : Activity() {
                     if (refreshedEntry != null) {
                         inspectCareerGameFile(refreshedEntry, forceReload = true)
                     } else {
+                        afterCareerPackageRefresh = null
                         careerPackageRefreshPending = false
                         careerPackageWriteInProgress = false
                         hideCareerPackageProgress()
@@ -8997,7 +9001,9 @@ class MainActivity : Activity() {
         templateId: Int,
         title: String,
         description: String,
-        hideFromMenu: Boolean = false
+        hideFromMenu: Boolean = false,
+        afterBuild: (JSONObject) -> Unit = {},
+        afterRefresh: () -> Unit = {}
     ) {
         runCareerPackageOperation(
             entry,
@@ -9012,13 +9018,19 @@ class MainActivity : Activity() {
                         root, assets, seriesId, templateId, title, description, output
                     )
                 }
-            }
+            },
+            afterBuild,
+            afterRefresh
         )
     }
 
-    private fun showNewCareerSeriesDialog(series: org.json.JSONArray?) {
+    private fun showNewCareerSeriesDialog(
+        series: List<JSONObject>,
+        superGroupIndex: Int,
+        nodePath: String
+    ) {
         val entry = currentCareerEntry ?: return
-        val options = (0 until (series?.length() ?: 0)).mapNotNull { series?.optJSONObject(it) }
+        val options = series
         if (options.isEmpty()) {
             careerInspectorStatus.text = "No existing series are available to use as an event template."
             return
@@ -9067,7 +9079,29 @@ class MainActivity : Activity() {
                 if (template == null) { careerInspectorStatus.text = "Choose an event template first."; return@setOnClickListener }
                 if (name.isBlank()) { careerInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
                 dialog.dismiss()
-                runCareerSeriesPackage(entry, -1, template, name, desc)
+                var createdSeriesId = -1
+                runCareerSeriesPackage(
+                    entry, -1, template, name, desc,
+                    afterBuild = { result ->
+                        createdSeriesId = result.optInt("id", -1)
+                        if (createdSeriesId >= 0) {
+                            selectedCareerSeriesId = createdSeriesId
+                            selectedCareerTierId = -1
+                            selectedCareerDestinationIds = null
+                            selectedCareerDestinationLabel = ""
+                        }
+                    },
+                    afterRefresh = {
+                        if (createdSeriesId >= 0) {
+                            runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, createdSeriesId) {
+                                selectedCareerSeriesId = createdSeriesId
+                                selectedCareerTierId = -1
+                                selectedCareerDestinationIds = null
+                                selectedCareerDestinationLabel = ""
+                            }
+                        }
+                    }
+                )
             }
         }
         dialog.show()
@@ -9306,6 +9340,9 @@ class MainActivity : Activity() {
                         careerPackageRefreshPending = false
                         careerPackageWriteInProgress = false
                         hideCareerPackageProgress()
+                        val followUp = afterCareerPackageRefresh
+                        afterCareerPackageRefresh = null
+                        followUp?.invoke()
                     }
                 }
             } catch (e: Exception) {
@@ -9316,6 +9353,7 @@ class MainActivity : Activity() {
                         careerPackageRefreshPending = false
                         careerPackageWriteInProgress = false
                         hideCareerPackageProgress()
+                        afterCareerPackageRefresh = null
                     }
                 }
             } catch (e: OutOfMemoryError) {
@@ -9326,6 +9364,7 @@ class MainActivity : Activity() {
                         careerPackageRefreshPending = false
                         careerPackageWriteInProgress = false
                         hideCareerPackageProgress()
+                        afterCareerPackageRefresh = null
                     }
                 }
             } finally {
@@ -10471,12 +10510,6 @@ class MainActivity : Activity() {
         careerAvailableEventTypes = (0 until (eventTypePayload?.length() ?: 0))
             .mapNotNull { eventTypePayload?.optInt(it) }
             .distinct().sorted()
-        if (currentCareerEntry != null) {
-            careerDetailsContainer.addView(
-                actionButton("Add a series from an existing event template") { showNewCareerSeriesDialog(series) },
-                matchWrap(bottom = 10)
-            )
-        }
         careerDetailsContainer.addView(
             text(
                 if (currentCareerEntry != null) {
