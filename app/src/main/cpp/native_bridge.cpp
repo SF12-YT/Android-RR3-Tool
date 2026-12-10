@@ -4219,25 +4219,38 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             return identity;
         };
         auto meshLod = [](const nfsnl::Mesh& mesh) {
-            if (mesh.lod.compare(0, 3, "LOD") == 0) return mesh.lod;
-            const std::string& name = mesh.name;
-            if (name.compare(0, 4, "LOD_") == 0) {
-                const size_t separator = name.find('_', 4);
-                if (separator != std::string::npos) return name.substr(0, separator);
-            } else if (name.compare(0, 3, "LOD") == 0) {
-                const size_t separator = name.find('_', 3);
-                if (separator != std::string::npos) return name.substr(0, separator);
+            // JSR-184 mesh names are recovered from user parameters and may
+            // prefix the LOD token (for example A_LODA_EXT). Do not require
+            // the token to be at character zero or lose the A/B suffix.
+            std::string name = mesh.lod.empty() ? mesh.name : mesh.lod;
+            for (char& ch : name) {
+                if (ch >= 'a' && ch <= 'z')
+                    ch = static_cast<char>(ch - 'a' + 'A');
             }
-            return std::string();
+            const size_t at = name.find("LOD");
+            if (at == std::string::npos) return std::string();
+            size_t end = at + 3;
+            if (end < name.size() && (name[end] == '_' || name[end] == '-')) ++end;
+            const size_t tokenStart = end;
+            while (end < name.size() &&
+                   std::isalnum(static_cast<unsigned char>(name[end]))) ++end;
+            if (end == tokenStart) return std::string();
+            return name.substr(at, end - at);
+        };
+        auto isExteriorAtlasMesh = [&](const nfsnl::Mesh& mesh) {
+            const std::string identity = meshIdentity(mesh);
+            // Stock RR3 M3Gs commonly use *_MM_EXT; the A-body livery
+            // variant also appears as A_LODA_EXT / LOD_A_EXT.
+            return identity.find("_MM_EXT") != std::string::npos ||
+                   identity.find("LODA_EXT") != std::string::npos ||
+                   identity.find("LOD_A_EXT") != std::string::npos;
         };
 
         // RR3's exterior livery texture is the _mm_ext atlas. When the model
         // exposes those labels, omit misc/chassis/glass maps from the same UV
         // image. Other M3G files without material labels retain all valid meshes.
         const bool hasExteriorAtlasMeshes = std::any_of(
-            model.meshes.begin(), model.meshes.end(), [&](const nfsnl::Mesh& mesh) {
-                return meshIdentity(mesh).find("_MM_EXT") != std::string::npos;
-            });
+            model.meshes.begin(), model.meshes.end(), isExteriorAtlasMesh);
 
         std::string bestLod;
         for (const nfsnl::Mesh& mesh : model.meshes) {
