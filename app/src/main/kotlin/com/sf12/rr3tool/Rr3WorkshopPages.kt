@@ -1252,12 +1252,11 @@ internal class Rr3WorkshopPages(
                             "$aiPath.bin",
                             aiPath.removeSuffix(".rr_ai") + ".bin"
                         )
-                        val payloads = sequence {
-                            yield(candidate)
-                            for (name in unwrapNames) {
-                                NativeBridge.nativeUnwrapRr3Asset(name, candidate)?.let {
-                                    yield(it)
-                                }
+                        val payloads = ArrayList<ByteArray>(unwrapNames.size + 1)
+                        payloads += candidate
+                        for (name in unwrapNames) {
+                            NativeBridge.nativeUnwrapRr3Asset(name, candidate)?.let {
+                                payloads += it
                             }
                         }
                         for (payload in payloads) {
