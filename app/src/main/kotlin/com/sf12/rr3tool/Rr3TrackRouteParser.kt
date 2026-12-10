@@ -58,6 +58,32 @@ internal object Rr3TrackRouteParser {
     private const val DISTANCE_UNITS_PER_METRE = 256.0
     private const val MAX_SECTION_COUNT = 32
     private const val MAX_POINT_COUNT = 100_000
+    
+    /**
+     * Estimates driver throttle demand independently of vehicle acceleration.
+     * At the car's governed maximum speed, full throttle is still being held
+     * even though speed can no longer increase.
+     */
+    internal fun throttleDemandFraction(
+        longitudinalAcceleration: Double,
+        accelerationLimit: Double,
+        speedMps: Double,
+        maximumSpeedMps: Double
+    ): Double {
+        if (!longitudinalAcceleration.isFinite() || !speedMps.isFinite() ||
+            !maximumSpeedMps.isFinite() || maximumSpeedMps <= 0.0
+        ) return 0.0
+        if (longitudinalAcceleration < -0.15) return 0.0
+        val topSpeedTolerance = maxOf(0.5, maximumSpeedMps * 0.01)
+        if (speedMps >= maximumSpeedMps - topSpeedTolerance) return 1.0
+        if (longitudinalAcceleration > 0.15 && accelerationLimit.isFinite() &&
+            accelerationLimit > 1e-6
+        ) {
+            return (longitudinalAcceleration / accelerationLimit).coerceIn(0.0, 1.0)
+        }
+        return 0.0
+    }
+
 
     private data class RawSplinePoint(
         val x: Int,
@@ -346,9 +372,13 @@ internal object Rr3TrackRouteParser {
                 speeds[index] * speeds[index]) / (2.0 * distance)
             val accelerationLimit = maximumAccelerationAt(speeds[index], index)
             val brakingLimit = maximumBrakingAt(speeds[index], index)
-            val throttle = if (longitudinalAcceleration > 0.15 && accelerationLimit > 1e-6) {
-                (longitudinalAcceleration / accelerationLimit).coerceIn(0.0, 1.0)
-            } else 0.0
+            val maximumVehicleSpeedMps = accelerationCurve.last().first * 0.44704
+            val throttle = throttleDemandFraction(
+                longitudinalAcceleration,
+                accelerationLimit,
+                speeds[index],
+                maximumVehicleSpeedMps
+            )
             val brake = if (longitudinalAcceleration < -0.15 && brakingLimit > 1e-6) {
                 (-longitudinalAcceleration / brakingLimit).coerceIn(0.0, 1.0)
             } else 0.0
