@@ -3965,6 +3965,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         if (static_cast<size_t>(superGroupIndex) >= career.superGroups.size())
             return toJava(env, errorJson("The selected Career category no longer exists."));
         auto& superGroup = career.superGroups[static_cast<size_t>(superGroupIndex)];
+        int32_t madeId = -1;
         nfsnl::Rr3Texts texts;
         if (!texts.load(assets, read))
             return toJava(env, errorJson("Could not load the indexed Career language files."));
@@ -3982,6 +3983,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour, madeId, why))
                 return toJava(env, errorJson(why));
             roots.push_back(std::move(added));
+            madeId = static_cast<int32_t>(roots.size() - 1);
             report = "Added class selection \"" + name + "\" to " + superGroup.name + ".";
         } else if (addVariant) {
             nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(superGroup, pathParts);
@@ -3997,6 +3999,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             rr3CareerSetHubLabels(added, texts, name, flavour,
                                   static_cast<int32_t>(parent->children.size()));
             parent->children.push_back(std::move(added));
+            madeId = static_cast<int32_t>(parent->children.size() - 1);
             report = "Added season/variant \"" + name + "\" under " +
                 (parent->base.empty() ? superGroup.name : parent->base[0].s) + ".";
         } else {
@@ -4028,7 +4031,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                                    eventsPath, assetListPath, career,
                                    changedTexts, report, whyWrite))
             return toJava(env, errorJson(whyWrite.empty() ? "The Career menu package failed verification." : whyWrite));
-        return toJava(env, rr3NativePackageJson(2 + changedTexts.size(), report));
+        return toJava(env, rr3NativePackageJson(2 + changedTexts.size(), report, madeId));
     } catch (const std::bad_alloc&) {
         return toJava(env, errorJson("Android ran out of memory while editing Career menu selections. No depot files were changed."));
     } catch (const std::exception& error) {
