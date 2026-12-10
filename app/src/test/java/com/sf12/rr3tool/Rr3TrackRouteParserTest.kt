@@ -68,8 +68,12 @@ class Rr3TrackRouteParserTest {
         )
         assertNotNull(reducedSpeedLap)
         assertTrue(reducedSpeedLap!!.totalSeconds > lap.totalSeconds)
-        assertTrue(reducedSpeedLap.samples.maxOf { it.speedKmh } <
-            lap.samples.maxOf { it.speedKmh })
+        val reducedPeakSpeed = reducedSpeedLap.samples.maxOf { it.speedKmh }
+        val normalPeakSpeed = lap.samples.maxOf { it.speedKmh }
+        assertTrue(
+            "Speed limiter did not reduce peak speed: normal=$normalPeakSpeed km/h, reduced=$reducedPeakSpeed km/h",
+            reducedPeakSpeed < normalPeakSpeed
+        )
         assertTrue(lap.samples.all {
             it.speedKmh.isFinite() && it.speedKmh > 0.0 &&
                 it.throttleFraction in 0.0..1.0 &&
