@@ -159,6 +159,13 @@ internal object NativeBridge {
         outputRoot: String
     ): String
 
+    external fun nativeDeleteRr3CareerSeriesPackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        seriesId: Int,
+        outputRoot: String
+    ): String
+
     /** Adds one event to a tier, or removes it by ID when eventId is non-negative. */
     external fun nativeEditRr3CareerEventPackage(
         assetRoot: String,
