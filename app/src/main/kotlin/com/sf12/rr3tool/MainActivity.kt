@@ -8807,7 +8807,7 @@ class MainActivity : Activity() {
         careerPackageRefreshPending = false
         showCareerPackageProgress(progressMessage)
         careerInspectorStatus.text = progressMessage
-        logRr3("events", "$packageLabel · \${entry.relativePath}")
+        logRr3("events", "$packageLabel · ${entry.relativePath}")
         Rr3BackgroundExecutor.execute {
             var workspace: File? = null
             val output = newCacheFile("rr3-career-package-output")
@@ -8825,11 +8825,11 @@ class MainActivity : Activity() {
                 val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
                 val written = writeDepotPackageFromDirectory(output, packageLabel, expected)
                 val report = result.optString("report").ifBlank { "Career data updated." }
-                logRr3("events", "$report · verified \${written.size} depot file(s)")
+                logRr3("events", "$report · verified ${written.size} depot file(s)")
                 careerPackageRefreshPending = true
                 runOnUiThread {
                     afterBuild(result)
-                    careerInspectorStatus.text = "$report\nVerified \${written.size} depot file(s). Reloading the selected Career page…"
+                    careerInspectorStatus.text = "$report\nVerified ${written.size} depot file(s). Reloading the selected Career page…"
                     val refreshedEntry = indexedGameFiles.firstOrNull {
                         it.relativePath.equals(entry.relativePath, true)
                     }
@@ -8839,7 +8839,7 @@ class MainActivity : Activity() {
                         careerPackageRefreshPending = false
                         careerPackageWriteInProgress = false
                         hideCareerPackageProgress()
-                        careerInspectorStatus.text = "$report\nVerified \${written.size} depot file(s). Re-index the depot to reload Career data."
+                        careerInspectorStatus.text = "$report\nVerified ${written.size} depot file(s). Re-index the depot to reload Career data."
                     }
                 }
             } catch (error: Exception) {
@@ -9621,6 +9621,8 @@ class MainActivity : Activity() {
         seriesById: Map<Int, JSONObject>,
         tiersBySeriesId: Map<Int, List<JSONObject>>
     ) {
+        data class VariantOption(val label: String, val node: JSONObject, val path: String)
+
         val categories = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
         careerPathSelectorContainer.removeAllViews()
         if (categories.isEmpty()) {
@@ -9653,6 +9655,7 @@ class MainActivity : Activity() {
         fun setOptions(
             spinner: Spinner,
             labels: List<String>,
+            initialPosition: Int = 0,
             onSelected: (Int) -> Unit
         ) {
             spinner.adapter = object : ArrayAdapter<String>(
@@ -9689,7 +9692,9 @@ class MainActivity : Activity() {
                     styledRow(position, convertView, parent, true)
             }
             spinner.isEnabled = labels.isNotEmpty()
-            var ignoreFirstCallback = true
+            if (labels.isEmpty()) return
+            val safePosition = initialPosition.coerceIn(labels.indices)
+            spinner.setSelection(safePosition, false)
             spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
                 override fun onItemSelected(
@@ -9698,14 +9703,10 @@ class MainActivity : Activity() {
                     position: Int,
                     id: Long
                 ) {
-                    if (ignoreFirstCallback) {
-                        ignoreFirstCallback = false
-                        return
-                    }
                     if (position in labels.indices) onSelected(position)
                 }
             }
-            if (labels.isNotEmpty()) onSelected(0)
+            onSelected(safePosition)
         }
 
         fun nodeLabel(node: JSONObject, kind: String = "auto"): String =
@@ -9714,26 +9715,39 @@ class MainActivity : Activity() {
                 kind
             ).ifBlank { "Unnamed selection" }
 
-        fun collectVariantOptions(classNode: JSONObject): List<Pair<String, JSONObject>> {
-            val options = mutableListOf<Pair<String, JSONObject>>()
-            if (careerMenuSeriesItems(classNode, seriesById).isNotEmpty()) {
-                options.add("Direct series" to classNode)
-            }
-            fun visit(node: JSONObject, parentPath: List<String>) {
-                val path = parentPath + nodeLabel(node, "variant")
-                if (careerMenuSeriesItems(node, seriesById).isNotEmpty()) {
-                    options.add(path.joinToString("  ›  ") to node)
-                }
+        fun collectVariantOptions(classNode: JSONObject, classPath: String): List<VariantOption> {
+            val options = mutableListOf(VariantOption("Direct series", classNode, classPath))
+            fun visit(node: JSONObject, nodePath: String, parentLabels: List<String>) {
+                val pathLabels = parentLabels + nodeLabel(node, "variant")
+                options.add(VariantOption(pathLabels.joinToString("  ›  "), node, nodePath))
                 val children = node.optJSONArray("children")
                 for (index in 0 until (children?.length() ?: 0)) {
-                    children?.optJSONObject(index)?.let { visit(it, path) }
+                    val child = children?.optJSONObject(index) ?: continue
+                    visit(child, "$nodePath/$index", pathLabels)
                 }
             }
             val children = classNode.optJSONArray("children")
             for (index in 0 until (children?.length() ?: 0)) {
-                children?.optJSONObject(index)?.let { visit(it, emptyList()) }
+                val child = children?.optJSONObject(index) ?: continue
+                visit(child, "$classPath/$index", emptyList())
             }
             return options
+        }
+
+        fun addActionRow(buttons: List<TextView>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            buttons.forEachIndexed { index, button ->
+                row.addView(
+                    button,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (index > 0) marginStart = dp(5)
+                    }
+                )
+            }
+            careerPathSelectorContainer.addView(row, matchWrap(top = 5, bottom = 2))
         }
 
         val categorySpinner = addDropdown("Category")
@@ -9741,32 +9755,87 @@ class MainActivity : Activity() {
         val variantSpinner = addDropdown("Season / Variant")
         val seriesSpinner = addDropdown("Series")
         val tierSpinner = addDropdown("Tier")
-        val selectedTierContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val selectedTierContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         careerPathSelectorContainer.addView(selectedTierContainer, matchWrap(top = 8))
 
+        var activeClass: JSONObject? = null
+        var activeVariant: JSONObject? = null
+        var activeVariantPath = ""
+
         val categoryLabels = categories.map { it.optString("name").ifBlank { "Career" } }
-        setOptions(categorySpinner, categoryLabels) { categoryIndex ->
+        val savedCategoryIndex = selectedCareerSuperGroupIndex.takeIf {
+            it in categories.indices && categories[it].optString("name") == selectedCareerCategoryName
+        } ?: categories.indexOfFirst { it.optString("name") == selectedCareerCategoryName }
+            .takeIf { it >= 0 } ?: 0
+
+        setOptions(categorySpinner, categoryLabels, savedCategoryIndex) { categoryIndex ->
             val category = categories[categoryIndex]
+            val categoryName = category.optString("name")
+            if (selectedCareerCategoryName != categoryName || selectedCareerSuperGroupIndex != categoryIndex) {
+                selectedCareerClassPath = "0"
+                selectedCareerVariantPath = ""
+                selectedCareerSeriesId = -1
+                selectedCareerTierId = -1
+                selectedCareerDestinationIds = null
+                selectedCareerDestinationLabel = ""
+            }
+            selectedCareerCategoryName = categoryName
+            selectedCareerSuperGroupIndex = categoryIndex
             val groups = category.optJSONArray("groups")
             val classes = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optJSONObject(it) }
-            selectedCareerDestinationIds = null
-            selectedCareerDestinationLabel = ""
-            setOptions(classSpinner, classes.map { nodeLabel(it, "class") }) { classIndex ->
+            val classLabels = classes.map { nodeLabel(it, "class") }
+            val desiredClassIndex = selectedCareerClassPath.toIntOrNull()
+                ?.takeIf { it in classes.indices } ?: 0
+
+            setOptions(classSpinner, classLabels, desiredClassIndex) { classIndex ->
                 val selectedClass = classes[classIndex]
-                val variants = collectVariantOptions(selectedClass)
-                setOptions(variantSpinner, variants.map { it.first }) { variantIndex ->
-                    val selectedVariant = variants[variantIndex].second
+                val classPath = classIndex.toString()
+                if (selectedCareerClassPath != classPath) {
+                    selectedCareerVariantPath = classPath
+                    selectedCareerSeriesId = -1
+                    selectedCareerTierId = -1
+                    selectedCareerDestinationIds = null
+                    selectedCareerDestinationLabel = ""
+                }
+                selectedCareerClassPath = classPath
+                activeClass = selectedClass
+                val variants = collectVariantOptions(selectedClass, classPath)
+                val desiredVariantIndex = variants.indexOfFirst {
+                    it.path == selectedCareerVariantPath
+                }.takeIf { it >= 0 } ?: 0
+
+                setOptions(variantSpinner, variants.map { it.label }, desiredVariantIndex) { variantIndex ->
+                    val selectedVariantOption = variants[variantIndex]
+                    val selectedVariant = selectedVariantOption.node
+                    val variantPath = selectedVariantOption.path
+                    if (selectedCareerVariantPath != variantPath) {
+                        selectedCareerSeriesId = -1
+                        selectedCareerTierId = -1
+                        selectedCareerDestinationIds = null
+                        selectedCareerDestinationLabel = ""
+                    }
+                    selectedCareerVariantPath = variantPath
+                    activeVariant = selectedVariant
+                    activeVariantPath = variantPath
                     val seriesItems = careerMenuSeriesItems(selectedVariant, seriesById)
+                    val desiredSeriesIndex = seriesItems.indexOfFirst {
+                        it.first == selectedCareerSeriesId
+                    }.takeIf { it >= 0 } ?: 0
+
                     setOptions(seriesSpinner, seriesItems.map { (id, series) ->
                         series.optString("displayTitle")
                             .ifBlank { series.optString("titleText") }
                             .ifBlank { series.optString("titleKey") }
                             .ifBlank { "Series $id" }
-                    }) { seriesIndex ->
+                    }, desiredSeriesIndex) { seriesIndex ->
                         val (seriesId, _) = seriesItems[seriesIndex]
+                        if (selectedCareerSeriesId != seriesId) selectedCareerTierId = -1
+                        selectedCareerSeriesId = seriesId
                         val tiers = tiersBySeriesId[seriesId].orEmpty().sortedBy { it.optInt("index") }
+                        val desiredTierIndex = tiers.indexOfFirst {
+                            it.optInt("id", -1) == selectedCareerTierId
+                        }.takeIf { it >= 0 } ?: 0
+
                         setOptions(tierSpinner, tiers.map { tier ->
                             Rr3EditorLogic.formatCareerTierName(
                                 tier.optString("displayName").ifBlank {
@@ -9775,12 +9844,13 @@ class MainActivity : Activity() {
                                 tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
                                 tier.optInt("index")
                             )
-                        }) { tierIndex ->
+                        }, desiredTierIndex) { tierIndex ->
                             val tier = tiers[tierIndex]
                             val tierId = tier.optInt("id", -1)
+                            selectedCareerTierId = tierId
                             val categoryLabel = Rr3EditorLogic.cleanCareerMenuLabel(category.optString("name"), "auto")
                             val classLabel = nodeLabel(selectedClass, "class")
-                            val variantLabel = variants[variantIndex].first
+                            val variantLabel = selectedVariantOption.label
                             val seriesLabel = seriesItems[seriesIndex].second.optString("displayTitle")
                                 .ifBlank { seriesItems[seriesIndex].second.optString("titleText") }
                                 .ifBlank { seriesItems[seriesIndex].second.optString("titleKey") }
@@ -9802,15 +9872,12 @@ class MainActivity : Activity() {
                                 background = rounded(UiPalette.surface, dp(9).toFloat())
                             }
                             selectedTierContainer.addView(card, matchWrap())
-                            val seriesTitle = seriesItems[seriesIndex].second.optString("displayTitle")
-                                .ifBlank { seriesItems[seriesIndex].second.optString("titleText") }
-                                .ifBlank { "Series $seriesId" }
                             card.addView(
                                 text(selectedCareerDestinationLabel, 12, UiPalette.text, bold = true),
                                 matchWrap()
                             )
                             card.addView(
-                                text(tier.optInt("events").toString() + " event configuration(s)", 10, UiPalette.textSecondary),
+                                text("${tier.optInt("events")} event configuration(s)", 10, UiPalette.textSecondary),
                                 matchWrap(top = 3)
                             )
                             if (currentCareerEntry != null) {
@@ -9819,6 +9886,31 @@ class MainActivity : Activity() {
                                         showAddCareerEventDialog(seriesId, tierId)
                                     },
                                     matchWrap(top = 6)
+                                )
+                                card.addView(
+                                    compactActionButton("＋  Add tier from this template") {
+                                        showCareerTierDialog(
+                                            currentCareerEntry!!, seriesId, tierId, "add",
+                                            tier.optString("displayName").ifBlank { tier.optString("nameText") }
+                                        )
+                                    },
+                                    matchWrap(top = 5)
+                                )
+                                card.addView(
+                                    compactActionButton("Rename tier") {
+                                        showCareerTierDialog(
+                                            currentCareerEntry!!, seriesId, tierId, "rename",
+                                            tier.optString("displayName").ifBlank { tier.optString("nameText") },
+                                            tier.optString("displayTitle").ifBlank { tier.optString("displayText") }
+                                        )
+                                    },
+                                    matchWrap(top = 5)
+                                )
+                                card.addView(
+                                    compactActionButton("Remove tier") {
+                                        confirmRemoveCareerTier(seriesId, tierId, tier.optString("displayName"))
+                                    },
+                                    matchWrap(top = 5)
                                 )
                             }
                             lateinit var loadButton: TextView
@@ -9852,6 +9944,55 @@ class MainActivity : Activity() {
                 selectedTierContainer.removeAllViews()
                 careerInspectorStatus.text = "No class selections were found in this category."
             }
+        }
+
+        if (currentCareerEntry != null) {
+            addActionRow(listOf(
+                compactActionButton("＋ Class") {
+                    currentCareerEntry?.let {
+                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, "", "add_class", null)
+                    }
+                },
+                compactActionButton("Rename class") {
+                    val node = activeClass
+                    if (node != null) currentCareerEntry?.let {
+                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "rename_class", node)
+                    }
+                },
+                compactActionButton("Remove class") {
+                    val node = activeClass
+                    if (node != null) currentCareerEntry?.let {
+                        confirmRemoveCareerMenuNode(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "class", node)
+                    }
+                }
+            ))
+            addActionRow(listOf(
+                compactActionButton("＋ Season / Variant") {
+                    currentCareerEntry?.let {
+                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "add_variant", null)
+                    }
+                },
+                compactActionButton("Rename variant") {
+                    val node = activeVariant
+                    if (node != null && activeVariantPath != selectedCareerClassPath) currentCareerEntry?.let {
+                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, activeVariantPath, "rename_variant", node)
+                    } else careerInspectorStatus.text = "Choose a nested season/variant to rename."
+                },
+                compactActionButton("Remove variant") {
+                    val node = activeVariant
+                    if (node != null && activeVariantPath != selectedCareerClassPath) currentCareerEntry?.let {
+                        confirmRemoveCareerMenuNode(it, selectedCareerSuperGroupIndex, activeVariantPath, "season/variant", node)
+                    } else careerInspectorStatus.text = "Choose a nested season/variant to remove."
+                },
+                compactActionButton("Link existing series") {
+                    if (activeVariant != null) currentCareerEntry?.let {
+                        showCareerLinkSeriesDialog(
+                            it, selectedCareerSuperGroupIndex, activeVariantPath,
+                            seriesById.values.toList()
+                        )
+                    }
+                }
+            ))
         }
     }
 
