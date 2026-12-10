@@ -1587,6 +1587,7 @@ internal class Rr3WorkshopPages(
                     trackBottom + dp(31).toFloat()
                 }
 
+                // The callout remains in the outer map margin; it must never cover route geometry.
                 // A real horizontal curly brace: two distinct lobes, shoulders,
                 // and a pinched centre rather than one shallow arc.
                 val open = sectorBraceOpenFraction.coerceIn(0.04f, 1f)
