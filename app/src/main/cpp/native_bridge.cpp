@@ -4150,6 +4150,109 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeDeleteRr3CareerSeriesPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText,
+    jobjectArray assetPathsArray, jint seriesId, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    if (assetRoot.empty() || outputRoot.empty() || seriesId < 0)
+        return toJava(env, errorJson("The indexed assets, series ID or output folder is invalid."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::string eventsPath, assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string eventsSuffix = "data/events.dat.nct";
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= eventsSuffix.size() &&
+                lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0)
+                eventsPath = path;
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0)
+                assetListPath = path;
+        }
+        nfsnl::Bytes raw, plain;
+        if (eventsPath.empty() || !read(eventsPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+        nfsnl::Rr3Career career;
+        std::string why;
+        if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+            return toJava(env, errorJson("Could not parse events.dat: " + why));
+        const auto series = std::find_if(career.series.begin(), career.series.end(),
+            [&](const nfsnl::Rr3Series& item) { return item.id() == seriesId; });
+        if (series == career.series.end())
+            return toJava(env, errorJson("The selected Career series no longer exists."));
+
+        std::function<bool(nfsnl::Rr3GroupNode&)> removeLinks =
+            [&](nfsnl::Rr3GroupNode& node) -> bool {
+                bool changed = false;
+                for (auto& page : node.pages) {
+                    const size_t before = page.size();
+                    page.erase(std::remove(page.begin(), page.end(), static_cast<int32_t>(seriesId)), page.end());
+                    changed = changed || page.size() != before;
+                }
+                const size_t oldPageCount = node.pages.size();
+                node.pages.erase(std::remove_if(node.pages.begin(), node.pages.end(),
+                    [](const std::vector<int32_t>& page) { return page.empty(); }), node.pages.end());
+                changed = changed || node.pages.size() != oldPageCount;
+                if (node.type == 2 && !node.type2.empty()) {
+                    Rr3CareerHubData hub;
+                    if (!rr3CareerHubRead(node.type2, hub))
+                        throw std::runtime_error("A Career hub has an unsupported layout; no series records were deleted.");
+                    for (auto& list : hub.seriesLists) {
+                        const size_t before = list.size();
+                        list.erase(std::remove(list.begin(), list.end(), static_cast<int32_t>(seriesId)), list.end());
+                        changed = changed || list.size() != before;
+                    }
+                    const size_t beforeCards = hub.cards.size();
+                    hub.cards.erase(std::remove_if(hub.cards.begin(), hub.cards.end(),
+                        [&](const Rr3CareerHubCard& card) { return card.seriesId == seriesId; }), hub.cards.end());
+                    changed = changed || hub.cards.size() != beforeCards;
+                    if (changed) node.type2 = rr3CareerHubWrite(hub);
+                }
+                for (auto& child : node.children) changed = removeLinks(child) || changed;
+                return changed;
+            };
+
+        bool menuChanged = false;
+        for (auto& group : career.superGroups)
+            for (auto& node : group.groups)
+                menuChanged = removeLinks(node) || menuChanged;
+
+        const size_t oldTierCount = career.tiers.size();
+        career.tiers.erase(std::remove_if(career.tiers.begin(), career.tiers.end(),
+            [&](const nfsnl::Rr3Tier& tier) { return tier.seriesId() == seriesId; }), career.tiers.end());
+        const size_t removedTierCount = oldTierCount - career.tiers.size();
+        career.series.erase(std::remove_if(career.series.begin(), career.series.end(),
+            [&](const nfsnl::Rr3Series& item) { return item.id() == seriesId; }), career.series.end());
+
+        const std::string report =
+            "Deleted series " + std::to_string(seriesId) + ", " +
+            std::to_string(removedTierCount) + " tier record(s), and all menu links" +
+            (menuChanged ? "." : " (none were present).");
+        std::string whyWrite;
+        if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
+                                   eventsPath, assetListPath, career, {}, report, whyWrite))
+            return toJava(env, errorJson(whyWrite.empty() ? "The Career series deletion failed verification." : whyWrite));
+        return toJava(env, rr3NativePackageJson(2, report));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of memory while deleting the Career series. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not delete the Career series: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The Career series deletion failed unexpectedly."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerEventPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
     jint seriesId, jint tierId, jint eventId, jint eventType, jstring trackText,
