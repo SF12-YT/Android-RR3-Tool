@@ -1221,11 +1221,17 @@ internal class Rr3WorkshopPages(
             }
             val metadata = pairedAi?.let { aiEntry ->
                 runCatching {
-                    val decoded = NativeBridge.nativeDecodeRr3TrackAi(readFile(aiEntry))
-                        ?: return@runCatching null
-                    Rr3TrackRouteParser.parseAiMetadata(decoded)
+                    val rawAi = readFile(aiEntry)
+                    val decoded = NativeBridge.nativeDecodeRr3TrackAi(rawAi)
+                        ?: NativeBridge.nativeTransformRr3Data(rawAi.copyOf())?.let { transformed ->
+                            val aiPath = cleanPath(aiEntry.relativePath).removeSuffix(".nct")
+                            val payload = NativeBridge.nativeUnwrapRr3Asset(aiPath, transformed)
+                                ?: transformed
+                            NativeBridge.nativeDecodeRr3TrackAi(payload)
+                        }
+                    decoded?.let(Rr3TrackRouteParser::parseAiMetadata)
                 }.getOrNull()
-            }?.let { it }
+            }
 
             var score = if (exactFolderFiles.isNotEmpty() &&
                 isInSelectedFolder(splineEntry.relativePath)
