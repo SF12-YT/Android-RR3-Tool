@@ -8887,13 +8887,14 @@ class MainActivity : Activity() {
             "Career Event Editor",
             if (eventId >= 0 && track.isBlank()) "Removing event $eventId and verifying events.dat…"
             else if (eventId >= 0) "Updating event $eventId and verifying events.dat…"
-            else "Adding event to tier $tierId and verifying events.dat…"
-        ) { root, assets, output ->
-            NativeBridge.nativeEditRr3CareerEventPackage(
-                root, assets, seriesId, tierId, eventId, eventType,
-                track, laps, fame, reward, output
-            )
-        }
+            else "Adding event to tier $tierId and verifying events.dat…",
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerEventPackage(
+                    root, assets, seriesId, tierId, eventId, eventType,
+                    track, laps, fame, reward, output
+                )
+            }
+        )
     }
 
     private fun runCareerTierPackage(
@@ -8984,16 +8985,17 @@ class MainActivity : Activity() {
             entry,
             if (hideFromMenu) "Career Menu Editor" else "Career Name Editor",
             if (hideFromMenu) "Removing the series from menu pages and verifying events.dat…"
-            else "Updating the series and localized names, then verifying the package…"
-        ) { root, assets, output ->
-            if (hideFromMenu) {
-                NativeBridge.nativeHideRr3SeriesPackage(root, assets, seriesId, output)
-            } else {
-                NativeBridge.nativeBuildRr3SeriesPackage(
-                    root, assets, seriesId, templateId, title, description, output
-                )
+            else "Updating the series and localized names, then verifying the package…",
+            { root, assets, output ->
+                if (hideFromMenu) {
+                    NativeBridge.nativeHideRr3SeriesPackage(root, assets, seriesId, output)
+                } else {
+                    NativeBridge.nativeBuildRr3SeriesPackage(
+                        root, assets, seriesId, templateId, title, description, output
+                    )
+                }
             }
-        }
+        )
     }
 
     private fun showNewCareerSeriesDialog(series: org.json.JSONArray?) {
