@@ -308,8 +308,8 @@ internal object Rr3TrackRouteParser {
             val localGripLimit = if (radius.isFinite() && radius > 1e-4) {
                 sqrt(maximumGripAcceleration * radius * corneringUtilization)
             } else 120.0
-            (minOf(estimated * sqrt(corneringUtilization), localGripLimit) *
-                speedLimitFraction).coerceIn(0.05, 120.0)
+            minOf(estimated * sqrt(corneringUtilization), localGripLimit)
+                .coerceIn(0.05, 120.0)
         }
 
         // The friction-circle constraint shares the available tyre force
@@ -350,6 +350,14 @@ internal object Rr3TrackRouteParser {
                 )
                 if (speeds[index] > reachable) speeds[index] = reachable
             }
+        }
+
+        // Apply the selected replay speed scale after solving the complete
+        // cyclic acceleration/braking envelope. Scaling only the initial
+        // corner targets let a later forward pass build a higher peak speed
+        // on straights because reduced corner speed freed longitudinal grip.
+        for (index in speeds.indices) {
+            speeds[index] = (speeds[index] * speedLimitFraction).coerceAtLeast(0.05)
         }
 
         val samples = ArrayList<TrackTelemetrySample>(count)
