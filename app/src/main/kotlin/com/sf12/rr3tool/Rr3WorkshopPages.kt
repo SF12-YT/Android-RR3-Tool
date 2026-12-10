@@ -1196,15 +1196,33 @@ internal class Rr3WorkshopPages(
             val splinePath = cleanPath(splineEntry.relativePath)
 
             fun parseStoredSpline(bytes: ByteArray, assetName: String): TrackRoutePath? {
-                val payload = NativeBridge.nativeUnwrapRr3Asset(assetName, bytes) ?: bytes
-                return runCatching { Rr3TrackRouteParser.parseSpline(payload) }.getOrNull()
+                // RR3 normally unwraps .bin assets by extension. Spa's route
+                // is named spa.spline, but may still contain a .bin frame.
+                // Probe the original name and a synthetic .bin alias; the
+                // native reader validates the frame header before accepting it.
+                val unwrapNames = linkedSetOf(
+                    assetName,
+                    "$assetName.bin",
+                    assetName.removeSuffix(".spline") + ".bin"
+                )
+                for (name in unwrapNames) {
+                    val unwrapped = NativeBridge.nativeUnwrapRr3Asset(name, bytes)
+                    if (unwrapped != null) {
+                        val route = runCatching {
+                            Rr3TrackRouteParser.parseSpline(unwrapped)
+                        }.getOrNull()
+                        if (route != null) return route
+                    }
+                }
+                return runCatching { Rr3TrackRouteParser.parseSpline(bytes) }.getOrNull()
             }
 
-            // Some RR3 spline assets are stored without a .nct extension. Try
-            // their raw payload first; if it is not a valid spline, try the
-            // depot's RC4 transform and then unwrap an inner .bin container.
+            // RR3 route assets can be raw, NCT-transformed, or wrapped in an
+            // inner .bin container even when their visible name is .spline.
+            val transformedSpline =
+                NativeBridge.nativeTransformRr3Data(rawSpline.copyOf())
             val parsed = parseStoredSpline(rawSpline, splinePath)
-                ?: NativeBridge.nativeTransformRr3Data(rawSpline.copyOf())?.let { transformed ->
+                ?: transformedSpline?.let { transformed ->
                     parseStoredSpline(transformed, splinePath.removeSuffix(".nct"))
                 }
                 ?: return@mapNotNull null
@@ -1222,14 +1240,34 @@ internal class Rr3WorkshopPages(
             val metadata = pairedAi?.let { aiEntry ->
                 runCatching {
                     val rawAi = readFile(aiEntry)
-                    val decoded = NativeBridge.nativeDecodeRr3TrackAi(rawAi)
-                        ?: NativeBridge.nativeTransformRr3Data(rawAi.copyOf())?.let { transformed ->
-                            val aiPath = cleanPath(aiEntry.relativePath).removeSuffix(".nct")
-                            val payload = NativeBridge.nativeUnwrapRr3Asset(aiPath, transformed)
-                                ?: transformed
-                            NativeBridge.nativeDecodeRr3TrackAi(payload)
+                    val aiPath = cleanPath(aiEntry.relativePath).removeSuffix(".nct")
+                    val aiCandidates = listOfNotNull(
+                        rawAi,
+                        NativeBridge.nativeTransformRr3Data(rawAi.copyOf())
+                    )
+                    var parsedMetadata: TrackAiMetadata? = null
+                    loop@ for (candidate in aiCandidates) {
+                        val unwrapNames = linkedSetOf(
+                            aiPath,
+                            "$aiPath.bin",
+                            aiPath.removeSuffix(".rr_ai") + ".bin"
+                        )
+                        val payloads = sequence {
+                            yield(candidate)
+                            for (name in unwrapNames) {
+                                NativeBridge.nativeUnwrapRr3Asset(name, candidate)?.let {
+                                    yield(it)
+                                }
+                            }
                         }
-                    decoded?.let(Rr3TrackRouteParser::parseAiMetadata)
+                        for (payload in payloads) {
+                            val decoded = NativeBridge.nativeDecodeRr3TrackAi(payload)
+                                ?: continue
+                            parsedMetadata = Rr3TrackRouteParser.parseAiMetadata(decoded)
+                            if (parsedMetadata != null) break@loop
+                        }
+                    }
+                    parsedMetadata
                 }.getOrNull()
             }
 
@@ -1445,10 +1483,12 @@ internal class Rr3WorkshopPages(
         }
         private val sectorBraceGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.rgb(190, 195, 202)
-            textSize = dp(42).toFloat()
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            textSize = dp(34).toFloat()
+            // A normal serif glyph gives the brace a lighter stroke; the old
+            // bold 42dp glyph visually dominated the small sector labels.
+            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
-            setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
+            setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
         }
 
         init {
@@ -1646,7 +1686,7 @@ internal class Rr3WorkshopPages(
                     (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
                 sectorBraceGlyphPaint.alpha = visibilityAlpha
                 sectorBraceGlyphPaint.textSize =
-                    dp(42).toFloat() * sectorBraceOpenFraction.coerceIn(0.04f, 1f)
+                    dp(34).toFloat() * sectorBraceOpenFraction.coerceIn(0.04f, 1f)
 
                 // The anchor is independent of the displayed string width.
                 // Only the text changes during the crossfade, never its centre.
@@ -1658,7 +1698,7 @@ internal class Rr3WorkshopPages(
                 // circuit edge instead of approximating it with a shallow spline.
                 canvas.save()
                 canvas.rotate(braceRotation, braceX, braceY)
-                canvas.drawText("{", braceX, braceY + dp(14).toFloat(), sectorBraceGlyphPaint)
+                canvas.drawText("{", braceX, braceY + dp(11).toFloat(), sectorBraceGlyphPaint)
                 canvas.restore()
 
                 sectorTextPaint.alpha = oldTextAlpha
