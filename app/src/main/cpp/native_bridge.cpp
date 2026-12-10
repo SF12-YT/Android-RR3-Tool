@@ -3837,9 +3837,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerTierPackage(
                 return toJava(env, errorJson("Choose an existing tier in this series as the new tier template."));
             int32_t maxTierId = -1;
             int32_t maxPosition = -1;
+            int32_t maxEventId = -1;
             for (const auto& item : career.tiers) {
                 maxTierId = std::max(maxTierId, item.id());
                 if (item.seriesId() == seriesId) maxPosition = std::max(maxPosition, item.indexInSeries());
+                for (const auto& event : item.events) maxEventId = std::max(maxEventId, event.id());
             }
             if (maxTierId == std::numeric_limits<int32_t>::max() ||
                 maxPosition == std::numeric_limits<int32_t>::max())
@@ -3849,6 +3851,14 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerTierPackage(
             added.head[2].u = static_cast<uint32_t>(maxPosition + 1);
             added.head[3].u = static_cast<uint32_t>(resultTierId);
             added.head[4].u = static_cast<uint32_t>(seriesId);
+            // Event IDs are global in events.dat, not scoped to a tier. A tier
+            // copy therefore needs fresh IDs even though the record templates
+            // and all their unknown fields are retained.
+            for (auto& event : added.events) {
+                if (event.a.size() < 2 || maxEventId == std::numeric_limits<int32_t>::max())
+                    return toJava(env, errorJson("The template tier contains an unsupported event ID layout."));
+                event.a[1].u = static_cast<uint32_t>(++maxEventId);
+            }
             if (!name.empty()) {
                 const std::string nameKey = rr3CareerUniqueTextKey(
                     texts, "GAMETEXT_RR3_TIER_NAME_", rr3NativeSlug(name), resultTierId);
