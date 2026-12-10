@@ -4395,7 +4395,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         const float drawHeight = std::max(1.0f, height - padding * 2.0f);
         auto projectUv = [&](float u, float v) -> std::pair<int, int> {
             const double nx = (static_cast<double>(u) - minU) / spanU;
-            const double ny = (maxV - static_cast<double>(v)) / spanV;
+            const double ny = (static_cast<double>(v) - minV) / spanV;
             return {
                 std::clamp(static_cast<int>(std::lround(padding + nx * drawWidth)), 0, width - 1),
                 std::clamp(static_cast<int>(std::lround(padding + ny * drawHeight)), 0, height - 1)
