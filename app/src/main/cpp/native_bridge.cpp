@@ -4343,7 +4343,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
                 if (!emittedEdges.insert(key).second) return;
                 const size_t a = static_cast<size_t>(ia) * 2;
                 const size_t b = static_cast<size_t>(ib) * 2;
-                segments.push_back({uv[a], uv[a + 1], uv[b], uv[b + 1]});
+                segments.push_back({uv[a] * 0.25f, -uv[a + 1] * 0.25f,
+                                    uv[b] * 0.25f, -uv[b + 1] * 0.25f});
             };
             auto addTriangle = [&](uint32_t ia, uint32_t ib, uint32_t ic) {
                 if (!validUv(ia) || !validUv(ib) || !validUv(ic)) return;
@@ -4401,80 +4402,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             };
         };
 
-        // Mask bit 0 means a pale filled UV triangle; bit 1 means a grey
-        // triangulation edge. A per-worker mask makes scanline fills race-free.
-        const unsigned workerCount = triangles.size() < 6000
-            ? 1u : std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
-        std::vector<std::vector<uint8_t>> masks(
-            workerCount, std::vector<uint8_t>(pixelCount, 0));
-
-        auto drawRange = [&](unsigned worker, size_t begin, size_t end) {
-            std::vector<uint8_t>& mask = masks[worker];
-            auto fillTriangle = [&](const std::pair<int, int>& a,
-                                    const std::pair<int, int>& b,
-                                    const std::pair<int, int>& c) {
-                const int minY = std::max(0, std::min({a.second, b.second, c.second}));
-                const int maxY = std::min(height - 1, std::max({a.second, b.second, c.second}));
-                const std::pair<int, int> points[3] = {a, b, c};
-                for (int y = minY; y <= maxY; ++y) {
-                    float intersections[3];
-                    int intersectionCount = 0;
-                    for (int edge = 0; edge < 3; ++edge) {
-                        const auto& p0 = points[edge];
-                        const auto& p1 = points[(edge + 1) % 3];
-                        if (p0.second == p1.second) continue;
-                        const int low = std::min(p0.second, p1.second);
-                        const int high = std::max(p0.second, p1.second);
-                        if (y < low || y >= high) continue;
-                        const float t = static_cast<float>(y - p0.second) /
-                            static_cast<float>(p1.second - p0.second);
-                        intersections[intersectionCount++] =
-                            static_cast<float>(p0.first) +
-                            static_cast<float>(p1.first - p0.first) * t;
-                    }
-                    if (intersectionCount < 2) continue;
-                    if (intersections[0] > intersections[1])
-                        std::swap(intersections[0], intersections[1]);
-                    const int left = std::max(0, static_cast<int>(std::ceil(intersections[0])));
-                    const int right = std::min(width - 1, static_cast<int>(std::floor(intersections[1])));
-                    if (left > right) continue;
-                    const size_t row = static_cast<size_t>(y) * static_cast<size_t>(width);
-                    for (int x = left; x <= right; ++x)
-                        mask[row + static_cast<size_t>(x)] |= 1;
-                }
-            };
-
-            for (size_t i = begin; i < end; ++i) {
-                const UvTriangle& triangle = triangles[i];
-                fillTriangle(
-                    projectUv(triangle.u[0], triangle.v[0]),
-                    projectUv(triangle.u[1], triangle.v[1]),
-                    projectUv(triangle.u[2], triangle.v[2]));
-            }
-        };
-
-        if (workerCount == 1) {
-            drawRange(0, 0, triangles.size());
-        } else {
-            std::vector<std::thread> workers;
-            workers.reserve(workerCount);
-            try {
-                for (unsigned worker = 0; worker < workerCount; ++worker) {
-                    const size_t begin = triangles.size() * worker / workerCount;
-                    const size_t end = triangles.size() * (worker + 1) / workerCount;
-                    workers.emplace_back(drawRange, worker, begin, end);
-                }
-            } catch (...) {
-                // If Android refuses an additional worker, finish the entire
-                // fill serially rather than leaving joinable threads behind.
-                for (std::thread& worker : workers)
-                    if (worker.joinable()) worker.join();
-                drawRange(0, 0, triangles.size());
-                workers.clear();
-            }
-            for (std::thread& worker : workers)
-                if (worker.joinable()) worker.join();
-        }
+        // A UV wireframe contains only triangle boundaries: do not rasterise
+        // triangle interiors, which would turn each island into a solid shape.
+        std::vector<uint8_t> mask(pixelCount, 0);
 
         // Edges are unique per mesh, so drawing them once after the parallel
         // fill avoids repeated line rasterisation while preserving the atlas.
@@ -4488,8 +4418,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             const int sy = y < b.second ? 1 : -1;
             int error = dx + dy;
             for (;;) {
-                masks[0][static_cast<size_t>(y) * static_cast<size_t>(width) +
-                         static_cast<size_t>(x)] |= 2;
+                mask[static_cast<size_t>(y) * static_cast<size_t>(width) +
+                     static_cast<size_t>(x)] = 1;
                 if (x == b.first && y == b.second) break;
                 const int twice = error * 2;
                 if (twice >= dy) { error += dy; x += sx; }
@@ -4504,10 +4434,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         atlas.channels = 4;
         atlas.pixels.resize(pixelCount * 4);
         for (size_t pixel = 0; pixel < pixelCount; ++pixel) {
-            uint8_t flags = 0;
-            for (unsigned worker = 0; worker < workerCount; ++worker)
-                flags |= masks[worker][pixel];
-            const uint8_t value = (flags & 2) ? 95 : ((flags & 1) ? 245 : 0);
+            const uint8_t value = mask[pixel] ? 245 : 0;
             const size_t offset = pixel * 4;
             atlas.pixels[offset] = value;
             atlas.pixels[offset + 1] = value;
