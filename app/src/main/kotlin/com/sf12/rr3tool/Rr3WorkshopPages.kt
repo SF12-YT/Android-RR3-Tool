@@ -2812,7 +2812,7 @@ internal class Rr3WorkshopPages(
                     routeOverlay.visibility = if (route != null) View.VISIBLE else View.GONE
                     val ai = result?.aiMetadata
                     mapStatus.text = if (route == null) {
-                        "No valid .spline or wrapped .spline.nct route was found for " + variant.folder + "."
+                        "No valid spline route (raw, wrapped, or extensionless) was found for " + variant.folder + "."
                     } else buildString {
                         append(result?.title?.ifBlank { preset.name } ?: preset.name)
                         append(" · ")
