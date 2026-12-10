@@ -1406,21 +1406,12 @@ internal class Rr3WorkshopPages(
             strokeWidth = dp(1).toFloat()
             strokeCap = Paint.Cap.SQUARE
         }
-        private val sectorChipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(35, 38, 43)
-            style = Paint.Style.FILL
-            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
-        }
-        private val sectorChipBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.rgb(180, 185, 192)
-            style = Paint.Style.STROKE
-            strokeWidth = dp(1).toFloat()
-        }
         private val sectorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
             textSize = dp(9).toFloat()
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
+            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
         }
 
         init {
@@ -1555,67 +1546,47 @@ internal class Rr3WorkshopPages(
                 sectorTextPaint.textSize = dp(9).toFloat()
                 val currentWidth = sectorTextPaint.measureText(currentText)
                 val previousWidth = previousText?.let(sectorTextPaint::measureText) ?: 0f
-                val chipWidth = maxOf(currentWidth, previousWidth) + dp(18)
-                val chipHeight = dp(23).toFloat()
-                val chipLeft = (anchorX - chipWidth * 0.5f)
-                    .coerceIn(dp(5).toFloat(), (width - dp(5) - chipWidth).coerceAtLeast(dp(5).toFloat()))
-                // Leave enough vertical room for a recognisable curly brace,
-                // rather than compressing it into a short S-shaped leader.
-                val chipTop = (anchorY - dp(58).toFloat())
-                    .coerceIn(dp(5).toFloat(), (height - dp(5) - chipHeight).coerceAtLeast(dp(5).toFloat()))
-                val chipRect = android.graphics.RectF(
-                    chipLeft, chipTop, chipLeft + chipWidth, chipTop + chipHeight
+                val braceHalfWidth = maxOf(currentWidth, previousWidth) * 0.5f + dp(6)
+                val centerX = anchorX.coerceIn(
+                    dp(5).toFloat() + braceHalfWidth,
+                    (width - dp(5).toFloat() - braceHalfWidth).coerceAtLeast(dp(5).toFloat() + braceHalfWidth)
                 )
-
-                // Draw a true vertical brace: both ends return to the same
-                // side, while the middle pinches inward to a distinct cusp.
-                // The two cubic halves keep the contour smooth at every size.
+                // The sector label sits directly above a small horizontal bottom
+                // brace. Its centre points towards the sector boundary marker.
+                val baseline = (anchorY - dp(22).toFloat())
+                    .coerceIn(dp(12).toFloat(), (height - dp(15)).toFloat())
+                val braceTop = baseline + dp(4).toFloat()
+                val braceBottom = baseline + dp(11).toFloat()
                 val bracePath = Path().apply {
-                    val braceX = chipRect.centerX()
-                    val braceTop = chipRect.bottom
-                    val braceBottom = anchorY
-                    val braceHeight = (braceBottom - braceTop).coerceAtLeast(dp(12).toFloat())
-                    val middleY = (braceTop + braceBottom) * 0.5f
-                    val braceWidth = dp(10).toFloat()
-                    val lobe = braceHeight * 0.24f
-                    moveTo(braceX + braceWidth, braceTop)
+                    moveTo(centerX - braceHalfWidth, braceTop)
                     cubicTo(
-                        braceX + braceWidth, braceTop + lobe,
-                        braceX - braceWidth, middleY - lobe,
-                        braceX - braceWidth, middleY
+                        centerX - braceHalfWidth * 0.72f, braceTop,
+                        centerX - braceHalfWidth * 0.42f, braceBottom,
+                        centerX, braceBottom
                     )
                     cubicTo(
-                        braceX - braceWidth, middleY + lobe,
-                        braceX + braceWidth, braceBottom - lobe,
-                        braceX + braceWidth, braceBottom
+                        centerX + braceHalfWidth * 0.42f, braceBottom,
+                        centerX + braceHalfWidth * 0.72f, braceTop,
+                        centerX + braceHalfWidth, braceTop
                     )
                 }
                 val originalTickAlpha = sectorTickPaint.alpha
-                val originalChipAlpha = sectorChipPaint.alpha
-                val originalBorderAlpha = sectorChipBorderPaint.alpha
                 val originalTextAlpha = sectorTextPaint.alpha
                 val visibilityAlpha = (255f * sectorCalloutAlpha).toInt().coerceIn(0, 255)
                 sectorTickPaint.alpha = visibilityAlpha
-                sectorChipPaint.alpha = visibilityAlpha
-                sectorChipBorderPaint.alpha = visibilityAlpha
                 sectorTextPaint.alpha = visibilityAlpha
                 canvas.drawPath(bracePath, sectorTickPaint)
-                canvas.drawRoundRect(chipRect, dp(5).toFloat(), dp(5).toFloat(), sectorChipPaint)
-                canvas.drawRoundRect(chipRect, dp(5).toFloat(), dp(5).toFloat(), sectorChipBorderPaint)
-                val baseline = chipTop + (chipHeight - sectorTextPaint.ascent() - sectorTextPaint.descent()) * 0.5f
                 if (previousText != null && sectorTextCrossfade < 1f) {
                     sectorTextPaint.alpha =
                         (visibilityAlpha * (1f - sectorTextCrossfade)).toInt().coerceIn(0, 255)
-                    canvas.drawText(previousText, chipRect.centerX(), baseline, sectorTextPaint)
+                    canvas.drawText(previousText, centerX, baseline, sectorTextPaint)
                     sectorTextPaint.alpha =
                         (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
                 } else {
                     sectorTextPaint.alpha = visibilityAlpha
                 }
-                canvas.drawText(currentText, chipRect.centerX(), baseline, sectorTextPaint)
+                canvas.drawText(currentText, centerX, baseline, sectorTextPaint)
                 sectorTickPaint.alpha = originalTickAlpha
-                sectorChipPaint.alpha = originalChipAlpha
-                sectorChipBorderPaint.alpha = originalBorderAlpha
                 sectorTextPaint.alpha = originalTextAlpha
             }
 
