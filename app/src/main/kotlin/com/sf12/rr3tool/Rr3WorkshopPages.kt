@@ -1326,7 +1326,7 @@ internal class Rr3WorkshopPages(
             sectorBraceOpenFraction = 1f
             sectorBraceAnimator?.cancel()
             sectorCalloutAlpha = 0f
-            animateSectorValue(0f, 1f, 240L)
+            animateSectorValue(0f, 1f, 540L)
         }
 
         fun setSectorCalloutTime(value: String) {
@@ -1336,13 +1336,13 @@ internal class Rr3WorkshopPages(
             sectorBraceAnimator?.cancel()
             // Close the brace first. Change the label only once it has folded
             // into its centre, then reopen around the completed sector time.
-            animateSectorBrace(sectorBraceOpenFraction, 0.04f, 300L) {
+            animateSectorBrace(sectorBraceOpenFraction, 0.04f, 600L) {
                 if (token != sectorCalloutAnimationToken) return@animateSectorBrace
                 sectorCalloutValue = value
                 sectorTextCrossfade = 0f
-                animateSectorBrace(0.04f, 1f, 400L)
+                animateSectorBrace(0.04f, 1f, 700L)
                 val textAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 300L
+                    duration = 600L
                     addUpdateListener {
                         sectorTextCrossfade = it.animatedValue as Float
                         invalidate()
@@ -1356,7 +1356,7 @@ internal class Rr3WorkshopPages(
             if (sectorCalloutNumber <= 0) return
             sectorBraceAnimator?.cancel()
             val startAlpha = sectorCalloutAlpha
-            animateSectorValue(startAlpha, 0f, 1_000L) {
+            animateSectorValue(startAlpha, 0f, 1_300L) {
                 sectorCalloutNumber = 0
                 sectorCalloutValue = null
                 sectorTextCrossfade = 1f
