@@ -103,7 +103,22 @@ internal object Rr3TrackRouteParser {
 
     fun parseSpline(bytes: ByteArray): TrackRoutePath? = runCatching {
         val document = parseSplineDocument(bytes) ?: return null
-        val points = document.sections["ai_spline"].orEmpty()
+        // The canonical RR3 section is ai_spline. Some track-specific
+        // files label the sole route section with the circuit name instead;
+        // accept an explicitly spline/AI-named section, or a single-section
+        // file, without accidentally selecting helper sections in a multi-
+        // section document.
+        val selectedSection = document.sections.entries.firstOrNull {
+            it.key.equals("ai_spline", ignoreCase = true)
+        } ?: document.sections.entries
+            .filter {
+                val key = it.key.lowercase(java.util.Locale.ROOT)
+                key.contains("spline") || key == "ai" || key.startsWith("ai_")
+            }
+            .maxByOrNull { it.value.size }
+            ?: document.sections.entries.singleOrNull()
+        val sectionName = selectedSection?.key ?: return null
+        val points = selectedSection.value
         if (points.size < 5) return null
 
         val cumulative = points.map { it.distanceMeters }
@@ -134,7 +149,7 @@ internal object Rr3TrackRouteParser {
             )
         }
         val length = base.last().distanceMeters - base.first().distanceMeters
-        TrackRoutePath("ai_spline", base, length)
+        TrackRoutePath(sectionName, base, length)
     }.getOrNull()
 
     fun parseAiMetadata(decodedBytes: ByteArray): TrackAiMetadata? = runCatching {
