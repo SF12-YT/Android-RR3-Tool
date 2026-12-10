@@ -70,6 +70,9 @@ class Rr3TrackRouteParserTest {
         assertTrue(reducedSpeedLap!!.totalSeconds > lap.totalSeconds)
         val reducedPeakSpeed = reducedSpeedLap.samples.maxOf { it.speedKmh }
         val normalPeakSpeed = lap.samples.maxOf { it.speedKmh }
+        println("Speed limiter regression: normal peak=$normalPeakSpeed, reduced peak=$reducedPeakSpeed")
+        println("Normal speeds=${lap.samples.map { it.speedKmh }}")
+        println("Reduced speeds=${reducedSpeedLap.samples.map { it.speedKmh }}")
         assertTrue(
             "Speed limiter did not reduce peak speed: normal=$normalPeakSpeed km/h, reduced=$reducedPeakSpeed km/h",
             reducedPeakSpeed < normalPeakSpeed
