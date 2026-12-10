@@ -4207,6 +4207,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeDeleteRr3CareerSeriesPackage(
                     Rr3CareerHubData hub;
                     if (!rr3CareerHubRead(node.type2, hub))
                         throw std::runtime_error("A Career hub has an unsupported layout; no series records were deleted.");
+                    if (hub.seriesId == seriesId) {
+                        hub.seriesId = -1;
+                        changed = true;
+                    }
                     for (auto& list : hub.seriesLists) {
                         const size_t before = list.size();
                         list.erase(std::remove(list.begin(), list.end(), static_cast<int32_t>(seriesId)), list.end());
