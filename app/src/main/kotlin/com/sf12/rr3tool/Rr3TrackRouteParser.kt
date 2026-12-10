@@ -299,17 +299,17 @@ internal object Rr3TrackRouteParser {
         }
         val maximumGripAcceleration = gripG * 9.80665
         val speeds = DoubleArray(count) { index ->
-            val estimated = (source[index].estimatedSpeedKmh * speedLimitFraction / 3.6)
-                .coerceIn(0.5, 120.0)
-            // Re-apply a local three-point curvature cap here. The route's
-            // display estimate uses a wider look-ahead and can be too generous
-            // at a tight transition; the physics pass must never start above
-            // the local lateral-grip limit.
+            val estimated = (source[index].estimatedSpeedKmh / 3.6)
+                .coerceIn(0.05, 120.0)
+            // Keep the tyre-grip cap separate from the user-set speed limiter.
+            // Applying the limiter before this min() allowed a local corner cap
+            // to override it, so the replay could ignore a reduced speed setting.
             val radius = cornerRadii[index]
             val localGripLimit = if (radius.isFinite() && radius > 1e-4) {
                 sqrt(maximumGripAcceleration * radius * corneringUtilization)
             } else 120.0
-            minOf(estimated * sqrt(corneringUtilization), localGripLimit).coerceIn(0.5, 120.0)
+            (minOf(estimated * sqrt(corneringUtilization), localGripLimit) *
+                speedLimitFraction).coerceIn(0.05, 120.0)
         }
 
         // The friction-circle constraint shares the available tyre force
