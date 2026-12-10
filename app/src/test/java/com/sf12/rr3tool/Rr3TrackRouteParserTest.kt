@@ -79,6 +79,40 @@ class Rr3TrackRouteParserTest {
     }
 
     @Test
+    fun throttleRemainsOpenAtGovernedMaximumSpeed() {
+        assertEquals(
+            1.0,
+            Rr3TrackRouteParser.throttleDemandFraction(
+                longitudinalAcceleration = 0.0,
+                accelerationLimit = 8.0,
+                speedMps = 100.0,
+                maximumSpeedMps = 100.0
+            ),
+            1e-9
+        )
+        assertEquals(
+            0.0,
+            Rr3TrackRouteParser.throttleDemandFraction(
+                longitudinalAcceleration = -0.5,
+                accelerationLimit = 8.0,
+                speedMps = 100.0,
+                maximumSpeedMps = 100.0
+            ),
+            1e-9
+        )
+        assertEquals(
+            0.5,
+            Rr3TrackRouteParser.throttleDemandFraction(
+                longitudinalAcceleration = 4.0,
+                accelerationLimit = 8.0,
+                speedMps = 50.0,
+                maximumSpeedMps = 100.0
+            ),
+            1e-9
+        )
+    }
+
+    @Test
     fun usesUpgradedGripAboveThreeGWithoutClamping() {
         val radius = 100.0
         val points = (0 until 16).map { index ->
