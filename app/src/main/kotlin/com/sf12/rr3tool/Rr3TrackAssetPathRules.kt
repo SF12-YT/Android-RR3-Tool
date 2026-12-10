@@ -38,19 +38,33 @@ internal object Rr3TrackAssetPathRules {
         return path
     }
 
-    fun isTrackSplineAsset(relativePath: String): Boolean =
-        isTrackRouteAsset(relativePath) && routeAssetPayloadPath(relativePath).endsWith(".spline")
+    private fun routeAssetName(relativePath: String): String =
+        routeAssetPayloadPath(relativePath).substringAfterLast('/')
 
-    fun isTrackAiAsset(relativePath: String): Boolean =
-        isTrackRouteAsset(relativePath) && routeAssetPayloadPath(relativePath).endsWith(".rr_ai")
+    fun isTrackSplineAsset(relativePath: String): Boolean {
+        if (!isTrackRouteAsset(relativePath)) return false
+        val name = routeAssetName(relativePath)
+        // Some RR3 circuits (including Spa) store these as extensionless
+        // files named simply "spline" and "ai" inside the circuit folder.
+        return name.endsWith(".spline") || name == "spline"
+    }
 
-    /** Returns the matching stem shared by a spline and its RR_Ai companion. */
+    fun isTrackAiAsset(relativePath: String): Boolean {
+        if (!isTrackRouteAsset(relativePath)) return false
+        val name = routeAssetName(relativePath)
+        return name.endsWith(".rr_ai") || name == "ai"
+    }
+
+    /** Returns the matching stem shared by a spline and its AI companion. */
     fun trackRouteAssetStem(relativePath: String): String? {
         if (!isTrackRouteAsset(relativePath)) return null
         val path = routeAssetPayloadPath(relativePath)
+        val name = path.substringAfterLast('/')
         return when {
-            path.endsWith(".spline") -> path.removeSuffix(".spline")
-            path.endsWith(".rr_ai") -> path.removeSuffix(".rr_ai")
+            name.endsWith(".spline") -> path.removeSuffix(".spline")
+            name.endsWith(".rr_ai") -> path.removeSuffix(".rr_ai")
+            name == "spline" || name == "ai" -> path.substringBeforeLast('/', "")
+                .takeIf { it.isNotBlank() }
             else -> null
         }
     }
