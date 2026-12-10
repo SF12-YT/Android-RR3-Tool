@@ -4038,9 +4038,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 [](const nfsnl::Rr3GroupNode& item) {
                     return item.type == 2 && !item.type2.empty();
                 });
-            if (templateIt == parent->children.end())
-                return toJava(env, errorJson("This class has no supported season template to copy."));
-            nfsnl::Rr3GroupNode added = *templateIt;
+            const nfsnl::Rr3GroupNode* templateNode =
+                templateIt != parent->children.end() ? &*templateIt :
+                (parent->children.empty() ? parent : &parent->children.front());
+            nfsnl::Rr3GroupNode added = *templateNode;
             if (!rr3CareerClearNodeContent(added, why))
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
