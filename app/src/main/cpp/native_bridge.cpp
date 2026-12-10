@@ -4351,8 +4351,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
                 UvTriangle triangle{};
                 for (int corner = 0; corner < 3; ++corner) {
                     const size_t offset = static_cast<size_t>(ids[corner]) * 2;
-                    triangle.u[corner] = uv[offset];
-                    triangle.v[corner] = uv[offset + 1];
+                    // RR3 exterior livery coordinates are stored at 4x
+                    // scale with the vertical axis inverted relative to the
+                    // texture atlas convention used by the livery tools.
+                    triangle.u[corner] = uv[offset] * 0.25f;
+                    triangle.v[corner] = -uv[offset + 1] * 0.25f;
                     minU = std::min(minU, static_cast<double>(triangle.u[corner]));
                     minV = std::min(minV, static_cast<double>(triangle.v[corner]));
                     maxU = std::max(maxU, static_cast<double>(triangle.u[corner]));
