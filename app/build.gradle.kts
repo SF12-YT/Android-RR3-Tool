@@ -89,3 +89,12 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }
+
+
+// Temporarily expose test diagnostics in CI while validating the telemetry model.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    testLogging {
+        events("failed", "standardOut", "standardError")
+        showStandardStreams = true
+    }
+}
