@@ -39,6 +39,19 @@ class Rr3TrackAssetPathRulesTest {
             ".depot/tracks/spa/circuit/ai_spline",
             Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/ai_spline.rr_ai.nct")
         )
+
+        assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/spline"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/spline.bin.nct"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai.bin.nct"))
+        assertEquals(
+            ".depot/tracks/spa/circuit",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spline.bin.nct")
+        )
+        assertEquals(
+            ".depot/tracks/spa/circuit",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/ai.bin.nct")
+        )
     }
 
     @Test
