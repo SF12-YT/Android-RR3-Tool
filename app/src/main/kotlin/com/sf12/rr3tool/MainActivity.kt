@@ -9119,8 +9119,6 @@ class MainActivity : Activity() {
         val title = item.optString("displayTitle").ifBlank {
             item.optString("titleText").ifBlank { "series " + id }
         }
-        val tierCount = item.optInt("tiers")
-        val eventCount = item.optInt("events")
         AlertDialog.Builder(this)
             .setTitle("Delete " + title + "?")
             .setMessage(
