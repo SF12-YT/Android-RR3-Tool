@@ -1,5 +1,6 @@
 package com.sf12.rr3tool
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,24 @@ class Rr3TrackAssetPathRulesTest {
         assertTrue(Rr3TrackAssetPathRules.isTrackRouteAsset("Tracks/Bathurst/ai_spline.spline"))
         assertTrue(Rr3TrackAssetPathRules.isTrackRouteAsset("Tracks/Spa/Layouts/GP/route.rr_ai.nct"))
         assertTrue(Rr3TrackAssetPathRules.isTrackRouteAsset(".depot/Tracks/Suzuka/ai_spline.spline"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackRouteAsset(".depot/Tracks/spa/circuit/ai_spline.spline"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackRouteAsset(".depot/Tracks/spa/circuit/ai_spline.rr_ai.nct"))
+    }
+
+    @Test
+    fun recognisesRawAndWrappedRouteCompanionFiles() {
+        assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/ai_spline.spline"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/ai_spline.spline.bin.nct"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai_spline.rr_ai"))
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai_spline.rr_ai.nct"))
+        assertEquals(
+            ".depot/tracks/spa/circuit/ai_spline",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/ai_spline.spline.bin.nct")
+        )
+        assertEquals(
+            ".depot/tracks/spa/circuit/ai_spline",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/ai_spline.rr_ai.nct")
+        )
     }
 
     @Test

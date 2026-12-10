@@ -157,7 +157,7 @@ class Rr3TrackRouteParserTest {
         )
         assertNotNull(result)
         assertEquals(9, result!!.attempts)
-        assertTrue(result.corneringUtilization in 0.84..1.0)
+        assertTrue(result.corneringUtilization in 0.70..1.0)
         assertTrue(result.lap.totalSeconds > 0.0)
         assertTrue(result.lap.samples.all { sample ->
             sample.gear in 1..4 &&

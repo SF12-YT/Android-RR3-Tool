@@ -282,10 +282,13 @@ internal object Rr3TrackRouteParser {
             (if (recorded.isFinite() && recorded > 0.05) recorded else geometric)
                 .coerceAtLeast(0.25)
         }
+        // Match estimateCorneringSpeeds() and use a wider sample span.
+        // Immediate neighbours magnify small AI-spline point noise into
+        // artificial tight corners and unnecessarily low simulated speeds.
         val cornerRadii = DoubleArray(count) { index ->
-            val previous = source[(index - 1 + count) % count]
+            val previous = source[(index - 2 + count) % count]
             val point = source[index]
-            val next = source[(index + 1) % count]
+            val next = source[(index + 2) % count]
             val sideA = hypot(point.xMeters - previous.xMeters, point.zMeters - previous.zMeters)
             val sideB = hypot(next.xMeters - point.xMeters, next.zMeters - point.zMeters)
             val sideC = hypot(next.xMeters - previous.xMeters, next.zMeters - previous.zMeters)
@@ -372,7 +375,10 @@ internal object Rr3TrackRouteParser {
                 speeds[index] * speeds[index]) / (2.0 * distance)
             val accelerationLimit = maximumAccelerationAt(speeds[index], index)
             val brakingLimit = maximumBrakingAt(speeds[index], index)
-            val maximumVehicleSpeedMps = accelerationCurve.last().first * 0.44704
+            // The acceleration curve uses midpoint samples; its last point is
+            // below the actual governed endpoint and caused throttle to drop.
+            val maximumVehicleSpeedMps =
+                accelerationProfile.last().second * 0.44704 * speedLimitFraction
             val throttle = throttleDemandFraction(
                 longitudinalAcceleration,
                 accelerationLimit,
@@ -436,7 +442,7 @@ internal object Rr3TrackRouteParser {
         var bestLap: TrackTelemetryLap? = null
         var bestUtilization = 0.0
         for (index in 0 until attempts) {
-            val utilization = 0.84 + 0.16 * index.toDouble() / (attempts - 1).toDouble()
+            val utilization = 0.70 + 0.30 * index.toDouble() / (attempts - 1).toDouble()
             val candidate = simulateLap(
                 path = path,
                 accelerationProfile = accelerationProfile,

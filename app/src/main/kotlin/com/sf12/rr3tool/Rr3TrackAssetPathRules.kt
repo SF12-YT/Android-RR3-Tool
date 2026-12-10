@@ -19,6 +19,42 @@ internal object Rr3TrackAssetPathRules {
             parts.last().endsWith(".bin.nct")
     }
 
+
+    /**
+     * RR3 route assets may be stored raw or wrapped with container suffixes
+     * such as .spline.bin.nct.
+     */
+    private fun routeAssetPayloadPath(relativePath: String): String {
+        var path = relativePath.replace(92.toChar(), '/')
+            .trim('/')
+            .lowercase(java.util.Locale.ROOT)
+        repeat(2) {
+            path = when {
+                path.endsWith(".nct") -> path.removeSuffix(".nct")
+                path.endsWith(".bin") -> path.removeSuffix(".bin")
+                else -> path
+            }
+        }
+        return path
+    }
+
+    fun isTrackSplineAsset(relativePath: String): Boolean =
+        isTrackRouteAsset(relativePath) && routeAssetPayloadPath(relativePath).endsWith(".spline")
+
+    fun isTrackAiAsset(relativePath: String): Boolean =
+        isTrackRouteAsset(relativePath) && routeAssetPayloadPath(relativePath).endsWith(".rr_ai")
+
+    /** Returns the matching stem shared by a spline and its RR_Ai companion. */
+    fun trackRouteAssetStem(relativePath: String): String? {
+        if (!isTrackRouteAsset(relativePath)) return null
+        val path = routeAssetPayloadPath(relativePath)
+        return when {
+            path.endsWith(".spline") -> path.removeSuffix(".spline")
+            path.endsWith(".rr_ai") -> path.removeSuffix(".rr_ai")
+            else -> null
+        }
+    }
+
     fun isTrackRouteAsset(relativePath: String): Boolean {
         val parts = relativePath.replace(92.toChar(), '/')
             .split('/')

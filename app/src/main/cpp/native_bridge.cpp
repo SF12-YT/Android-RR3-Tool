@@ -4207,25 +4207,60 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
             model = nfsnl::loadJsr184Scene(source.data(), source.size());
         if (!model.valid || model.meshes.empty()) return nullptr;
 
-        // Use the same highest-detail LOD selection as the 3D vehicle preview.
-        // A single body model can contain several complete copies of its UV set.
+        // RR3's JSR-184 reader puts part/material identity (for example
+        // LOD_A_BODY_mm_ext) in Mesh::name, not Mesh::lod / Mesh::part.
+        // The earlier checks read those empty fields, merging every texture
+        // category and damaged-state overlay into one dense UV image.
+        auto meshIdentity = [](const nfsnl::Mesh& mesh) {
+            std::string identity = mesh.name + " " + mesh.lod + " " + mesh.part;
+            for (char& ch : identity) {
+                if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+            }
+            return identity;
+        };
+        auto meshLod = [](const nfsnl::Mesh& mesh) {
+            if (mesh.lod.compare(0, 3, "LOD") == 0) return mesh.lod;
+            const std::string& name = mesh.name;
+            if (name.compare(0, 4, "LOD_") == 0) {
+                const size_t separator = name.find('_', 4);
+                if (separator != std::string::npos) return name.substr(0, separator);
+            } else if (name.compare(0, 3, "LOD") == 0) {
+                const size_t separator = name.find('_', 3);
+                if (separator != std::string::npos) return name.substr(0, separator);
+            }
+            return std::string();
+        };
+
+        // RR3's exterior livery texture is the _mm_ext atlas. When the model
+        // exposes those labels, omit misc/chassis/glass maps from the same UV
+        // image. Other M3G files without material labels retain all valid meshes.
+        const bool hasExteriorAtlasMeshes = std::any_of(
+            model.meshes.begin(), model.meshes.end(), [&](const nfsnl::Mesh& mesh) {
+                return meshIdentity(mesh).find("_MM_EXT") != std::string::npos;
+            });
+
         std::string bestLod;
         for (const nfsnl::Mesh& mesh : model.meshes) {
-            if (mesh.lod.compare(0, 3, "LOD") == 0 &&
-                (bestLod.empty() || mesh.lod < bestLod))
-                bestLod = mesh.lod;
+            const std::string lod = meshLod(mesh);
+            if (lod.compare(0, 3, "LOD") == 0 &&
+                (bestLod.empty() || lod < bestLod))
+                bestLod = lod;
         }
 
-        // An atlas must contain the paintable body at one LOD only. The M3G
-        // reader also exposes collision/decal-placement shells and camera or
-        // damaged-state meshes; their UVs overlap the normal body and create
-        // the dense, full-canvas web seen when they are included.
         auto includeAtlasMesh = [&](const nfsnl::Mesh& mesh) {
-            if (mesh.lod == "HELPERS" || mesh.lod == "BONNETCAM" ||
-                mesh.lod == "INTCAM" || mesh.lod == "DAMAGE")
+            const std::string identity = meshIdentity(mesh);
+            if (identity.find("DAMAGE") != std::string::npos ||
+                identity.find("HELPER") != std::string::npos ||
+                identity.find("BONNETCAM") != std::string::npos ||
+                identity.find("INTCAM") != std::string::npos ||
+                identity.find("CAMERA") != std::string::npos ||
+                identity.find("COLLISION") != std::string::npos)
                 return false;
-            if (!bestLod.empty() && mesh.lod.compare(0, 3, "LOD") == 0 &&
-                mesh.lod != bestLod)
+            if (hasExteriorAtlasMeshes &&
+                identity.find("_MM_EXT") == std::string::npos)
+                return false;
+            const std::string lod = meshLod(mesh);
+            if (!bestLod.empty() && lod.compare(0, 3, "LOD") == 0 && lod != bestLod)
                 return false;
             return true;
         };
@@ -4237,7 +4272,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         size_t estimatedEntries = 0;
         for (const nfsnl::Mesh& mesh : model.meshes) {
             if (!includeAtlasMesh(mesh)) continue;
-            const std::vector<float>& uv = mesh.uvs.empty() ? mesh.uvs2 : mesh.uvs;
+            // RR3 exterior paint UVs use the primary mesh channel.
+            const std::vector<float>& uv = mesh.uvs;
             estimatedEntries += mesh.indices.empty()
                 ? uv.size() / 2
                 : mesh.indices.size();
@@ -4253,7 +4289,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeRenderRr3M3gUvAtlas(
         for (const nfsnl::Mesh& mesh : model.meshes) {
             if (!includeAtlasMesh(mesh)) continue;
 
-            const std::vector<float>& uv = mesh.uvs.empty() ? mesh.uvs2 : mesh.uvs;
+            // RR3 exterior paint UVs use the primary mesh channel.
+            const std::vector<float>& uv = mesh.uvs;
             const size_t vertexCount = uv.size() / 2;
             if (vertexCount < 3) continue;
 

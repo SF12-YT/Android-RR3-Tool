@@ -1140,17 +1140,10 @@ internal class Rr3WorkshopPages(
 
         fun cleanPath(value: String): String =
             value.replace('\\', '/').trim('/').lowercase(Locale.ROOT)
-        fun stripAssetSuffix(value: String): String {
-            var result = value.lowercase(Locale.ROOT)
-            if (result.endsWith(".nct")) result = result.removeSuffix(".nct")
-            return result
-        }
-
         val allRouteFiles = indexedFiles().filter { entry ->
             val path = cleanPath(entry.relativePath)
-            Rr3TrackAssetPathRules.isTrackRouteAsset(path) &&
-                (path.endsWith(".spline") || path.endsWith(".spline.nct") ||
-                    path.endsWith(".rr_ai") || path.endsWith(".rr_ai.nct"))
+            Rr3TrackAssetPathRules.isTrackSplineAsset(path) ||
+                Rr3TrackAssetPathRules.isTrackAiAsset(path)
         }
         val folder = cleanPath(variant.folder)
         val folderLeaf = folder.substringAfterLast('/')
@@ -1180,12 +1173,10 @@ internal class Rr3WorkshopPages(
         if (fallbackFiles.isEmpty()) return null
 
         val splineEntries = fallbackFiles.filter {
-            val path = cleanPath(it.relativePath)
-            path.endsWith(".spline") || path.endsWith(".spline.nct")
+            Rr3TrackAssetPathRules.isTrackSplineAsset(cleanPath(it.relativePath))
         }
         val aiEntries = fallbackFiles.filter {
-            val path = cleanPath(it.relativePath)
-            path.endsWith(".rr_ai") || path.endsWith(".rr_ai.nct")
+            Rr3TrackAssetPathRules.isTrackAiAsset(cleanPath(it.relativePath))
         }
         if (splineEntries.isEmpty()) return null
 
@@ -1208,15 +1199,15 @@ internal class Rr3WorkshopPages(
             val parsed = runCatching { Rr3TrackRouteParser.parseSpline(splineBytes) }.getOrNull()
                 ?: return@mapNotNull null
 
-            val splineStem = stripAssetSuffix(cleanPath(splineEntry.relativePath))
-                .removeSuffix(".spline")
+            val splineStem = Rr3TrackAssetPathRules.trackRouteAssetStem(
+                cleanPath(splineEntry.relativePath)
+            ) ?: return@mapNotNull null
             val splineParent = splineStem.substringBeforeLast('/', "")
             val pairedAi = aiEntries.firstOrNull { aiEntry ->
-                val aiStem = stripAssetSuffix(cleanPath(aiEntry.relativePath)).removeSuffix(".rr_ai")
-                aiStem == splineStem
+                Rr3TrackAssetPathRules.trackRouteAssetStem(cleanPath(aiEntry.relativePath)) == splineStem
             } ?: aiEntries.firstOrNull { aiEntry ->
-                val aiStem = stripAssetSuffix(cleanPath(aiEntry.relativePath)).removeSuffix(".rr_ai")
-                aiStem.substringBeforeLast('/', "") == splineParent
+                Rr3TrackAssetPathRules.trackRouteAssetStem(cleanPath(aiEntry.relativePath))
+                    ?.substringBeforeLast('/', "") == splineParent
             }
             val metadata = pairedAi?.let { aiEntry ->
                 runCatching {
@@ -1345,13 +1336,13 @@ internal class Rr3WorkshopPages(
             sectorBraceAnimator?.cancel()
             // Close the brace first. Change the label only once it has folded
             // into its centre, then reopen around the completed sector time.
-            animateSectorBrace(sectorBraceOpenFraction, 0.04f, 180L) {
+            animateSectorBrace(sectorBraceOpenFraction, 0.04f, 300L) {
                 if (token != sectorCalloutAnimationToken) return@animateSectorBrace
                 sectorCalloutValue = value
                 sectorTextCrossfade = 0f
-                animateSectorBrace(0.04f, 1f, 220L)
+                animateSectorBrace(0.04f, 1f, 400L)
                 val textAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 180L
+                    duration = 300L
                     addUpdateListener {
                         sectorTextCrossfade = it.animatedValue as Float
                         invalidate()
@@ -1435,6 +1426,13 @@ internal class Rr3WorkshopPages(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
+        }
+        private val sectorBraceGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(190, 195, 202)
+            textSize = dp(42).toFloat()
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), android.graphics.Color.BLACK)
         }
 
         init {
@@ -1568,68 +1566,91 @@ internal class Rr3WorkshopPages(
                 val currentText = sectorCalloutValue ?: "SECTOR ${sectorCalloutNumber}"
                 sectorTextPaint.textSize = dp(9).toFloat()
 
-                // Keep the callout in the reserved band beyond the route's
-                // bounding rectangle. Align it with the sector's X position,
-                // and choose the upper or lower outside edge from its location.
+                val trackLeft = left
+                val trackRight = left + spanX * scale
                 val trackTop = top
                 val trackBottom = top + spanZ * scale
-                val trackCenterY = (trackTop + trackBottom) * 0.5f
-                val baseHalfWidth = sectorTextPaint.measureText(currentText) * 0.5f + dp(9)
-                val centerX = anchorX.coerceIn(
-                    left + baseHalfWidth + dp(2),
-                    (left + spanX * scale - baseHalfWidth - dp(2))
-                        .coerceAtLeast(left + baseHalfWidth + dp(2))
+                val edgeDistances = listOf(
+                    anchorY - trackTop,
+                    trackBottom - anchorY,
+                    anchorX - trackLeft,
+                    trackRight - anchorX
                 )
-                val isAboveTrack = anchorY <= trackCenterY
-                val baseline = if (isAboveTrack) {
-                    trackTop - dp(22).toFloat()
-                } else {
-                    trackBottom + dp(31).toFloat()
+                val nearestEdge = edgeDistances.indices.minByOrNull { edgeDistances[it] } ?: 0
+                val alongEdgeMargin = dp(48).toFloat()
+                fun clampAlongEdge(value: Float, minimum: Float, maximum: Float): Float {
+                    val low = minimum + alongEdgeMargin
+                    val high = maximum - alongEdgeMargin
+                    return if (low <= high) value.coerceIn(low, high)
+                    else (minimum + maximum) * 0.5f
                 }
 
-                // The callout remains in the outer map margin; it must never cover route geometry.
-                // A real horizontal curly brace: two distinct lobes, shoulders,
-                // and a pinched centre rather than one shallow arc.
-                val open = sectorBraceOpenFraction.coerceIn(0.04f, 1f)
-                val braceHalfWidth = baseHalfWidth * open
-                val braceHeight = dp(9).toFloat() * open
-                val braceTop = baseline + dp(4).toFloat()
-                val braceMid = braceTop + braceHeight * 0.48f
-                val braceBottom = braceTop + braceHeight
-                val bracePath = Path().apply {
-                    moveTo(centerX - braceHalfWidth, braceTop)
-                    cubicTo(
-                        centerX - braceHalfWidth * 0.72f, braceTop,
-                        centerX - braceHalfWidth * 0.58f, braceMid,
-                        centerX - braceHalfWidth * 0.12f, braceMid
-                    )
-                    cubicTo(
-                        centerX - braceHalfWidth * 0.035f, braceMid,
-                        centerX - braceHalfWidth * 0.035f, braceBottom,
-                        centerX, braceBottom
-                    )
-                    cubicTo(
-                        centerX + braceHalfWidth * 0.035f, braceBottom,
-                        centerX + braceHalfWidth * 0.035f, braceMid,
-                        centerX + braceHalfWidth * 0.12f, braceMid
-                    )
-                    cubicTo(
-                        centerX + braceHalfWidth * 0.58f, braceMid,
-                        centerX + braceHalfWidth * 0.72f, braceTop,
-                        centerX + braceHalfWidth, braceTop
-                    )
+                val centerX: Float
+                val centerY: Float
+                val textRotation: Float
+                val braceRotation: Float
+                val braceX: Float
+                val braceY: Float
+                when (nearestEdge) {
+                    0 -> {
+                        centerX = clampAlongEdge(anchorX, trackLeft, trackRight)
+                        centerY = trackTop - dp(19).toFloat()
+                        textRotation = 0f
+                        braceRotation = 90f
+                        braceX = centerX
+                        braceY = centerY + dp(8).toFloat()
+                    }
+                    1 -> {
+                        centerX = clampAlongEdge(anchorX, trackLeft, trackRight)
+                        centerY = trackBottom + dp(19).toFloat()
+                        textRotation = 0f
+                        braceRotation = -90f
+                        braceX = centerX
+                        braceY = centerY + dp(8).toFloat()
+                    }
+                    2 -> {
+                        centerX = trackLeft - dp(22).toFloat()
+                        centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
+                        textRotation = -90f
+                        braceRotation = 0f
+                        braceX = centerX - dp(15).toFloat()
+                        braceY = centerY
+                    }
+                    else -> {
+                        centerX = trackRight + dp(22).toFloat()
+                        centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
+                        textRotation = 90f
+                        braceRotation = 180f
+                        braceX = centerX - dp(15).toFloat()
+                        braceY = centerY
+                    }
                 }
 
-                val originalTickAlpha = sectorTickPaint.alpha
-                val originalTextAlpha = sectorTextPaint.alpha
                 val visibilityAlpha = (255f * sectorCalloutAlpha).toInt().coerceIn(0, 255)
-                sectorTickPaint.alpha = visibilityAlpha
+                val oldTextAlpha = sectorTextPaint.alpha
+                val oldBraceAlpha = sectorBraceGlyphPaint.alpha
                 sectorTextPaint.alpha =
                     (visibilityAlpha * sectorTextCrossfade).toInt().coerceIn(0, 255)
-                canvas.drawPath(bracePath, sectorTickPaint)
-                canvas.drawText(currentText, centerX, baseline, sectorTextPaint)
-                sectorTickPaint.alpha = originalTickAlpha
-                sectorTextPaint.alpha = originalTextAlpha
+                sectorBraceGlyphPaint.alpha = visibilityAlpha
+                sectorBraceGlyphPaint.textSize =
+                    dp(42).toFloat() * sectorBraceOpenFraction.coerceIn(0.04f, 1f)
+
+                // The anchor is independent of the displayed string width.
+                // Only the text changes during the crossfade, never its centre.
+                canvas.save()
+                if (textRotation != 0f) canvas.rotate(textRotation, centerX, centerY)
+                canvas.drawText(currentText, centerX, centerY + dp(4).toFloat(), sectorTextPaint)
+                canvas.restore()
+
+                // Draw a real typographic curly brace, oriented to the nearest
+                // circuit edge instead of approximating it with a shallow spline.
+                canvas.save()
+                canvas.rotate(braceRotation, braceX, braceY)
+                canvas.drawText("{", braceX, braceY + dp(14).toFloat(), sectorBraceGlyphPaint)
+                canvas.restore()
+
+                sectorTextPaint.alpha = oldTextAlpha
+                sectorBraceGlyphPaint.alpha = oldBraceAlpha
             }
             val first = points.first()
             canvas.drawCircle(sx(first), sy(first), dp(5).toFloat(), startPaint)
@@ -2559,7 +2580,7 @@ internal class Rr3WorkshopPages(
             val progress = if (oldLap != null && oldLap.totalSeconds > 0.0) {
                 (simulationTime / oldLap.totalSeconds).coerceIn(0.0, 1.0)
             } else 0.0
-            optimisationStatus.text = "Searching 17 deterministic corner-grip candidates…"
+            optimisationStatus.text = "Searching 33 deterministic grip-envelope candidates…"
             optimiseButton.isEnabled = false
             Rr3BackgroundExecutor.execute {
                 val result = Rr3TrackRouteParser.optimiseLap(
@@ -2570,7 +2591,7 @@ internal class Rr3WorkshopPages(
                     speedLimitFraction = speedLimitFraction,
                     gearShiftSpeedsMph = telemetryGearShiftSpeedsMph,
                     shiftRpm = telemetryShiftRpm,
-                    attempts = 17
+                    attempts = 33
                 )
                 activity.runOnUiThread {
                     optimiseButton.isEnabled = true
@@ -2929,7 +2950,9 @@ internal class Rr3WorkshopPages(
                             ) return@mapNotNull null
 
                             val canonicalName = variants
-                                .groupingBy { it.trackName.trim() }
+                                .map { Rr3EditorLogic.trackBaseName(it.trackName, it.folder, it.time) }
+                                .filter { it.isNotBlank() }
+                                .groupingBy { it }
                                 .eachCount()
                                 .maxWithOrNull(compareBy<Map.Entry<String, Int>>(
                                     { it.value }, { -it.key.length }
@@ -2946,7 +2969,7 @@ internal class Rr3WorkshopPages(
                                 distanceKm = 5.000,
                                 aliases = aliases,
                                 variants = variants.sortedWith(compareBy<TrackVariant>(
-                                    { it.time.lowercase(Locale.ROOT) },
+                                    { Rr3EditorLogic.trackTimeSortOrder(it.time) },
                                     { it.layout.lowercase(Locale.ROOT) },
                                     { it.trackDataPath.lowercase(Locale.ROOT) }
                                 ))
