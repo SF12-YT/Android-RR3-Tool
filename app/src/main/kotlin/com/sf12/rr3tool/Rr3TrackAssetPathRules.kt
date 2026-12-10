@@ -44,8 +44,8 @@ internal object Rr3TrackAssetPathRules {
     fun isTrackSplineAsset(relativePath: String): Boolean {
         if (!isTrackRouteAsset(relativePath)) return false
         val name = routeAssetName(relativePath)
-        // Some RR3 circuits (including Spa) store these as extensionless
-        // files named simply "spline" and "ai" inside the circuit folder.
+        // Accept the normal named route files (for example spa.spline),
+        // plus extensionless variants used by some other circuit folders.
         return name.endsWith(".spline") || name == "spline"
     }
 
