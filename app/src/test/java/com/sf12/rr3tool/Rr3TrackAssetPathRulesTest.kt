@@ -38,6 +38,10 @@ class Rr3TrackAssetPathRulesTest {
         )
         assertEquals(
             ".depot/tracks/spa/circuit/spa",
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.rr_ai")
+        )
+        assertEquals(
+            ".depot/tracks/spa/circuit/spa",
             Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.rr_ai.bin.nct")
         )
         assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/ai_spline.spline"))
@@ -57,22 +61,14 @@ class Rr3TrackAssetPathRulesTest {
         assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/spline.bin.nct"))
         assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai"))
         assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/ai.bin.nct"))
-        // Spa stores matching route companions as spa.spline and spa.ai.
+        // The Spa route and AI companion share the "spa" stem.
         assertTrue(Rr3TrackAssetPathRules.isTrackSplineAsset(".depot/Tracks/spa/circuit/spa.spline"))
-        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/spa.ai"))
-        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/spa.ai.bin.nct"))
-        assertEquals(
-            ".depot/tracks/spa/circuit/spa",
-            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.spline")
-        )
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/spa.rr_ai"))
         assertEquals(
             Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.spline"),
-            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.ai")
+            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.rr_ai")
         )
-        assertEquals(
-            ".depot/tracks/spa/circuit/spa",
-            Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spa.ai.bin.nct")
-        )
+        assertTrue(Rr3TrackAssetPathRules.isTrackAiAsset(".depot/Tracks/spa/circuit/spa.rr_ai.bin.nct"))
         assertEquals(
             ".depot/tracks/spa/circuit",
             Rr3TrackAssetPathRules.trackRouteAssetStem(".depot/Tracks/spa/circuit/spline.bin.nct")
