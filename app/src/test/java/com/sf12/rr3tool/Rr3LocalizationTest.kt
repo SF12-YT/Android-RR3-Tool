@@ -40,6 +40,8 @@ class Rr3LocalizationTest {
         assertEquals("Pure Stock Challenge", Rr3Localization.fallbackName("STREAM_PURE_STOCK_CHALLENGE_TITLE"))
         assertEquals("Porsche 50", Rr3Localization.fallbackName("SERIES_TITLE_PORCHE50"))
         assertEquals("Spirit of Ferrari", Rr3Localization.fallbackName("SERIES_TITLE_SPIRIT_OF_FERRARI"))
+        assertEquals("Custom Cup", Rr3Localization.fallbackName("SERIES_TITLE_CUSTOM_CUP_42"))
+        assertEquals("F1 2026", Rr3Localization.fallbackName("SERIES_TITLE_F1_2026_177"))
         assertEquals("The Gauntlet Season 4 Boss", Rr3Localization.fallbackName("THE_GAUNTLET_SEASON_4_BOSS"))
         assertTrue(Rr3Localization.fallbackName("").isNotBlank())
     }

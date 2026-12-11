@@ -3643,11 +3643,23 @@ nfsnl::Rr3GroupNode* rr3CareerNodeAt(
 
 const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
     const std::vector<nfsnl::Rr3GroupNode>& nodes) {
+    const nfsnl::Rr3GroupNode* fallback = nullptr;
     for (const auto& node : nodes) {
-        if (node.type == 2 && !node.type2.empty()) return &node;
+        // Search descendants first: the first hub in a category can be the
+        // top-level container, while a season hub carries its own card title,
+        // blurb and season-screen label.
         if (const auto* nested = rr3CareerFindHubTemplate(node.children)) return nested;
+        if (node.type != 2 || node.type2.empty()) continue;
+        if (!fallback) fallback = &node;
+        Rr3CareerHubData hub;
+        if (rr3CareerHubRead(node.type2, hub) &&
+            !hub.headerStrings[1].empty() &&
+            !hub.headerStrings[2].empty() &&
+            !hub.headerStrings[4].empty()) {
+            return &node;
+        }
     }
-    return nullptr;
+    return fallback;
 }
 
 std::vector<nfsnl::Rr3GroupNode>* rr3CareerNodeListAt(
@@ -3677,7 +3689,9 @@ std::string rr3CareerUniqueMenuTextKey(
     const std::string& slug, int32_t id, int field = 0) {
     std::string base = prefix + slug;
     if (field) base += "_FIELD_" + std::to_string(field);
-    if (texts.keyLine.find(base) == texts.keyLine.end()) return base;
+    const std::string lookupKey = base.rfind("GAMETEXT_", 0) == 0
+        ? base : "GAMETEXT_" + base;
+    if (texts.keyLine.find(lookupKey) == texts.keyLine.end()) return base;
 
     static const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     for (int attempt = 0; attempt < 10000; ++attempt) {
@@ -3752,6 +3766,8 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         hub.seriesId = -1;
         for (auto& list : hub.seriesLists) list.clear();
         hub.cards.clear();
+        for (auto& value : hub.footerStrings) value.clear();
+        for (auto& value : node.base2) value.s.clear();
         node.type2 = rr3CareerHubWrite(hub);
     }
     return true;

@@ -9757,7 +9757,7 @@ class MainActivity : Activity() {
             }
         }
 
-        fun addDropdownPlus(label: String, onClick: () -> Unit) {
+        fun addDropdownPlus(label: String, onEdit: (() -> Unit)? = null, onClick: () -> Unit) {
             val header = dropdownHeaderRows[label] ?: return
             val plus = compactActionButton("+", onClick).apply {
                 textSize = 19f
@@ -9772,6 +9772,21 @@ class MainActivity : Activity() {
                 plus,
                 LinearLayout.LayoutParams(dp(42), dp(34)).apply { marginStart = dp(6) }
             )
+            if (onEdit != null) {
+                val edit = compactActionButton("✎", onEdit).apply {
+                    textSize = 17f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    minWidth = dp(36)
+                    minHeight = dp(34)
+                    setPadding(dp(4), 0, dp(4), 0)
+                    contentDescription = "Edit $label"
+                }
+                header.addView(
+                    edit,
+                    LinearLayout.LayoutParams(dp(38), dp(34)).apply { marginStart = dp(3) }
+                )
+            }
         }
 
         fun setOptions(
@@ -9885,17 +9900,34 @@ class MainActivity : Activity() {
         var activeVariantPath = ""
 
         if (currentCareerEntry != null) {
-            addDropdownPlus("Class") {
+            addDropdownPlus("Class", onEdit = {
+                val selected = activeClass
+                val entry = currentCareerEntry
+                if (selected == null || entry == null) careerInspectorStatus.text = "Choose a class to edit first."
+                else showCareerMenuNodeDialog(entry, selectedCareerSuperGroupIndex, selectedCareerClassPath, "rename_class", selected)
+            }) {
                 currentCareerEntry?.let {
                     showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, "", "add_class", null)
                 }
             }
-            addDropdownPlus("Season / Variant") {
+            addDropdownPlus("Season / Variant", onEdit = {
+                val selected = activeVariant
+                val entry = currentCareerEntry
+                if (selected == null || entry == null || activeVariantPath == selectedCareerClassPath || selected.optInt("type", -1) != 2) {
+                    careerInspectorStatus.text = "Choose a season / variant to edit first."
+                } else {
+                    showCareerMenuNodeDialog(entry, selectedCareerSuperGroupIndex, activeVariantPath, "rename_variant", selected)
+                }
+            }) {
                 currentCareerEntry?.let {
                     showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "add_variant", null)
                 }
             }
-            addDropdownPlus("Series") {
+            addDropdownPlus("Series", onEdit = {
+                val selected = seriesById[selectedCareerSeriesId]
+                if (selected == null) careerInspectorStatus.text = "Choose a series to edit first."
+                else showRenameCareerSeriesDialog(selected)
+            }) {
                 if (activeVariant != null) {
                     currentCareerEntry?.let {
                         showNewCareerSeriesDialog(seriesById.values.toList(), selectedCareerSuperGroupIndex, activeVariantPath)
@@ -9904,7 +9936,22 @@ class MainActivity : Activity() {
                     careerInspectorStatus.text = "Choose a class or season before adding a series."
                 }
             }
-            addDropdownPlus("Tier") {
+            addDropdownPlus("Tier", onEdit = {
+                val seriesId = selectedCareerSeriesId
+                val entry = currentCareerEntry
+                val selected = tiersBySeriesId[seriesId].orEmpty().firstOrNull {
+                    it.optInt("id", -1) == selectedCareerTierId
+                }
+                if (entry == null || seriesId < 0 || selected == null) {
+                    careerInspectorStatus.text = "Choose a tier to edit first."
+                } else {
+                    showCareerTierDialog(
+                        entry, seriesId, selected.optInt("id", -1), "rename",
+                        selected.optString("nameText").ifBlank { selected.optString("displayName") },
+                        selected.optString("displayText").ifBlank { selected.optString("displayTitle") }
+                    )
+                }
+            }) {
                 val seriesId = selectedCareerSeriesId
                 val entry = currentCareerEntry
                 if (entry == null || seriesId < 0) {
