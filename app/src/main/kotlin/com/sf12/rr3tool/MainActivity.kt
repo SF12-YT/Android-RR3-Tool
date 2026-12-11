@@ -9134,6 +9134,124 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun runCareerHubFieldPackage(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        section: Int,
+        fieldIndex: Int,
+        value: String,
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Hub Editor",
+            "Updating the selected season hub field and verifying events.dat and language tables…",
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerHubFieldPackage(
+                    root, assets, superGroupIndex, nodePath, section, fieldIndex, value, output
+                )
+            },
+            afterBuild
+        )
+    }
+
+    private fun showCareerHubFieldsDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        hub: JSONObject
+    ) {
+        data class HubField(
+            val section: Int,
+            val index: Int,
+            val label: String,
+            val value: String,
+            val editable: Boolean
+        )
+        val fields = mutableListOf<HubField>()
+        fun collect(section: Int, rawName: String, textName: String, label: String, count: Int) {
+            val raw = hub.optJSONArray(rawName)
+            val resolved = hub.optJSONArray(textName)
+            for (index in 0 until count) {
+                val key = raw?.optString(index).orEmpty()
+                val value = resolved?.optString(index).orEmpty().ifBlank { key }
+                val editable = (key.isBlank() || key.startsWith("GAMETEXT_")) &&
+                    !(section == 0 && index == 3)
+                fields += HubField(section, index, label, value, editable)
+            }
+        }
+        collect(0, "headerStrings", "headerTexts", "Header", 5)
+        collect(1, "footerStrings", "footerTexts", "Footer", 14)
+        val rows = fields.map { field ->
+            val value = field.value.ifBlank {
+                if (field.section == 1) "— empty · tap to add" else "— empty"
+            }
+            val action = when {
+                !field.editable -> "reserved / read-only"
+                field.section == 1 && field.value.isBlank() -> "Add"
+                else -> "Edit"
+            }
+            field.label + " " + (field.index + 1) + " · " + value + "   [" + action + "]"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Season hub fields")
+            .setItems(rows) { _, which ->
+                val field = fields.getOrNull(which) ?: return@setItems
+                if (!field.editable) {
+                    careerInspectorStatus.text = "That hub slot is reserved or contains non-text data."
+                } else {
+                    showCareerHubFieldEditDialog(
+                        entry, superGroupIndex, nodePath,
+                        field.section, field.index,
+                        field.label + " " + (field.index + 1), field.value
+                    )
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showCareerHubFieldEditDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        section: Int,
+        fieldIndex: Int,
+        label: String,
+        initialValue: String
+    ) {
+        val input = editBox(label, initialValue, numeric = false)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (initialValue.isBlank()) "Add " + label else "Edit " + label)
+            .setMessage(
+                if (section == 0) "Required hub header text. This field cannot be cleared."
+                else "Optional hub footer text. Leave it blank to clear this slot."
+            )
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save field", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().trim()
+                when {
+                    section == 0 && value.isBlank() ->
+                        careerInspectorStatus.text = "Required hub header fields cannot be cleared."
+                    value.length > 256 ->
+                        careerInspectorStatus.text = "Hub text must be 256 characters or fewer."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerHubFieldPackage(
+                            entry, superGroupIndex, nodePath, section, fieldIndex, value
+                        )
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private fun runCareerSeriesLinkPackage(
         entry: GameDataFile,
         superGroupIndex: Int,
@@ -9496,6 +9614,21 @@ class MainActivity : Activity() {
                     node.put("nameText", savedName ?: resolvedName ?: Rr3Localization.fallbackName(nameKey))
                     node.put("flavourText", savedFlavour ?: resolvedFlavour.orEmpty())
                     val hub = node.optJSONObject("hub")
+                    if (hub != null) {
+                        fun resolveHubFields(sourceName: String, targetName: String) {
+                            val source = hub.optJSONArray(sourceName)
+                            val resolved = org.json.JSONArray()
+                            for (fieldIndex in 0 until (source?.length() ?: 0)) {
+                                val key = source?.optString(fieldIndex).orEmpty()
+                                val text = Rr3Localization.resolve(key, names)
+                                    ?: if (key.startsWith("GAMETEXT_")) Rr3Localization.fallbackName(key) else key
+                                resolved.put(text)
+                            }
+                            hub.put(targetName, resolved)
+                        }
+                        resolveHubFields("headerStrings", "headerTexts")
+                        resolveHubFields("footerStrings", "footerTexts")
+                    }
                     val hubCards = hub?.optJSONArray("cards")
                     for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
                         val card = hubCards?.optJSONObject(cardIndex) ?: continue
@@ -10422,6 +10555,22 @@ class MainActivity : Activity() {
                     }
                 }
             ))
+            addActionRow(listOf(
+                compactActionButton("Edit hub fields") {
+                    val node = activeVariant
+                    val hub = node?.optJSONObject("hub")
+                    val entry = currentCareerEntry
+                    if (entry != null && node != null &&
+                        activeVariantPath != selectedCareerClassPath &&
+                        node.optInt("type", -1) == 2 && hub != null) {
+                        showCareerHubFieldsDialog(
+                            entry, selectedCareerSuperGroupIndex, activeVariantPath, hub
+                        )
+                    } else {
+                        careerInspectorStatus.text = "Choose a season/variant hub to edit its inner fields."
+                    }
+                }
+            ))
         }
     }
 
@@ -10681,6 +10830,10 @@ class MainActivity : Activity() {
             pages?.optJSONArray(pageIndex)?.length() ?: 0
         }
         val hub = node.optJSONObject("hub")
+        val hubHeaderTexts = hub?.optJSONArray("headerTexts")
+        val visibleHubHeader = (0 until (hubHeaderTexts?.length() ?: 0))
+            .mapNotNull { index -> hubHeaderTexts?.optString(index)?.takeIf { it.isNotBlank() } }
+            .joinToString(" · ")
         val hubLists = hub?.optJSONArray("seriesLists")
         val hubSeriesRefs = (0 until (hubLists?.length() ?: 0)).sumOf { listIndex ->
             hubLists?.optJSONArray(listIndex)?.length() ?: 0
@@ -10697,6 +10850,12 @@ class MainActivity : Activity() {
         card.addView(text(title, 12, UiPalette.text, bold = true), matchWrap())
         if (subtitle.isNotBlank()) {
             card.addView(text(subtitle, 10, UiPalette.textSecondary), matchWrap(top = 2))
+        }
+        if (visibleHubHeader.isNotBlank()) {
+            card.addView(
+                text("Hub fields · " + visibleHubHeader, 9, UiPalette.textSecondary),
+                matchWrap(top = 3)
+            )
         }
         val childCount = node.optJSONArray("children")?.length() ?: 0
         if (seriesRefs > 0 || hubSeriesRefs > 0 || childCount > 0) {
