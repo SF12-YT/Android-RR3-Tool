@@ -3836,6 +3836,16 @@ nfsnl::Rr3GroupNode* rr3CareerNodeAt(
     return node;
 }
 
+bool rr3CareerHubHasSeasonCardFields(const Rr3CareerHubData& hub) {
+    const bool headerFields =
+        !hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
+        !hub.headerStrings[4].empty();
+    const bool footerFields =
+        !hub.footerStrings[1].empty() || !hub.footerStrings[2].empty() ||
+        !hub.footerStrings[4].empty();
+    return headerFields || footerFields;
+}
+
 const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
     const std::vector<nfsnl::Rr3GroupNode>& nodes) {
     const nfsnl::Rr3GroupNode* fallback = nullptr;
@@ -3848,9 +3858,7 @@ const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
         if (!fallback) fallback = &node;
         Rr3CareerHubData hub;
         if (rr3CareerHubRead(node.type2, hub) &&
-            !hub.headerStrings[1].empty() &&
-            !hub.headerStrings[2].empty() &&
-            !hub.headerStrings[4].empty()) {
+            rr3CareerHubHasSeasonCardFields(hub)) {
             return &node;
         }
     }
@@ -3863,9 +3871,7 @@ const nfsnl::Rr3GroupNode* rr3CareerFindDirectHubTemplate(
         if (node.type != 2 || node.type2.empty()) continue;
         Rr3CareerHubData hub;
         if (rr3CareerHubRead(node.type2, hub) &&
-            !hub.headerStrings[1].empty() &&
-            !hub.headerStrings[2].empty() &&
-            !hub.headerStrings[4].empty())
+            rr3CareerHubHasSeasonCardFields(hub))
             return &node;
     }
     return nullptr;

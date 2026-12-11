@@ -9220,6 +9220,19 @@ class MainActivity : Activity() {
             "Season card image",
             "Season screen name"
         )
+        val headerStrings = hub.optJSONArray("headerStrings")
+        val footerStrings = hub.optJSONArray("footerStrings")
+        fun hasSeasonFields(fields: org.json.JSONArray?): Boolean =
+            listOf(1, 2, 4).any { index -> !fields?.optString(index).isNullOrBlank() }
+        val legacySeasonFieldsInFooter =
+            !hasSeasonFields(headerStrings) && hasSeasonFields(footerStrings)
+        val legacyFooterLabels = listOf(
+            "Legacy season feature ID",
+            "Season card title",
+            "Season card description",
+            "Season card image",
+            "Season screen name"
+        )
         fun collect(section: Int, rawName: String, textName: String, count: Int) {
             val raw = hub.optJSONArray(rawName)
             val resolved = hub.optJSONArray(textName)
@@ -9232,6 +9245,8 @@ class MainActivity : Activity() {
                 val editable = key.startsWith("GAMETEXT_", ignoreCase = true)
                 val label = if (section == 0) {
                     headerLabels.getOrElse(index) { "Header slot " + (index + 1) }
+                } else if (legacySeasonFieldsInFooter && index < legacyFooterLabels.size) {
+                    legacyFooterLabels[index]
                 } else {
                     "Footer text slot " + (index + 1)
                 }
