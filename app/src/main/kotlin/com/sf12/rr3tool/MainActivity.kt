@@ -9176,8 +9176,9 @@ class MainActivity : Activity() {
             for (index in 0 until count) {
                 val key = raw?.optString(index).orEmpty()
                 val value = resolved?.optString(index).orEmpty().ifBlank { key }
-                val editable = (key.isBlank() || key.startsWith("GAMETEXT_")) &&
-                    !(section == 0 && index == 3)
+                val keyLike = key.all { it.isLetterOrDigit() || it == '_' }
+                val editable = !(section == 0 && index == 3) &&
+                    (section == 0 || key.isBlank() || keyLike)
                 fields += HubField(section, index, label, value, editable)
             }
         }
