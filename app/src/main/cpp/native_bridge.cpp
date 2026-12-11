@@ -3995,35 +3995,35 @@ bool rr3CareerSetHubLabels(
     // Detect the actual populated block instead of assuming every season has
     // the same schema generation.
     const bool headerSeasonFields =
-        !hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
+        !hub.headerStrings[1].empty() && !hub.headerStrings[2].empty() &&
         !hub.headerStrings[4].empty();
     const bool footerSeasonFields =
-        !hub.footerStrings[1].empty() || !hub.footerStrings[2].empty() ||
+        !hub.footerStrings[1].empty() && !hub.footerStrings[2].empty() &&
         !hub.footerStrings[4].empty();
-    std::array<std::string, 5>* seasonFields = nullptr;
-    if (headerSeasonFields) seasonFields = &hub.headerStrings;
-    else if (footerSeasonFields) seasonFields = &hub.footerStrings;
-    else {
+    const bool useFooterSeasonFields = !headerSeasonFields && footerSeasonFields;
+    if (!headerSeasonFields && !footerSeasonFields) {
         why = "The copied hub does not contain a recognised season-card title layout.";
         return false;
     }
-    if (hub.headerStrings[0].empty() || (*seasonFields)[1].empty() ||
-        (*seasonFields)[2].empty() || (*seasonFields)[4].empty()) {
-        why = "The copied hub is missing one or more required season title fields.";
+    auto seasonField = [&](size_t index) -> std::string& {
+        return useFooterSeasonFields ? hub.footerStrings[index] : hub.headerStrings[index];
+    };
+    if (hub.headerStrings[0].empty()) {
+        why = "The copied hub is missing its required screen heading.";
         return false;
     }
 
     const std::string slug = rr3NativeSlug(name);
     const std::string year = rr3CareerFindYear(name);
     const std::string cardTitle = rr3CareerReplaceTemplateYear(
-        texts.get((*seasonFields)[1]), year, name);
+        texts.get(seasonField(1)), year, name);
     const std::string cardDescription = flavour.empty()
-        ? rr3CareerReplaceTemplateYear(texts.get((*seasonFields)[2]), year, name)
+        ? rr3CareerReplaceTemplateYear(texts.get(seasonField(2)), year, name)
         : flavour;
     const std::string screenName = rr3CareerReplaceTemplateYear(
-        texts.get((*seasonFields)[4]), year, name);
+        texts.get(seasonField(4)), year, name);
 
-    auto setTextField = [&](std::array<std::string, 5>& fields,
+    auto setTextField = [&](auto& fields,
                             size_t fieldIndex, const std::string& value,
                             int keyField) {
         const std::string oldKey = fields[fieldIndex];
@@ -4038,9 +4038,9 @@ bool rr3CareerSetHubLabels(
     // The page heading always stays in headerStrings[0], even on legacy
     // layouts where the season-card fields moved into footerStrings.
     if (!setTextField(hub.headerStrings, 0, name, 1) ||
-        !setTextField(*seasonFields, 1, cardTitle, 2) ||
-        !setTextField(*seasonFields, 2, cardDescription, 3) ||
-        !setTextField(*seasonFields, 4, screenName, 5)) {
+        !setTextField(useFooterSeasonFields ? hub.footerStrings : hub.headerStrings, 1, cardTitle, 2) ||
+        !setTextField(useFooterSeasonFields ? hub.footerStrings : hub.headerStrings, 2, cardDescription, 3) ||
+        !setTextField(useFooterSeasonFields ? hub.footerStrings : hub.headerStrings, 4, screenName, 5)) {
         why = "The copied hub has incomplete localized season title fields.";
         return false;
     }
