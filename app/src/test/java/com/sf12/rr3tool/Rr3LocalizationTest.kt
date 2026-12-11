@@ -70,4 +70,14 @@ class Rr3LocalizationTest {
         assertNull(Rr3Localization.resolve("KEY_TWO", lookup))
     }
 
+    @Test
+    fun trailingBlankTableRowsDoNotShiftTranslations() {
+        val lookup = Rr3Localization.buildEnglishLookup(
+            listOf("KEY_ONE", "KEY_TWO", ""),
+            listOf("First translation", "Second translation")
+        )
+        assertEquals("First translation", Rr3Localization.resolve("KEY_ONE", lookup))
+        assertEquals("Second translation", Rr3Localization.resolve("KEY_TWO", lookup))
+    }
+
 }

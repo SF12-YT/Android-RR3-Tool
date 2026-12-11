@@ -4075,6 +4075,13 @@ bool rr3CareerBuildEnglishTextLookup(
     std::vector<std::string> keys;
     std::vector<std::string> values;
     if (!loadRows(gameTextPath, keys) || !loadRows(englishTextPath, values)) return false;
+    auto trimTrailingEmptyRows = [](std::vector<std::string>& rows) {
+        while (!rows.empty() && rows.back().empty()) rows.pop_back();
+    };
+    // A terminal newline may create one final empty row in only one file.
+    // It is safe to normalize that terminator, but never to shift interior rows.
+    trimTrailingEmptyRows(keys);
+    trimTrailingEmptyRows(values);
 
     // gametext.txt and text_en.txt are parallel line tables. A length
     // mismatch means this is not a verified pair; applying a guessed offset

@@ -21,8 +21,10 @@ internal object Rr3Localization {
 
     fun buildEnglishLookup(keys: List<String>, values: List<String>): Map<String, String> {
         val result = LinkedHashMap<String, String>()
-        val keyRows = keys.map(::clean)
-        val valueRows = values.map(::cleanDisplay)
+        // A final newline is a file terminator, not a translatable row.
+        // Normalize trailing blank rows only; never shift rows inside a table.
+        val keyRows = keys.map(::clean).dropLastWhile { it.isBlank() }
+        val valueRows = values.map(::cleanDisplay).dropLastWhile { it.isBlank() }
 
         // Some RR3 language files store key/value pairs directly on each line.
         keyRows.forEach { row ->
