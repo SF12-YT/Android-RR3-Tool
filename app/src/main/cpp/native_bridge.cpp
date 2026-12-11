@@ -3975,8 +3975,132 @@ std::string rr3CareerReplaceTemplateYear(
     return result;
 }
 
+std::string rr3CareerCleanTextRow(std::string value) {
+    if (value.size() >= 3 &&
+        static_cast<uint8_t>(value[0]) == 0xEF &&
+        static_cast<uint8_t>(value[1]) == 0xBB &&
+        static_cast<uint8_t>(value[2]) == 0xBF) {
+        value.erase(0, 3);
+    }
+    const size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const size_t last = value.find_last_not_of(" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+std::string rr3CareerNormalizeTextKey(const std::string& value) {
+    std::string key = rr3CareerCleanTextRow(value);
+    for (char& ch : key) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    return key;
+}
+
+bool rr3CareerLooksLikeTextKey(const std::string& value) {
+    if (value.empty()) return false;
+    return std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '_';
+    });
+}
+
+std::vector<std::string> rr3CareerSplitTextRows(const std::string& value) {
+    std::vector<std::string> rows;
+    size_t start = 0;
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (value[i] != '\r' && value[i] != '\n') continue;
+        rows.push_back(value.substr(start, i - start));
+        if (value[i] == '\r' && i + 1 < value.size() && value[i + 1] == '\n') ++i;
+        start = i + 1;
+    }
+    rows.push_back(value.substr(start));
+    for (std::string& row : rows) row = rr3CareerCleanTextRow(std::move(row));
+    return rows;
+}
+
+bool rr3CareerBuildEnglishTextLookup(
+    const std::vector<std::string>& assets,
+    const std::function<bool(const std::string&, nfsnl::Bytes&)>& read,
+    std::map<std::string, std::string>& lookup) {
+    std::string gameTextPath;
+    std::string englishTextPath;
+    for (const std::string& path : assets) {
+        const size_t slash = path.find_last_of("/\\");
+        std::string leaf = path.substr(slash == std::string::npos ? 0 : slash + 1);
+        for (char& ch : leaf) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        if (leaf == "gametext.txt") gameTextPath = path;
+        else if (leaf == "text_en.txt") englishTextPath = path;
+    }
+    if (gameTextPath.empty() || englishTextPath.empty()) return false;
+
+    auto loadRows = [&](const std::string& path, std::vector<std::string>& rows) {
+        nfsnl::Bytes stored;
+        if (!read(path, stored) || stored.empty()) return false;
+        nfsnl::Bytes decoded;
+        if (nfsnl::rr3TextIsPlain(stored.data(), stored.size())) {
+            decoded = std::move(stored);
+        } else if (!nfsnl::rr3TextTransform(stored.data(), stored.size(), decoded)) {
+            return false;
+        }
+        const std::string content(decoded.begin(), decoded.end());
+        rows = rr3CareerSplitTextRows(content);
+        return !rows.empty();
+    };
+
+    std::vector<std::string> keys;
+    std::vector<std::string> values;
+    if (!loadRows(gameTextPath, keys) || !loadRows(englishTextPath, values)) return false;
+
+    // Some RR3 releases have a small line-count/offset difference between
+    // gametext.txt and text_en.txt. Match the same offset strategy used by
+    // the Android localization reader instead of indexing both files blindly.
+    for (const std::string& row : keys) {
+        const size_t separator = row.find_first_of("\t=");
+        if (separator == std::string::npos || separator == 0) continue;
+        const std::string key = rr3CareerCleanTextRow(row.substr(0, separator));
+        const std::string value = rr3CareerCleanTextRow(row.substr(separator + 1));
+        if (rr3CareerLooksLikeTextKey(key) && !value.empty())
+            lookup[rr3CareerNormalizeTextKey(key)] = value;
+    }
+
+    const std::vector<int> offsets = keys.size() == values.size()
+        ? std::vector<int>{0} : std::vector<int>{0, -1, 1, -2, 2};
+    int bestOffset = 0;
+    int bestScore = -1;
+    for (int offset : offsets) {
+        int score = 0;
+        for (size_t keyIndex = 0; keyIndex < keys.size(); ++keyIndex) {
+            const int64_t valueIndex = static_cast<int64_t>(keyIndex) + offset;
+            if (valueIndex < 0 || static_cast<size_t>(valueIndex) >= values.size()) continue;
+            const std::string& key = keys[keyIndex];
+            const std::string& value = values[static_cast<size_t>(valueIndex)];
+            if (rr3CareerLooksLikeTextKey(key) && !value.empty() &&
+                !rr3CareerLooksLikeTextKey(value)) ++score;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestOffset = offset;
+        }
+    }
+
+    for (size_t keyIndex = 0; keyIndex < keys.size(); ++keyIndex) {
+        const std::string& key = keys[keyIndex];
+        const int64_t valueIndex = static_cast<int64_t>(keyIndex) + bestOffset;
+        if (!rr3CareerLooksLikeTextKey(key) || valueIndex < 0 ||
+            static_cast<size_t>(valueIndex) >= values.size()) continue;
+        const std::string& value = values[static_cast<size_t>(valueIndex)];
+        if (!value.empty() && !rr3CareerLooksLikeTextKey(value))
+            lookup.emplace(rr3CareerNormalizeTextKey(key), value);
+    }
+    return !lookup.empty();
+}
+
 bool rr3CareerSetHubLabels(
     nfsnl::Rr3GroupNode& node, nfsnl::Rr3Texts& texts,
+    const std::vector<std::string>& assets,
+    const std::function<bool(const std::string&, nfsnl::Bytes&)>& read,
     const std::string& name, const std::string& flavour,
     int32_t id, std::string& why) {
     if (node.type != 2 || node.type2.empty()) {
@@ -4013,15 +4137,36 @@ bool rr3CareerSetHubLabels(
         return false;
     }
 
+    (void)flavour; // Menu flavour belongs to node.base[1], never the season-card blurb.
+    std::map<std::string, std::string> englishLookup;
+    rr3CareerBuildEnglishTextLookup(assets, read, englishLookup);
+    auto localizedTemplate = [&](const std::string& key) -> std::string {
+        const auto found = englishLookup.find(rr3CareerNormalizeTextKey(key));
+        return found == englishLookup.end() ? std::string() : found->second;
+    };
+
     const std::string slug = rr3NativeSlug(name);
     const std::string year = rr3CareerFindYear(name);
-    const std::string cardTitle = rr3CareerReplaceTemplateYear(
-        texts.get(seasonField(1)), year, name);
-    const std::string cardDescription = flavour.empty()
-        ? rr3CareerReplaceTemplateYear(texts.get(seasonField(2)), year, name)
-        : flavour;
-    const std::string screenName = rr3CareerReplaceTemplateYear(
-        texts.get(seasonField(4)), year, name);
+    const std::string titleKey = seasonField(1);
+    const std::string descriptionKey = seasonField(2);
+    const std::string screenKey = seasonField(4);
+    const std::string titleTemplate = localizedTemplate(titleKey);
+    const std::string descriptionTemplate = localizedTemplate(descriptionKey);
+    const std::string screenTemplate = localizedTemplate(screenKey);
+
+    std::string cardTitle = titleTemplate.empty()
+        ? name : rr3CareerReplaceTemplateYear(titleTemplate, year, name);
+    if (titleTemplate.empty() &&
+        titleKey.find("_SEASON_CARD_TITLE") != std::string::npos &&
+        !year.empty()) {
+        cardTitle = year + " SEASON";
+    }
+    const std::string cardDescription = descriptionTemplate.empty()
+        ? (descriptionKey.find("F1_HUB_") != std::string::npos && !year.empty()
+            ? "Take on the " + year + " Season of Formula 1" : name)
+        : rr3CareerReplaceTemplateYear(descriptionTemplate, year, name);
+    const std::string screenName = screenTemplate.empty()
+        ? name : rr3CareerReplaceTemplateYear(screenTemplate, year, name);
 
     auto setTextField = [&](std::string& field, const std::string& value,
                             int keyField) {
@@ -4446,7 +4591,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
                 return toJava(env, errorJson(why));
-            if (!rr3CareerSetHubLabels(added, texts, name, flavour,
+            if (!rr3CareerSetHubLabels(added, texts, assets, read, name, flavour,
                                        static_cast<int32_t>(parent->children.size()), why))
                 return toJava(env, errorJson(why));
             parent->children.push_back(std::move(added));
@@ -4461,7 +4606,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 if (!rr3CareerSetNodeLabels(*target, texts, name, flavour,
                                             static_cast<int32_t>(pathParts.back()), why))
                     return toJava(env, errorJson(why));
-                if (!rr3CareerSetHubLabels(*target, texts, name, flavour,
+                if (!rr3CareerSetHubLabels(*target, texts, assets, read, name, flavour,
                                            static_cast<int32_t>(pathParts.back()), why))
                     return toJava(env, errorJson(why));
                 report = "Updated the menu selection name to \"" + name + "\".";
