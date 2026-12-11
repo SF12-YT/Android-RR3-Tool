@@ -853,7 +853,7 @@ class MainActivity : Activity() {
                 "Car Editor" to "Cars", "Liveries" to "Cars",
                 "Track Inspector" to "Tracks", "Career" to "Events",
                 "About" to "Settings",
-                "Vehicle Lab" to "Cars", "Livery Studio" to "Workshop",
+                "Vehicle Lab" to "Cars", "UV Export" to "Cars", "Livery Studio" to "Workshop",
                 "Batch Tools" to "Workshop", "Asset Graph" to "Workshop",
                 "Event Explorer" to "Workshop", "Binary Lab" to "Workshop",
                 "Depot Diagnostics" to "Workshop", "Modification History" to "Workshop",
@@ -1686,7 +1686,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) = Unit
         })
         val workshopToolNames = listOf(
-            "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+            "Vehicle Lab", "UV Export", "Livery Studio", "Batch Tools", "Asset Graph",
             "Event Explorer", "Binary Lab", "Depot Diagnostics",
             "Modification History", "Projects"
         )
