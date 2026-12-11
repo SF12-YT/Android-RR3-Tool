@@ -9228,7 +9228,10 @@ class MainActivity : Activity() {
                 matchWrap()
             )
             description.addView(
-                text(detail, 10, UiPalette.textSecondary, maxLines = 3),
+                text(detail, 10, UiPalette.textSecondary).apply {
+                    maxLines = 3
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
                 matchWrap(top = 2)
             )
             row.addView(
