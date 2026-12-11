@@ -2872,10 +2872,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
             for (uint32_t i = 0; i < count && valid; ++i) list.push_back(readI32());
         }
         readI32();
-        for (int i = 0; i < 5 && valid; ++i) readString();
-        readU8();
+        std::vector<std::string> headerStrings;
+        for (int i = 0; i < 5 && valid; ++i) headerStrings.push_back(readString());
+        const uint8_t hubEnabled = readU8();
         readI32();
-        for (int i = 0; i < 14 && valid; ++i) readString();
+        std::vector<std::string> footerStrings;
+        for (int i = 0; i < 14 && valid; ++i) footerStrings.push_back(readString());
 
         struct HubCard {
             int32_t seriesId;
@@ -2913,7 +2915,18 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
             }
             out << ']';
         }
-        out << "],\"cards\":[";
+        out << "],\"headerStrings\":[";
+        for (size_t i = 0; i < headerStrings.size(); ++i) {
+            if (i) out << ',';
+            out << jsonString(headerStrings[i]);
+        }
+        out << "],\"footerStrings\":[";
+        for (size_t i = 0; i < footerStrings.size(); ++i) {
+            if (i) out << ',';
+            out << jsonString(footerStrings[i]);
+        }
+        out << "],\"enabled\":" << static_cast<unsigned>(hubEnabled)
+            << ",\"cards\":[";
         for (size_t i = 0; i < cards.size(); ++i) {
             if (i) out << ',';
             const auto& card = cards[i];
@@ -3432,6 +3445,14 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                                    job.seriesId < 0 ? &madeId : nullptr))
             return toJava(env, errorJson(report.empty() ? "The career series could not be built." : report));
         if (job.seriesId < 0) {
+            std::vector<std::string> removedTextPaths;
+            for (auto& output : outputs) {
+                if (output.type != "text") continue;
+                const std::string originalPath = output.path;
+                if (!rr3ResolveCareerTextPath(assets, output.path, why))
+                    return toJava(env, errorJson(why));
+                if (output.path != originalPath) removedTextPaths.push_back(originalPath);
+            }
             auto endsWith = [](const std::string& value, const std::string& suffix) {
                 return value.size() >= suffix.size() &&
                     value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -3515,22 +3536,29 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                 return toJava(env, errorJson("The tier-corrected career file failed its NCT round-trip check."));
             const std::string eventsOutputPath = eventsOutput->path;
             eventsOutput->data = encoded;
-            if (!assetListOutput) {
-                std::string assetListPath;
-                for (const auto& path : assets) {
-                    std::string lower = path;
-                    std::transform(lower.begin(), lower.end(), lower.begin(),
-                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                    if (endsWith(lower, "asset_list_base.txtcache.txt")) { assetListPath = path; break; }
-                }
-                nfsnl::Bytes assetRaw;
-                if (assetListPath.empty() || !read(assetListPath, assetRaw))
-                    return toJava(env, errorJson("The asset list could not be read to update the generated career checksum."));
-                outputs.push_back({assetListPath, std::move(assetRaw), "asset list"});
-                assetListOutput = &outputs.back();
+            std::string assetListPath;
+            for (const auto& path : assets) {
+                std::string lower = path;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (endsWith(lower, "asset_list_base.txtcache.txt")) { assetListPath = path; break; }
             }
-            const std::vector<std::pair<std::string, nfsnl::Bytes>> changedFiles = {{eventsOutputPath, encoded}};
-            assetListOutput->data = rr3RemoveAssetListEntries(assetListOutput->data, {}, changedFiles);
+            nfsnl::Bytes assetRaw;
+            if (assetListPath.empty() || !read(assetListPath, assetRaw))
+                return toJava(env, errorJson("The asset list could not be read to update the generated career checksum."));
+            if (!assetListOutput) {
+                outputs.push_back({assetListPath, {}, "asset list"});
+                assetListOutput = &outputs.back();
+            } else {
+                assetListOutput->path = assetListPath;
+            }
+            std::vector<std::pair<std::string, nfsnl::Bytes>> changedFiles;
+            changedFiles.reserve(outputs.size() - 1);
+            for (const auto& output : outputs) {
+                if (output.type == "asset list") continue;
+                changedFiles.emplace_back(output.path, output.data);
+            }
+            assetListOutput->data = rr3RemoveAssetListEntries(assetRaw, removedTextPaths, changedFiles);
             report += " Preserved the matching source tier, allowed cars and event records for every copied tier.";
         }
         std::string why;
@@ -3920,6 +3948,38 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
     return true;
 }
 
+bool rr3ResolveCareerTextPath(const std::vector<std::string>& assets,
+                              std::string& relativePath, std::string& why) {
+    if (relativePath.find('/') != std::string::npos ||
+        relativePath.find('\\\\') != std::string::npos) return true;
+    auto lower = [](std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    };
+    const std::string wanted = lower(relativePath);
+    std::vector<std::string> matches;
+    for (const auto& asset : assets) {
+        const size_t slash = asset.find_last_of("/\\\\");
+        const std::string leaf = slash == std::string::npos ? asset : asset.substr(slash + 1);
+        if (lower(leaf) == wanted) matches.push_back(asset);
+    }
+    std::sort(matches.begin(), matches.end());
+    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+    if (matches.size() == 1) {
+        relativePath = matches.front();
+        return true;
+    }
+    if (matches.empty()) {
+        why = "The changed localized text file " + relativePath +
+            " could not be matched to an indexed depot path.";
+    } else {
+        why = "More than one indexed depot file is named " + relativePath +
+            "; refusing to write localized text to an ambiguous path.";
+    }
+    return false;
+}
+
 bool rr3CareerWritePackage(
     const std::string& assetRoot,
     const std::vector<std::string>& assets,
@@ -3945,10 +4005,17 @@ bool rr3CareerWritePackage(
         why = "The updated events.dat failed its NCT round-trip check.";
         return false;
     }
+    std::vector<std::pair<std::string, nfsnl::Bytes>> resolvedTextFiles = textFiles;
+    std::vector<std::string> removedTextPaths;
+    for (auto& item : resolvedTextFiles) {
+        const std::string originalPath = item.first;
+        if (!rr3ResolveCareerTextPath(assets, item.first, why)) return false;
+        if (item.first != originalPath) removedTextPaths.push_back(originalPath);
+    }
     std::vector<std::pair<std::string, nfsnl::Bytes>> changed = {{eventsPath, encoded}};
     std::vector<nfsnl::Rr3CarOutput> outputs;
     outputs.push_back({eventsPath, encoded, "career"});
-    for (const auto& item : textFiles) {
+    for (const auto& item : resolvedTextFiles) {
         outputs.push_back({item.first, item.second, "text"});
         changed.push_back(item);
     }
@@ -3959,7 +4026,7 @@ bool rr3CareerWritePackage(
     }
     outputs.push_back({
         assetListPath,
-        rr3RemoveAssetListEntries(assetRaw, {}, changed),
+        rr3RemoveAssetListEntries(assetRaw, removedTextPaths, changed),
         "asset list"
     });
     return rr3NativeWriteOutputs(outputRoot, outputs, why);
