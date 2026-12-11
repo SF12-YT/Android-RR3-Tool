@@ -9273,7 +9273,10 @@ class MainActivity : Activity() {
                 )
             }
             body.addView(row, matchWrap())
-            body.addView(divider(UiPalette.outline.copy(alpha = 0.55f)), matchWrap())
+            body.addView(
+                View(this).apply { setBackgroundColor(UiPalette.outline) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+            )
         }
         dialog = AlertDialog.Builder(this)
             .setTitle("Season hub fields")
