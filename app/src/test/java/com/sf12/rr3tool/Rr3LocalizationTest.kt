@@ -70,6 +70,8 @@ class Rr3LocalizationTest {
             "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME",
             "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_SERIES_LOCKED_OWNED",
             "GAMETEXT_RR3_HUB_FORMULA_1_2016_FIELD_1",
+            "GAMETEXT_RR3_CUSTOM_SEASON_CARD_FORMULA_1_2016_FIELD_2",
+            "GAMETEXT_STREAM_GROUP_RR3_CUSTOM_FORMULA_1",
             "UNRELATED_KEY"
         )
         val values = listOf(
@@ -80,6 +82,8 @@ class Rr3LocalizationTest {
             "Grand Prix™ Special Events",
             "PLACEHOLDER UNLOCK REQUIREMENTS",
             "A neighbouring custom track name",
+            "2016 SEASON",
+            "Group Formula 1",
             "An unrelated translation",
             "An extra trailing row"
         )
@@ -90,7 +94,9 @@ class Rr3LocalizationTest {
         assertEquals("GRAND PRIX™\\nSPECIAL EVENTS", Rr3Localization.resolve(keys[2], lookup))
         assertEquals("Grand Prix™ Special Events", Rr3Localization.resolve(keys[4], lookup))
         assertNull(Rr3Localization.resolve(keys[6], lookup))
-        assertNull(Rr3Localization.resolve(keys[7], lookup))
+        assertEquals("2016 SEASON", Rr3Localization.resolve(keys[7], lookup))
+        assertEquals("Group Formula 1", Rr3Localization.resolve(keys[8], lookup))
+        assertNull(Rr3Localization.resolve(keys[9], lookup))
     }
 
     @Test

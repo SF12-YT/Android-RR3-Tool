@@ -57,15 +57,26 @@ internal object Rr3Localization {
                 val index = keyRows.indexOf(key)
                 index >= 0 && valueRows.getOrNull(index) == expected
             }
-            if (verifiedF1Rows) {
-                val safeCount = minOf(keyRows.size, valueRows.size)
-                for (index in 0 until safeCount) {
-                    val key = keyRows[index]
-                    val value = valueRows[index]
-                    if (key.startsWith("GAMETEXT_F1_HUB_") &&
-                        value.isNotBlank() && !looksLikeKey(value)) {
-                        result.putIfAbsent(normalizedKey(key), value)
-                    }
+            val generatedKeyPrefixes = listOf(
+                "GAMETEXT_RR3_CUSTOM_HUB_",
+                "GAMETEXT_RR3_CUSTOM_SEASON_CARD_",
+                "GAMETEXT_RR3_CUSTOM_GROUP_FLAVOUR_",
+                "GAMETEXT_STREAM_GROUP_RR3_CUSTOM_"
+            )
+            val safeCount = minOf(keyRows.size, valueRows.size)
+            for (index in 0 until safeCount) {
+                val key = keyRows[index]
+                val value = valueRows[index]
+                val verifiedStockKey =
+                    verifiedF1Rows && key.startsWith("GAMETEXT_F1_HUB_")
+                // These prefixes are emitted only by the RR3 Tool writer.
+                // Its append operation pads shorter language files before
+                // inserting each new translation at the matching key row.
+                val generatedByThisWriter =
+                    generatedKeyPrefixes.any(key::startsWith)
+                if ((verifiedStockKey || generatedByThisWriter) &&
+                    value.isNotBlank() && !looksLikeKey(value)) {
+                    result.putIfAbsent(normalizedKey(key), value)
                 }
             }
             return result
