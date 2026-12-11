@@ -2819,7 +2819,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3Career(
             << ",\"nameKey\":" << jsonString(tier.head.size() > 0 ? tier.head[0].s : std::string{})
             << ",\"displayKey\":" << jsonString(tier.head.size() > 1 ? tier.head[1].s : std::string{})
             << ",\"cars\":" << tier.cars.size()
-            << ",\"events\":" << tier.events.size() << '}';
+            << ",\"allowedCars\":[";
+        for (size_t carIndex = 0; carIndex < tier.cars.size(); ++carIndex) {
+            if (carIndex) out << ',';
+            out << tier.cars[carIndex].first;
+        }
+        out << "],\"events\":" << tier.events.size() << '}';
     }
     std::vector<int32_t> eventTypes;
     for (const auto& tier : career.tiers)
@@ -3025,7 +3030,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3CareerFile(
             << ",\"nameKey\":" << jsonString(tier.head.size() > 0 ? tier.head[0].s : std::string{})
             << ",\"displayKey\":" << jsonString(tier.head.size() > 1 ? tier.head[1].s : std::string{})
             << ",\"cars\":" << tier.cars.size()
-            << ",\"events\":" << tier.events.size() << '}';
+            << ",\"allowedCars\":[";
+        for (size_t carIndex = 0; carIndex < tier.cars.size(); ++carIndex) {
+            if (carIndex) out << ',';
+            out << tier.cars[carIndex].first;
+        }
+        out << "],\"events\":" << tier.events.size() << '}';
     }
     std::vector<int32_t> eventTypes;
     for (const auto& tier : career.tiers)
@@ -3069,7 +3079,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeInspectRr3CareerTierFile(
             return toJava(env, errorJson("The selected tier was not found in this series."));
         std::ostringstream out;
         out << "{\"ok\":true,\"seriesId\":" << seriesId
-            << ",\"tierId\":" << tierId << ",\"eventItems\":[";
+            << ",\"tierId\":" << tierId << ",\"allowedCars\":[";
+        for (size_t i = 0; i < tier->cars.size(); ++i) {
+            if (i) out << ',';
+            out << tier->cars[i].first;
+        }
+        out << "],\"eventItems\":[";
         for (size_t i = 0; i < tier->events.size(); ++i) {
             const auto& event = tier->events[i];
             if (i) out << ',';
@@ -3349,12 +3364,13 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
     auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
         return rr3NativeReadAsset(assetRoot, path, bytes);
     };
+    std::vector<nfsnl::Rr3Tier> templateTiers;
+    std::string templateEventsPath;
 
     try {
         if (job.seriesId < 0) {
             if (job.title.empty())
                 return toJava(env, errorJson("A new career series needs a display name."));
-            std::string eventsPath;
             for (const auto& path : assets) {
                 std::string lower = path;
                 std::transform(lower.begin(), lower.end(), lower.begin(),
@@ -3362,12 +3378,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                 const std::string eventsSuffix = "data/events.dat.nct";
                 if (lower.size() >= eventsSuffix.size() &&
                     lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0) {
-                    eventsPath = path;
+                    templateEventsPath = path;
                     break;
                 }
             }
             nfsnl::Bytes raw, plain;
-            if (eventsPath.empty() || !read(eventsPath, raw) ||
+            if (templateEventsPath.empty() || !read(templateEventsPath, raw) ||
                 !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
                 return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
             nfsnl::Rr3Career career;
@@ -3380,8 +3396,19 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             if (!templateFound)
                 return toJava(env, errorJson("The selected template series no longer exists in events.dat."));
             for (const auto& tier : career.tiers) {
-                if (tier.seriesId() != job.templateId) continue;
+                if (tier.seriesId() == job.templateId) templateTiers.push_back(tier);
+            }
+            std::sort(templateTiers.begin(), templateTiers.end(),
+                [](const nfsnl::Rr3Tier& a, const nfsnl::Rr3Tier& b) {
+                    return a.indexInSeries() < b.indexInSeries();
+                });
+            for (size_t tierIndex = 0; tierIndex < templateTiers.size(); ++tierIndex) {
+                const auto& tier = templateTiers[tierIndex];
+                if (tier.indexInSeries() != static_cast<int32_t>(tierIndex))
+                    return toJava(env, errorJson("The selected template series has non-contiguous tier indexes; its tier mapping cannot be copied safely."));
                 for (const auto& event : tier.events) {
+                    if (event.a.size() < 9)
+                        return toJava(env, errorJson("The selected template contains an unsupported event record."));
                     job.events.push_back({
                         event.track(), event.type(), event.laps(), event.fame(),
                         event.reward(), tier.indexInSeries()
@@ -3398,7 +3425,89 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
         int32_t madeId = -1;
         if (!nfsnl::rr3SeriesBuild(job, assets, read, outputs, report,
                                    job.seriesId < 0 ? &madeId : nullptr))
-            return toJava(env, errorJson(report.empty() ? "RR3 could not build the career series." : report));
+            return toJava(env, errorJson(report.empty() ? "The career series could not be built." : report));
+        if (job.seriesId < 0) {
+            auto endsWith = [](const std::string& value, const std::string& suffix) {
+                return value.size() >= suffix.size() &&
+                    value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+            };
+            nfsnl::Rr3CarOutput* eventsOutput = nullptr;
+            nfsnl::Rr3CarOutput* assetListOutput = nullptr;
+            for (auto& output : outputs) {
+                std::string lower = output.path;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (endsWith(lower, "data/events.dat.nct")) eventsOutput = &output;
+                if (endsWith(lower, "asset_list_base.txtcache.txt")) assetListOutput = &output;
+            }
+            if (!eventsOutput || templateTiers.empty())
+                return toJava(env, errorJson("The generated career package is missing its tier data or events.dat output."));
+            nfsnl::Bytes generatedPlain;
+            if (!nfsnl::nctTransform(eventsOutput->data.data(), eventsOutput->data.size(), generatedPlain, nullptr))
+                return toJava(env, errorJson("The generated career events.dat could not be decoded for tier verification."));
+            nfsnl::Rr3Career generatedCareer;
+            std::string why;
+            if (!nfsnl::rr3CareerRead(generatedPlain.data(), generatedPlain.size(), generatedCareer, why))
+                return toJava(env, errorJson("The generated career events.dat could not be parsed: " + why));
+            std::vector<nfsnl::Rr3Tier*> generatedTiers;
+            for (auto& tier : generatedCareer.tiers)
+                if (tier.seriesId() == madeId) generatedTiers.push_back(&tier);
+            std::sort(generatedTiers.begin(), generatedTiers.end(),
+                [](const nfsnl::Rr3Tier* a, const nfsnl::Rr3Tier* b) {
+                    return a->indexInSeries() < b->indexInSeries();
+                });
+            if (generatedTiers.size() != templateTiers.size())
+                return toJava(env, errorJson("The generated series tier count does not match the selected template."));
+            for (size_t tierIndex = 0; tierIndex < generatedTiers.size(); ++tierIndex) {
+                auto& targetTier = *generatedTiers[tierIndex];
+                const auto& sourceTier = templateTiers[tierIndex];
+                if (targetTier.indexInSeries() != sourceTier.indexInSeries() ||
+                    targetTier.events.size() != sourceTier.events.size())
+                    return toJava(env, errorJson("A generated tier does not match its selected template tier."));
+                targetTier.cars = sourceTier.cars;
+                targetTier.banners = sourceTier.banners;
+                for (size_t eventIndex = 0; eventIndex < targetTier.events.size(); ++eventIndex) {
+                    auto generatedEvent = targetTier.events[eventIndex];
+                    auto copiedEvent = sourceTier.events[eventIndex];
+                    if (generatedEvent.a.size() < 9 || copiedEvent.a.size() < 9)
+                        return toJava(env, errorJson("A template event has an unsupported binary record layout."));
+                    copiedEvent.a[0].u = generatedEvent.a[0].u;
+                    copiedEvent.a[1].u = generatedEvent.a[1].u;
+                    copiedEvent.a[2].s = generatedEvent.a[2].s;
+                    copiedEvent.a[3].u = generatedEvent.a[3].u;
+                    copiedEvent.a[7].u = generatedEvent.a[7].u;
+                    copiedEvent.a[8].u = generatedEvent.a[8].u;
+                    targetTier.events[eventIndex] = std::move(copiedEvent);
+                }
+            }
+            const nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(generatedCareer);
+            nfsnl::Rr3Career verified;
+            if (rebuilt.empty() || !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verified, why))
+                return toJava(env, errorJson("The tier-corrected career file failed read-back verification: " + why));
+            const nfsnl::Bytes encoded = rr3EncodeNct(rebuilt, "events.dat");
+            nfsnl::Bytes decodedAgain;
+            if (!nfsnl::nctTransform(encoded.data(), encoded.size(), decodedAgain, nullptr) || decodedAgain != rebuilt)
+                return toJava(env, errorJson("The tier-corrected career file failed its NCT round-trip check."));
+            const std::string eventsOutputPath = eventsOutput->path;
+            eventsOutput->data = encoded;
+            if (!assetListOutput) {
+                std::string assetListPath;
+                for (const auto& path : assets) {
+                    std::string lower = path;
+                    std::transform(lower.begin(), lower.end(), lower.begin(),
+                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (endsWith(lower, "asset_list_base.txtcache.txt")) { assetListPath = path; break; }
+                }
+                nfsnl::Bytes assetRaw;
+                if (assetListPath.empty() || !read(assetListPath, assetRaw))
+                    return toJava(env, errorJson("The asset list could not be read to update the generated career checksum."));
+                outputs.push_back({assetListPath, std::move(assetRaw), "asset list"});
+                assetListOutput = &outputs.back();
+            }
+            const std::vector<std::pair<std::string, nfsnl::Bytes>> changedFiles = {{eventsOutputPath, encoded}};
+            assetListOutput->data = rr3RemoveAssetListEntries(assetListOutput->data, {}, changedFiles);
+            report += " Preserved the matching source tier, allowed cars and event records for every copied tier.";
+        }
         std::string why;
         if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
             return toJava(env, errorJson(why));
@@ -3662,6 +3771,19 @@ const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
     return fallback;
 }
 
+const nfsnl::Rr3GroupNode* rr3CareerFindDirectHubTemplate(
+    const std::vector<nfsnl::Rr3GroupNode>& nodes) {
+    for (const auto& node : nodes) {
+        if (node.type != 2 || node.type2.empty()) continue;
+        Rr3CareerHubData hub;
+        if (rr3CareerHubRead(node.type2, hub) &&
+            !hub.headerStrings[1].empty() &&
+            !hub.headerStrings[2].empty() &&
+            !hub.headerStrings[4].empty())
+            return &node;
+    }
+    return nullptr;
+}
 std::vector<nfsnl::Rr3GroupNode>* rr3CareerNodeListAt(
     nfsnl::Rr3SuperGroup& group, const std::vector<size_t>& parentPath) {
     if (parentPath.empty()) return &group.groups;
@@ -3693,15 +3815,10 @@ std::string rr3CareerUniqueMenuTextKey(
         ? base : "GAMETEXT_" + base;
     if (texts.keyLine.find(lookupKey) == texts.keyLine.end()) return base;
 
-    static const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     for (int attempt = 0; attempt < 10000; ++attempt) {
-        int value = std::max(0, id + attempt);
-        std::string suffix;
-        do {
-            suffix.insert(suffix.begin(), letters[value % 26]);
-            value = value / 26 - 1;
-        } while (value >= 0);
-        const std::string candidate = base + "_COPY_" + suffix;
+        std::string candidate = base + "_NODE_" + std::to_string(std::max(0, id));
+        if (field) candidate += "_FIELD_" + std::to_string(field);
+        if (attempt) candidate += "_" + std::to_string(attempt + 1);
         const std::string candidateLookup = candidate.rfind("GAMETEXT_", 0) == 0
             ? candidate : "GAMETEXT_" + candidate;
         if (texts.keyLine.find(candidateLookup) == texts.keyLine.end()) return candidate;
@@ -3768,8 +3885,8 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         hub.seriesId = -1;
         for (auto& list : hub.seriesLists) list.clear();
         hub.cards.clear();
-        for (auto& value : hub.footerStrings) value.clear();
-        for (auto& value : node.base2) value.s.clear();
+        // Preserve secondary hub strings and node metadata so copied season
+        // selections retain the menu fields required by RR3.
         node.type2 = rr3CareerHubWrite(hub);
     }
     return true;
@@ -3834,7 +3951,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerTierPackage(
     const std::string display = fromJava(env, displayText);
     if (assetRoot.empty() || outputRoot.empty() || seriesId < 0)
         return toJava(env, errorJson("The indexed assets, output folder or series ID is invalid."));
-    if (operation != "add" && operation != "rename" && operation != "remove")
+    if (operation != "add" && operation != "rename" &&
+        operation != "remove" && operation != "set_cars")
         return toJava(env, errorJson("Unknown Career tier operation."));
     std::vector<std::string> assets;
     if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
@@ -3928,6 +4046,32 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerTierPackage(
             report = "Added tier " + std::to_string(resultTierId) +
                 " to series " + std::to_string(seriesId) +
                 " by copying tier " + std::to_string(templateTierId) + ".";
+        } else if (operation == "set_cars") {
+            std::map<int32_t, uint8_t> previousFlags;
+            for (const auto& item : tier->cars) previousFlags[item.first] = item.second;
+            std::set<int32_t> seenIds;
+            std::vector<std::pair<int32_t, uint8_t>> selectedCars;
+            std::stringstream input(name);
+            std::string token;
+            while (std::getline(input, token, ',')) {
+                const size_t first = token.find_first_not_of(" \t\r\n");
+                if (first == std::string::npos) continue;
+                const size_t last = token.find_last_not_of(" \t\r\n");
+                token = token.substr(first, last - first + 1);
+                std::stringstream valueStream(token);
+                int64_t parsed = -1;
+                valueStream >> parsed;
+                if (!valueStream || !valueStream.eof() || parsed < 0 ||
+                    parsed > std::numeric_limits<int32_t>::max())
+                    return toJava(env, errorJson("Allowed car IDs must be non-negative whole numbers."));
+                const int32_t carId = static_cast<int32_t>(parsed);
+                if (!seenIds.insert(carId).second)
+                    return toJava(env, errorJson("The allowed-car list contains a duplicate ID."));
+                const auto old = previousFlags.find(carId);
+                selectedCars.emplace_back(carId, old == previousFlags.end() ? uint8_t(3) : old->second);
+            }
+            tier->cars = std::move(selectedCars);
+            report = "Updated the allowed-car list for tier " + std::to_string(tierId) + ".";
         } else if (operation == "rename") {
             if (name.empty())
                 return toJava(env, errorJson("Enter a name for the tier."));
@@ -4063,7 +4207,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             // Prefer an existing season under this same class. Falling back
             // to another category is only for classes with no local season hub.
             const nfsnl::Rr3GroupNode* templateNode =
-                rr3CareerFindHubTemplate(parent->children);
+                rr3CareerFindDirectHubTemplate(parent->children);
+            if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children);
             if (!templateNode) templateNode = rr3CareerFindHubTemplate(superGroup.groups);
             if (!templateNode)
                 return toJava(env, errorJson(

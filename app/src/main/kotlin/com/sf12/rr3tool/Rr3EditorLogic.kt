@@ -300,9 +300,13 @@ internal object Rr3EditorLogic {
         val variant = time.trim()
         if (variant.isNotBlank()) {
             val escaped = Regex.escape(variant)
-            result = result
-                .replace(Regex("(?i)\\s*\\(\\s*$escaped\\s*\\)\\s*$"), "")
-                .replace(Regex("(?i)\\s+$escaped\\s*$"), "")
+            var previous: String
+            do {
+                previous = result
+                result = result
+                    .replace(Regex("(?i)\\s*\\(\\s*$escaped\\s*\\)\\s*$"), "")
+                    .replace(Regex("(?i)\\s+$escaped\\s*$"), "")
+            } while (result != previous)
         }
         return result.replace('_', ' ').replace(Regex("\\s+"), " ").trim()
     }

@@ -694,11 +694,7 @@ internal class Rr3WorkshopPages(
     }
 
     private fun renderVehicleModelPreview(parent: LinearLayout, snapshot: CarSnapshot) {
-        val box = card(
-            parent,
-            "3D model / UV atlas",
-            "Load a vehicle M3G and inspect either its textured 3D model or a standalone UV atlas generated directly from the model's UV coordinates and triangle indices."
-        )
+        val box = card(parent, "Vehicle model & UV exporter")
         val modelFolder = snapshot.car.modelFolder
             .replace('\\', '/')
             .trim('/')
@@ -768,17 +764,7 @@ internal class Rr3WorkshopPages(
                     val modelName = importedM3gName
                         ?: modelEntry?.relativePath?.substringAfterLast('/')
                         ?: "M3G model"
-                    // UV rendering now decodes the M3G only once. Calling the
-                    // inspector first used to parse the same large model twice.
-                    val inspection = if (useUv) null else {
-                        JSONObject(NativeBridge.nativeInspectRr3M3g(modelBytes)).also { report ->
-                            if (!report.optBoolean("ok")) {
-                                throw IllegalStateException(
-                                    report.optString("error", "The selected M3G could not be decoded.")
-                                )
-                            }
-                        }
-                    }
+
                     val png = if (useUv) {
                         // 1024² is ample for the on-screen atlas and keeps peak
                         // memory and the merge step small on older Android phones.
@@ -798,24 +784,10 @@ internal class Rr3WorkshopPages(
                             return@runOnUiThread
                         }
                         preview.setImageBitmap(bitmap)
-                        status.text = buildString {
-                            append(if (useUv) "GENERATED UV ATLAS" else "3D MODEL")
-                            append(" · ")
-                            append(modelName)
-                            append(" · ")
-                            if (inspection != null) {
-                                append(inspection.optInt("meshes"))
-                                append(" meshes · ")
-                                append(inspection.optInt("triangles"))
-                                append(" triangles · ")
-                                append(inspection.optInt("uvMeshes"))
-                                append(" UV meshes")
-                            } else {
-                                append("mesh UVs · ")
-                                append("1024 × 1024")
-                                append(" · saved to ")
-                                append(savedUvPath)
-                            }
+                        status.text = if (useUv) {
+                            "UV atlas saved to $savedUvPath"
+                        } else {
+                            "Loaded $modelName"
                         }
                     }
                 } catch (error: Exception) {
@@ -1003,11 +975,7 @@ internal class Rr3WorkshopPages(
                 "performance_graph_b_braking", brakingPalette, setOf(brakingColorA)
             )
         }
-        val graphCard = card(
-            parent,
-            "Performance graph · speed vs time",
-            "Acceleration uses a random green-to-blue shade; braking uses a random red-to-orange shade. Vehicle A and B receive separate shades. Gear changes match their vehicle's acceleration colour."
-        )
+        val graphCard = card(parent, "Performance graph · speed vs time")
         val toggles = column()
         val graphContainer = column()
         graphCard.addView(label("PLOT DATA", 10, muted = true, bold = true), wrap(top = 9))
@@ -1714,19 +1682,19 @@ internal class Rr3WorkshopPages(
                         braceY = labelCenterY - labelHeight * 0.5f - braceGap
                     }
                     2 -> {
-                        centerX = trackLeft - dp(22).toFloat()
+                        centerX = trackLeft - dp(22).toFloat() - labelWidth * 0.5f
                         centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
                         braceRotation = 180f
                         labelCenterY = centerY + labelCenterOffsetY
-                        braceX = centerX - labelWidth * 0.5f - braceGap
+                        braceX = trackLeft - braceGap
                         braceY = labelCenterY
                     }
                     else -> {
-                        centerX = trackRight + dp(22).toFloat()
+                        centerX = trackRight + dp(22).toFloat() + labelWidth * 0.5f
                         centerY = clampAlongEdge(anchorY, trackTop, trackBottom)
                         braceRotation = 0f
                         labelCenterY = centerY + labelCenterOffsetY
-                        braceX = centerX + labelWidth * 0.5f + braceGap
+                        braceX = trackRight + braceGap
                         braceY = labelCenterY
                     }
                 }

@@ -170,6 +170,14 @@ class Rr3EditorLogicTest {
             Rr3EditorLogic.trackBaseName("Mount Panorama Night", "mount_panorama", "Night")
         )
         assertEquals(
+            "Berlin",
+            Rr3EditorLogic.trackBaseName("Berlin morning morning", "berlin", "Morning")
+        )
+        assertEquals(
+            "Berlin",
+            Rr3EditorLogic.trackBaseName("Berlin (Morning) morning", "berlin", "Morning")
+        )
+        assertEquals(
             "Mount Panorama",
             Rr3EditorLogic.trackBaseName("", "tracks/data/mount_panorama", "Day")
         )
