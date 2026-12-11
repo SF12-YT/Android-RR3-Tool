@@ -9541,7 +9541,7 @@ class MainActivity : Activity() {
             try {
                 val cacheDirectory = File(filesDir, "career_events_cache").apply { mkdirs() }
                 val sourceModified = entry.rootPath?.let { runCatching { File(it).lastModified() }.getOrDefault(0L) } ?: 0L
-                val cacheKey = (key + "|" + entry.sizeBytes + "|" + sourceModified).hashCode().toUInt().toString(16)
+                val cacheKey = ("career-inspector-hub-fields-v2|" + key + "|" + entry.sizeBytes + "|" + sourceModified).hashCode().toUInt().toString(16)
                 val persistentPlain = File(cacheDirectory, "$cacheKey.dat")
                 val persistentPayload = File(cacheDirectory, "$cacheKey.json")
                 val cacheHit = !forceReload && persistentPlain.isFile &&
