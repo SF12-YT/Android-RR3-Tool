@@ -3484,6 +3484,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                 if (targetTier.indexInSeries() != sourceTier.indexInSeries() ||
                     targetTier.events.size() != sourceTier.events.size())
                     return toJava(env, errorJson("A generated tier does not match its selected template tier."));
+                // rr3SeriesApply assigns generic numbered tier keys to every new tier.
+                // Restore the source tier's own title/name keys without copying its
+                // tier ID, index or owning series ID.
+                targetTier.head[0].s = sourceTier.head[0].s;
+                targetTier.head[1].s = sourceTier.head[1].s;
                 targetTier.cars = sourceTier.cars;
                 targetTier.banners = sourceTier.banners;
                 for (size_t eventIndex = 0; eventIndex < targetTier.events.size(); ++eventIndex) {
