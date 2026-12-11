@@ -560,6 +560,7 @@ class MainActivity : Activity() {
         get() = File(stageDir, "TempSaveGame.dat")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Rr3BackgroundExecutor.setProgressObserver(::updateBackgroundTaskProgress)
         logRr3("app", "RR3 Tool session started")
         sofachromeRegular = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_regular.otf") }.getOrNull()
         sofachromeItalic = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_italic.otf") }.getOrNull()
@@ -8770,9 +8771,16 @@ class MainActivity : Activity() {
         careerPackageProgressDialog = null
     }
 
-    private fun beginLoadingProgress(message: String): Long {
-        val token = ++sharedLoadingProgressNextToken
-        sharedLoadingProgressTasks[token] = message
+    private fun refreshLoadingProgressUi() {
+        val message = sharedLoadingProgressTasks.values.lastOrNull()
+        val dedicatedProgressVisible =
+            careerPackageProgressDialog?.isShowing == true || indexingDialog?.isShowing == true
+        if (message == null || dedicatedProgressVisible) {
+            sharedLoadingProgressDialog?.dismiss()
+            sharedLoadingProgressDialog = null
+            sharedLoadingProgressLabel = null
+            return
+        }
         if (sharedLoadingProgressDialog == null) {
             val content = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -8787,7 +8795,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(7))
             )
             sharedLoadingProgressDialog = AlertDialog.Builder(this)
-                .setTitle("Loading")
+                .setTitle("Working")
                 .setView(content)
                 .setCancelable(false)
                 .create()
@@ -8798,20 +8806,28 @@ class MainActivity : Activity() {
         } else {
             sharedLoadingProgressLabel?.text = message
         }
+    }
+
+    private fun beginLoadingProgress(message: String): Long {
+        val token = ++sharedLoadingProgressNextToken
+        sharedLoadingProgressTasks[token] = message
+        refreshLoadingProgressUi()
         return token
     }
 
     private fun endLoadingProgress(token: Long) {
         runOnUiThread {
             sharedLoadingProgressTasks.remove(token)
-            val nextMessage = sharedLoadingProgressTasks.values.lastOrNull()
-            if (nextMessage == null) {
-                sharedLoadingProgressDialog?.dismiss()
-                sharedLoadingProgressDialog = null
-                sharedLoadingProgressLabel = null
-            } else {
-                sharedLoadingProgressLabel?.text = nextMessage
-            }
+            refreshLoadingProgressUi()
+        }
+    }
+
+    private fun updateBackgroundTaskProgress(taskId: Long, started: Boolean) {
+        runOnUiThread {
+            val token = -taskId
+            if (started) sharedLoadingProgressTasks[token] = "Processing RR3 data…"
+            else sharedLoadingProgressTasks.remove(token)
+            refreshLoadingProgressUi()
         }
     }
 
@@ -9402,7 +9418,7 @@ class MainActivity : Activity() {
         careerInspectorStatus.text = "Loading ${entry.relativePath}…"
         val loadingToken = if (careerPackageWriteInProgress) null
             else beginLoadingProgress("Loading Career database…")
-        Rr3BackgroundExecutor.execute {
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val cacheDirectory = File(filesDir, "career_events_cache").apply { mkdirs() }
@@ -9572,7 +9588,7 @@ class MainActivity : Activity() {
     private fun openCarEditorFile(uri: Uri) {
         carEditorStatus.text = "Reading car data file…"
         val loadingToken = beginLoadingProgress("Reading car data file…")
-        Rr3BackgroundExecutor.execute {
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             try {
                 val name = displayName(uri)
                 recordRecentFile(name, uri.toString(), "car")
@@ -9874,7 +9890,7 @@ class MainActivity : Activity() {
     private fun openCareerInspectorFile(uri: Uri) {
         careerInspectorStatus.text = "Streaming and inspecting career file…"
         val loadingToken = beginLoadingProgress("Inspecting events.dat…")
-        Rr3BackgroundExecutor.execute {
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val name = displayName(uri)
@@ -11025,7 +11041,7 @@ class MainActivity : Activity() {
         it?.isEnabled = false
         it?.text = "Loading events…"
         val loadingToken = beginLoadingProgress("Loading tier events and track details…")
-        Rr3BackgroundExecutor.execute {
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             try {
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
                 if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not load this tier's events."))
@@ -11280,7 +11296,7 @@ class MainActivity : Activity() {
         closeDataEditorAction?.invoke()
         dataEditorStatus.text = "Reading data file…"
         val loadingToken = beginLoadingProgress("Reading and preparing data file…")
-        Rr3BackgroundExecutor.execute {
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             val careerFile = newCacheFile("rr3-career-source")
             val careerTextFile = newCacheFile("rr3-career-edit", ".txt")
             val plainTextFile = newCacheFile("rr3-plain-text-source", ".txt")
@@ -11720,6 +11736,7 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        Rr3BackgroundExecutor.setProgressObserver(null)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         if (shizukuBound) runCatching {
             Shizuku.unbindUserService(shizukuServiceArgs, shizukuServiceConnection, true)
@@ -12253,7 +12270,7 @@ class MainActivity : Activity() {
             loading = true
             loadStatus.text = "Loading the next section…"
             val loadingToken = beginLoadingProgress("Loading the next text section…")
-            Rr3BackgroundExecutor.execute {
+            Rr3BackgroundExecutor.execute(showProgress = false) {
                 var nextPage: String? = null
                 var failure: String? = null
                 try {

@@ -3,6 +3,7 @@ package com.sf12.rr3tool
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Shared bounded worker pool for depot I/O, parsing, previews and other
@@ -11,8 +12,12 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal object Rr3BackgroundExecutor {
     private val nextWorkerId = AtomicInteger(1)
+    private val nextTaskId = AtomicLong(1)
     private val workerCount = Runtime.getRuntime().availableProcessors()
         .coerceIn(2, 4)
+
+    @Volatile
+    private var progressObserver: ((Long, Boolean) -> Unit)? = null
 
     private val executor = Executors.newFixedThreadPool(
         workerCount,
@@ -23,7 +28,19 @@ internal object Rr3BackgroundExecutor {
         }
     )
 
-    fun execute(task: () -> Unit) {
-        executor.execute { task() }
+    fun setProgressObserver(observer: ((Long, Boolean) -> Unit)?) {
+        progressObserver = observer
+    }
+
+    fun execute(showProgress: Boolean = true, task: () -> Unit) {
+        executor.execute {
+            val taskId = nextTaskId.getAndIncrement()
+            if (showProgress) runCatching { progressObserver?.invoke(taskId, true) }
+            try {
+                task()
+            } finally {
+                if (showProgress) runCatching { progressObserver?.invoke(taskId, false) }
+            }
+        }
     }
 }
