@@ -160,7 +160,7 @@ internal object NativeBridge {
         fieldIndex: Int,
         value: String,
         outputRoot: String
-    )
+    ): String
 
     external fun nativeLinkRr3CareerSeriesMenuPackage(
         assetRoot: String,
