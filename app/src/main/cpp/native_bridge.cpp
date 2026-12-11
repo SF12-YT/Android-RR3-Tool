@@ -3922,6 +3922,11 @@ std::string rr3CareerUniqueMenuTextKey(
     return rr3CareerUniqueTextKey(texts, prefix, slug, id, field);
 }
 
+std::string rr3CareerStableMenuTextKey(
+    const nfsnl::Rr3Texts& texts, const std::string& currentKey,
+    const std::string& prefix, const std::string& slug,
+    int32_t id, int field = 0);
+
 bool rr3CareerSetNodeLabels(
     nfsnl::Rr3GroupNode& node, nfsnl::Rr3Texts& texts,
     const std::string& name, const std::string& flavour,
@@ -3984,7 +3989,7 @@ std::string rr3CareerReplaceTemplateYear(
 std::string rr3CareerStableMenuTextKey(
     const nfsnl::Rr3Texts& texts, const std::string& currentKey,
     const std::string& prefix, const std::string& slug,
-    int32_t id, int field = 0) {
+    int32_t id, int field) {
     if (!currentKey.empty() && currentKey.rfind(prefix, 0) == 0) {
         const std::string lookupKey = currentKey.rfind("GAMETEXT_", 0) == 0
             ? currentKey : "GAMETEXT_" + currentKey;
