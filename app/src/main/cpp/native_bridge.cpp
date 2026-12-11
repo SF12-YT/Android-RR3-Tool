@@ -4440,8 +4440,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerHubFieldPackage(
         Rr3CareerHubData hub;
         if (!rr3CareerHubRead(node->type2, hub))
             return toJava(env, errorJson("The selected season hub has an unsupported field layout."));
-        auto& fields = section == 0 ? hub.headerStrings : hub.footerStrings;
-        std::string& oldValue = fields[static_cast<size_t>(fieldIndex)];
+        std::string& oldValue = section == 0
+            ? hub.headerStrings[static_cast<size_t>(fieldIndex)]
+            : hub.footerStrings[static_cast<size_t>(fieldIndex)];
         if (section == 1 && !oldValue.empty()) {
             const bool keyLike = std::all_of(oldValue.begin(), oldValue.end(),
                 [](unsigned char c) { return std::isalnum(c) || c == '_'; });
