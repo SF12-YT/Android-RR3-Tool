@@ -9167,50 +9167,120 @@ class MainActivity : Activity() {
             val index: Int,
             val label: String,
             val value: String,
-            val editable: Boolean
+            val editable: Boolean,
+            val clearable: Boolean
         )
         val fields = mutableListOf<HubField>()
-        fun collect(section: Int, rawName: String, textName: String, label: String, count: Int) {
+        val headerLabels = listOf(
+            "Hub screen name",
+            "Season card title",
+            "Season card description",
+            "Season card image",
+            "Season screen name"
+        )
+        fun collect(section: Int, rawName: String, textName: String, count: Int) {
             val raw = hub.optJSONArray(rawName)
             val resolved = hub.optJSONArray(textName)
             for (index in 0 until count) {
                 val key = raw?.optString(index).orEmpty()
                 val value = resolved?.optString(index).orEmpty().ifBlank { key }
-                val keyLike = key.all { it.isLetterOrDigit() || it == '_' }
-                val editable = !(section == 0 && index == 3) &&
-                    (section == 0 || key.isBlank() || keyLike)
-                fields += HubField(section, index, label, value, editable)
+                // Hub arrays also contain image paths, feature identifiers and
+                // fixed layout slots. Only actual GAMETEXT references are safe
+                // to edit; an empty slot is not automatically a text field.
+                val editable = key.startsWith("GAMETEXT_", ignoreCase = true)
+                val label = if (section == 0) {
+                    headerLabels.getOrElse(index) { "Header slot " + (index + 1) }
+                } else {
+                    "Footer text slot " + (index + 1)
+                }
+                fields += HubField(section, index, label, value, editable, editable && section == 1)
             }
         }
-        collect(0, "headerStrings", "headerTexts", "Header", 5)
-        collect(1, "footerStrings", "footerTexts", "Footer", 14)
-        val rows = fields.map { field ->
-            val value = field.value.ifBlank {
-                if (field.section == 1) "— empty · tap to add" else "— empty"
+        collect(0, "headerStrings", "headerTexts", 5)
+        collect(1, "footerStrings", "footerTexts", 14)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            addView(
+                text(
+                    "RR3 stores these in fixed positions. Text-key fields can be edited; image paths, feature IDs and empty layout slots stay read-only.",
+                    11, UiPalette.textSecondary
+                ),
+                matchWrap(bottom = 9)
+            )
+        }
+        lateinit var dialog: AlertDialog
+        fields.forEach { field ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(5), 0, dp(5))
             }
-            val action = when {
-                !field.editable -> "reserved / read-only"
-                field.section == 1 && field.value.isBlank() -> "Add"
-                else -> "Edit"
+            val detail = field.value.ifBlank {
+                if (field.editable) "Empty text" else "Reserved / empty slot"
             }
-            field.label + " " + (field.index + 1) + " · " + value + "   [" + action + "]"
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Season hub fields")
-            .setItems(rows) { _, which ->
-                val field = fields.getOrNull(which) ?: return@setItems
-                if (!field.editable) {
-                    careerInspectorStatus.text = "That hub slot is reserved or contains non-text data."
-                } else {
-                    showCareerHubFieldEditDialog(
-                        entry, superGroupIndex, nodePath,
-                        field.section, field.index,
-                        field.label + " " + (field.index + 1), field.value
+            val description = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            description.addView(
+                text(field.label, 11, UiPalette.text, bold = true),
+                matchWrap()
+            )
+            description.addView(
+                text(detail, 10, UiPalette.textSecondary, maxLines = 3),
+                matchWrap(top = 2)
+            )
+            row.addView(
+                description,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            if (field.editable) {
+                row.addView(
+                    compactActionButton("Edit") {
+                        dialog.dismiss()
+                        showCareerHubFieldEditDialog(
+                            entry, superGroupIndex, nodePath,
+                            field.section, field.index, field.label, field.value
+                        )
+                    },
+                    LinearLayout.LayoutParams(dp(58), dp(34)).apply { marginStart = dp(6) }
+                )
+                if (field.clearable) {
+                    row.addView(
+                        compactActionButton("Clear") {
+                            AlertDialog.Builder(this)
+                                .setTitle("Clear " + field.label + "?")
+                                .setMessage("This removes only the selected optional text reference.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Clear") { _, _ ->
+                                    dialog.dismiss()
+                                    runCareerHubFieldPackage(
+                                        entry, superGroupIndex, nodePath,
+                                        field.section, field.index, ""
+                                    )
+                                }
+                                .show()
+                        },
+                        LinearLayout.LayoutParams(dp(62), dp(34)).apply { marginStart = dp(4) }
                     )
                 }
+            } else {
+                row.addView(
+                    text("Read-only", 9, UiPalette.textSubtle),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { marginStart = dp(6) }
+                )
             }
+            body.addView(row, matchWrap())
+            body.addView(divider(UiPalette.outline.copy(alpha = 0.55f)), matchWrap())
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Season hub fields")
+            .setView(ScrollView(this).apply { addView(body) })
             .setNegativeButton("Close", null)
-            .show()
+            .create()
+        dialog.show()
     }
 
     private fun showCareerHubFieldEditDialog(
@@ -10558,17 +10628,26 @@ class MainActivity : Activity() {
             ))
             addActionRow(listOf(
                 compactActionButton("Edit hub fields") {
-                    val node = activeVariant
-                    val hub = node?.optJSONObject("hub")
                     val entry = currentCareerEntry
-                    if (entry != null && node != null &&
-                        activeVariantPath != selectedCareerClassPath &&
-                        node.optInt("type", -1) == 2 && hub != null) {
-                        showCareerHubFieldsDialog(
-                            entry, selectedCareerSuperGroupIndex, activeVariantPath, hub
-                        )
-                    } else {
-                        careerInspectorStatus.text = "Choose a season/variant hub to edit its inner fields."
+                    val selectedNode = activeVariant
+                    // The class itself can also be a type-2 hub (for example
+                    // the Formula 1 parent hub). Do not reject it merely
+                    // because its path equals the selected class path.
+                    val node = selectedNode?.takeIf { it.optInt("type", -1) == 2 }
+                        ?: activeClass?.takeIf { it.optInt("type", -1) == 2 }
+                    val nodePath = if (node === selectedNode) activeVariantPath else selectedCareerClassPath
+                    val hub = node?.optJSONObject("hub")
+                    when {
+                        entry == null -> careerInspectorStatus.text = "Open the indexed events.dat.nct from the RR3 depot to edit hub fields."
+                        node == null || hub == null || hub.optBoolean("parseError") ->
+                            careerInspectorStatus.text = "Select a valid Season / Variant hub first. Its hub record could not be decoded."
+                        else -> {
+                            careerInspectorStatus.text = "Opening hub fields for " +
+                                node.optString("nameText").ifBlank { node.optString("nameKey") } + "…"
+                            showCareerHubFieldsDialog(
+                                entry, selectedCareerSuperGroupIndex, nodePath, hub
+                            )
+                        }
                     }
                 }
             ))
