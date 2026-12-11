@@ -73,7 +73,7 @@ internal object Rr3Localization {
                 // Its append operation pads shorter language files before
                 // inserting each new translation at the matching key row.
                 val generatedByThisWriter =
-                    generatedKeyPrefixes.any(key::startsWith)
+                    generatedKeyPrefixes.any { prefix -> key.startsWith(prefix) }
                 if ((verifiedStockKey || generatedByThisWriter) &&
                     value.isNotBlank() && !looksLikeKey(value)) {
                     result.putIfAbsent(normalizedKey(key), value)
