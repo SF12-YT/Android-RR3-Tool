@@ -4023,24 +4023,22 @@ bool rr3CareerSetHubLabels(
     const std::string screenName = rr3CareerReplaceTemplateYear(
         texts.get(seasonField(4)), year, name);
 
-    auto setTextField = [&](auto& fields,
-                            size_t fieldIndex, const std::string& value,
+    auto setTextField = [&](std::string& field, const std::string& value,
                             int keyField) {
-        const std::string oldKey = fields[fieldIndex];
-        if (oldKey.empty()) return false;
+        if (field.empty()) return false;
         const std::string key = rr3CareerUniqueMenuTextKey(
             texts, "GAMETEXT_RR3_HUB_", slug, id, keyField);
         texts.set(key, value);
-        fields[fieldIndex] = key;
+        field = key;
         return true;
     };
 
     // The page heading always stays in headerStrings[0], even on legacy
     // layouts where the season-card fields moved into footerStrings.
-    if (!setTextField(hub.headerStrings, 0, name, 1) ||
-        !setTextField(useFooterSeasonFields ? hub.footerStrings : hub.headerStrings, 1, cardTitle, 2) ||
-        !setTextField(useFooterSeasonFields ? hub.footerStrings : hub.headerStrings, 2, cardDescription, 3) ||
-        !setTextField(useFooterSeasonFields ? hub.footerStrings : hub.headerStrings, 4, screenName, 5)) {
+    if (!setTextField(hub.headerStrings[0], name, 1) ||
+        !setTextField(seasonField(1), cardTitle, 2) ||
+        !setTextField(seasonField(2), cardDescription, 3) ||
+        !setTextField(seasonField(4), screenName, 5)) {
         why = "The copied hub has incomplete localized season title fields.";
         return false;
     }
