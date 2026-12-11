@@ -3446,11 +3446,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             return toJava(env, errorJson(report.empty() ? "The career series could not be built." : report));
         if (job.seriesId < 0) {
             std::vector<std::string> removedTextPaths;
+            std::string textPathError;
             for (auto& output : outputs) {
                 if (output.type != "text") continue;
                 const std::string originalPath = output.path;
-                if (!rr3ResolveCareerTextPath(assets, output.path, why))
-                    return toJava(env, errorJson(why));
+                if (!rr3ResolveCareerTextPath(assets, output.path, textPathError))
+                    return toJava(env, errorJson(textPathError));
                 if (output.path != originalPath) removedTextPaths.push_back(originalPath);
             }
             auto endsWith = [](const std::string& value, const std::string& suffix) {
