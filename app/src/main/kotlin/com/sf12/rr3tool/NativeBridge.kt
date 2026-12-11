@@ -151,6 +151,17 @@ internal object NativeBridge {
         outputRoot: String
     ): String
 
+    external fun nativeEditRr3CareerHubFieldPackage(
+        assetRoot: String,
+        assetPaths: Array<String>,
+        superGroupIndex: Int,
+        nodePath: String,
+        section: Int,
+        fieldIndex: Int,
+        value: String,
+        outputRoot: String
+    )
+
     external fun nativeLinkRr3CareerSeriesMenuPackage(
         assetRoot: String,
         assetPaths: Array<String>,
