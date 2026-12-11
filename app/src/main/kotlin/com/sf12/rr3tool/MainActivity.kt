@@ -8596,8 +8596,34 @@ class MainActivity : Activity() {
         }
     }
     private fun readRr3EnglishTextLookup(): Map<String, String> {
-        val keyEntry = indexedFileByLeaf("gametext.txt") ?: return emptyMap()
-        val englishEntry = indexedFileByLeaf("text_en.txt") ?: return emptyMap()
+        // These are parallel tables. When duplicate leaf names exist, pair
+        // them from the same depot directory instead of taking unrelated files.
+        fun leaf(entry: GameDataFile): String =
+            entry.relativePath.replace('\\', '/').substringAfterLast('/')
+
+        fun parent(entry: GameDataFile): String =
+            entry.relativePath.replace('\\', '/').substringBeforeLast('/', "")
+
+        val keyCandidates = indexedGameFiles.filter { leaf(it).equals("gametext.txt", ignoreCase = true) }
+        val englishCandidates = indexedGameFiles.filter { leaf(it).equals("text_en.txt", ignoreCase = true) }
+        var keyEntry: GameDataFile? = null
+        var englishEntry: GameDataFile? = null
+        for (candidate in keyCandidates) {
+            val matchingEnglish = englishCandidates.firstOrNull { parent(it) == parent(candidate) }
+            if (matchingEnglish != null) {
+                keyEntry = candidate
+                englishEntry = matchingEnglish
+                break
+            }
+        }
+        if (keyEntry == null || englishEntry == null) {
+            // A single unambiguous pair is still usable if the depot stores
+            // the two files in different directories.
+            if (keyCandidates.size != 1 || englishCandidates.size != 1) return emptyMap()
+            keyEntry = keyCandidates.single()
+            englishEntry = englishCandidates.single()
+        }
+
         fun lines(entry: GameDataFile): List<String> {
             val source = readGameFile(entry)
             val decoded = if (NativeBridge.nativeRr3TextIsPlain(source)) source else

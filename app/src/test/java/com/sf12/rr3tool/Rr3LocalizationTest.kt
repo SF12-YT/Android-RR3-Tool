@@ -1,6 +1,7 @@
 package com.sf12.rr3tool
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,4 +46,28 @@ class Rr3LocalizationTest {
         assertEquals("The Gauntlet Season 4 Boss", Rr3Localization.fallbackName("THE_GAUNTLET_SEASON_4_BOSS"))
         assertTrue(Rr3Localization.fallbackName("").isNotBlank())
     }
+    @Test
+    fun mismatchedParallelTablesNeverGuessAnOffset() {
+        val lookup = Rr3Localization.buildEnglishLookup(
+            listOf("KEY_ONE", "KEY_TWO", "KEY_THREE"),
+            listOf("Unrelated prefix", "Translation for key one", "Translation for key two", "Translation for key three")
+        )
+
+        // A +1 heuristic would make every key appear to resolve, but each
+        // result would belong to the following row rather than the key.
+        assertNull(Rr3Localization.resolve("KEY_ONE", lookup))
+        assertNull(Rr3Localization.resolve("KEY_TWO", lookup))
+        assertNull(Rr3Localization.resolve("KEY_THREE", lookup))
+    }
+
+    @Test
+    fun inlineRowsRemainResolvableWhenParallelTablesDifferInLength() {
+        val lookup = Rr3Localization.buildEnglishLookup(
+            listOf("INLINE_KEY=Explicit English", "KEY_TWO"),
+            listOf("Unrelated row", "Another unrelated row", "Extra row")
+        )
+        assertEquals("Explicit English", Rr3Localization.resolve("INLINE_KEY", lookup))
+        assertNull(Rr3Localization.resolve("KEY_TWO", lookup))
+    }
+
 }

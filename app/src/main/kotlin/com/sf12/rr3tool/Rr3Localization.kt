@@ -35,34 +35,17 @@ internal object Rr3Localization {
             }
         }
 
-        // RR3 normally stores gametext and text_en as parallel line tables.
-        // Preserve empty rows: dropping them independently would misalign keys.
-        val offsets = if (keyRows.size == valueRows.size) listOf(0) else listOf(0, -1, 1, -2, 2)
-        var bestOffset = 0
-        var bestScore = -1
-        for (offset in offsets) {
-            var score = 0
-            keyRows.indices.forEach { keyIndex ->
-                val valueIndex = keyIndex + offset
-                if (valueIndex in valueRows.indices &&
-                    looksLikeKey(keyRows[keyIndex]) &&
-                    valueRows[valueIndex].isNotBlank() &&
-                    !looksLikeKey(valueRows[valueIndex])
-                ) score++
-            }
-            if (score > bestScore) {
-                bestScore = score
-                bestOffset = offset
-            }
-        }
-        keyRows.indices.forEach { keyIndex ->
-            val key = keyRows[keyIndex]
-            val valueIndex = keyIndex + bestOffset
-            if (!looksLikeKey(key) || valueIndex !in valueRows.indices) return@forEach
-            val value = valueRows[valueIndex]
-            if (value.isNotBlank() && !looksLikeKey(value)) {
-                result.putIfAbsent(normalizedKey(key), value)
-            }
+        // RR3 stores gametext and text_en as parallel line tables. Never
+        // guess a +/- row offset when their lengths differ: that can return a
+        // plausible translation belonging to a completely different key.
+        // Explicit inline KEY=value rows above remain usable in mismatched files.
+        if (keyRows.size != valueRows.size) return result
+
+        keyRows.indices.forEach { index ->
+            val key = keyRows[index]
+            val value = valueRows[index]
+            if (!looksLikeKey(key) || value.isBlank() || looksLikeKey(value)) return@forEach
+            result.putIfAbsent(normalizedKey(key), value)
         }
         return result
     }

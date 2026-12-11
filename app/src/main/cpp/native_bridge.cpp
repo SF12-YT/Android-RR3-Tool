@@ -4022,19 +4022,42 @@ bool rr3CareerBuildEnglishTextLookup(
     const std::vector<std::string>& assets,
     const std::function<bool(const std::string&, nfsnl::Bytes&)>& read,
     std::map<std::string, std::string>& lookup) {
-    std::string gameTextPath;
-    std::string englishTextPath;
+    std::vector<std::string> gameTextPaths;
+    std::vector<std::string> englishTextPaths;
     for (const std::string& path : assets) {
         const size_t slash = path.find_last_of("/\\");
         std::string leaf = path.substr(slash == std::string::npos ? 0 : slash + 1);
         for (char& ch : leaf) {
             if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         }
-        if (leaf == "gametext.txt") gameTextPath = path;
-        else if (leaf == "text_en.txt") englishTextPath = path;
+        if (leaf == "gametext.txt") gameTextPaths.push_back(path);
+        else if (leaf == "text_en.txt") englishTextPaths.push_back(path);
     }
-    if (gameTextPath.empty() || englishTextPath.empty()) return false;
+    if (gameTextPaths.empty() || englishTextPaths.empty()) return false;
 
+    auto parentPath = [](const std::string& path) {
+        const size_t slash = path.find_last_of("/\\");
+        return slash == std::string::npos ? std::string() : path.substr(0, slash);
+    };
+    std::string gameTextPath;
+    std::string englishTextPath;
+    for (const std::string& gamePath : gameTextPaths) {
+        for (const std::string& englishPath : englishTextPaths) {
+            if (parentPath(gamePath) == parentPath(englishPath)) {
+                gameTextPath = gamePath;
+                englishTextPath = englishPath;
+                break;
+            }
+        }
+        if (!gameTextPath.empty()) break;
+    }
+    // Only fall back to different directories when there is exactly one
+    // candidate for each table; otherwise the pair is ambiguous.
+    if (gameTextPath.empty()) {
+        if (gameTextPaths.size() != 1 || englishTextPaths.size() != 1) return false;
+        gameTextPath = gameTextPaths.front();
+        englishTextPath = englishTextPaths.front();
+    }
     auto loadRows = [&](const std::string& path, std::vector<std::string>& rows) {
         nfsnl::Bytes stored;
         if (!read(path, stored) || stored.empty()) return false;
@@ -4053,46 +4076,25 @@ bool rr3CareerBuildEnglishTextLookup(
     std::vector<std::string> values;
     if (!loadRows(gameTextPath, keys) || !loadRows(englishTextPath, values)) return false;
 
-    // Some RR3 releases have a small line-count/offset difference between
-    // gametext.txt and text_en.txt. Match the same offset strategy used by
-    // the Android localization reader instead of indexing both files blindly.
+    // gametext.txt and text_en.txt are parallel line tables. A length
+    // mismatch means this is not a verified pair; applying a guessed offset
+    // can resolve a key to a plausible but unrelated neighbouring string.
     for (const std::string& row : keys) {
-        const size_t separator = row.find_first_of("\t=");
+        const size_t separator = row.find_first_of("\\t=");
         if (separator == std::string::npos || separator == 0) continue;
         const std::string key = rr3CareerCleanTextRow(row.substr(0, separator));
         const std::string value = rr3CareerCleanTextRow(row.substr(separator + 1));
         if (rr3CareerLooksLikeTextKey(key) && !value.empty())
             lookup[rr3CareerNormalizeTextKey(key)] = value;
     }
-
-    const std::vector<int> offsets = keys.size() == values.size()
-        ? std::vector<int>{0} : std::vector<int>{0, -1, 1, -2, 2};
-    int bestOffset = 0;
-    int bestScore = -1;
-    for (int offset : offsets) {
-        int score = 0;
-        for (size_t keyIndex = 0; keyIndex < keys.size(); ++keyIndex) {
-            const int64_t valueIndex = static_cast<int64_t>(keyIndex) + offset;
-            if (valueIndex < 0 || static_cast<size_t>(valueIndex) >= values.size()) continue;
-            const std::string& key = keys[keyIndex];
-            const std::string& value = values[static_cast<size_t>(valueIndex)];
-            if (rr3CareerLooksLikeTextKey(key) && !value.empty() &&
-                !rr3CareerLooksLikeTextKey(value)) ++score;
-        }
-        if (score > bestScore) {
-            bestScore = score;
-            bestOffset = offset;
-        }
-    }
+    if (keys.size() != values.size()) return !lookup.empty();
 
     for (size_t keyIndex = 0; keyIndex < keys.size(); ++keyIndex) {
         const std::string& key = keys[keyIndex];
-        const int64_t valueIndex = static_cast<int64_t>(keyIndex) + bestOffset;
-        if (!rr3CareerLooksLikeTextKey(key) || valueIndex < 0 ||
-            static_cast<size_t>(valueIndex) >= values.size()) continue;
-        const std::string& value = values[static_cast<size_t>(valueIndex)];
-        if (!value.empty() && !rr3CareerLooksLikeTextKey(value))
-            lookup.emplace(rr3CareerNormalizeTextKey(key), value);
+        const std::string& value = values[keyIndex];
+        if (!rr3CareerLooksLikeTextKey(key) || value.empty() ||
+            rr3CareerLooksLikeTextKey(value)) continue;
+        lookup.emplace(rr3CareerNormalizeTextKey(key), value);
     }
     return !lookup.empty();
 }
