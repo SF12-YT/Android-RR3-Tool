@@ -4378,6 +4378,102 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerHubFieldPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
+    jint superGroupIndex, jstring nodePathText, jint section, jint fieldIndex,
+    jstring valueText, jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string nodePath = fromJava(env, nodePathText);
+    const std::string value = fromJava(env, valueText);
+    if (assetRoot.empty() || outputRoot.empty() || superGroupIndex < 0 ||
+        value.size() > 256)
+        return toJava(env, errorJson("The indexed assets, hub selection, field value or output folder is invalid."));
+    if (section < 0 || section > 1)
+        return toJava(env, errorJson("Choose a valid season hub header or footer field."));
+    if ((section == 0 && (fieldIndex < 0 || fieldIndex >= 5 || fieldIndex == 3)) ||
+        (section == 1 && (fieldIndex < 0 || fieldIndex >= 14)))
+        return toJava(env, errorJson("That season hub field is reserved or outside the supported range."));
+    if (section == 0 && value.empty())
+        return toJava(env, errorJson("Required season hub header fields cannot be cleared."));
+    std::vector<size_t> pathParts;
+    if (!rr3CareerParseNodePath(nodePath, pathParts))
+        return toJava(env, errorJson("Choose a season/variant hub before editing its fields."));
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        std::string eventsPath, assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string eventsSuffix = "data/events.dat.nct";
+            const std::string assetListSuffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= eventsSuffix.size() &&
+                lower.compare(lower.size() - eventsSuffix.size(), eventsSuffix.size(), eventsSuffix) == 0)
+                eventsPath = path;
+            if (lower.size() >= assetListSuffix.size() &&
+                lower.compare(lower.size() - assetListSuffix.size(), assetListSuffix.size(), assetListSuffix) == 0)
+                assetListPath = path;
+        }
+        nfsnl::Bytes raw, plain;
+        if (eventsPath.empty() || !read(eventsPath, raw) ||
+            !nfsnl::nctTransform(raw.data(), raw.size(), plain, nullptr))
+            return toJava(env, errorJson("The indexed data/events.dat.nct file could not be decoded."));
+        nfsnl::Rr3Career career;
+        std::string why;
+        if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
+            return toJava(env, errorJson("Could not parse events.dat: " + why));
+        if (static_cast<size_t>(superGroupIndex) >= career.superGroups.size())
+            return toJava(env, errorJson("The selected Career category no longer exists."));
+        auto* node = rr3CareerNodeAt(career.superGroups[static_cast<size_t>(superGroupIndex)], pathParts);
+        if (!node || node->type != 2 || node->type2.empty())
+            return toJava(env, errorJson("The selected menu entry is not a supported season hub."));
+        Rr3CareerHubData hub;
+        if (!rr3CareerHubRead(node->type2, hub))
+            return toJava(env, errorJson("The selected season hub has an unsupported field layout."));
+        auto& fields = section == 0 ? hub.headerStrings : hub.footerStrings;
+        std::string& oldValue = fields[static_cast<size_t>(fieldIndex)];
+        if (!oldValue.empty() && oldValue.rfind("GAMETEXT_", 0) != 0)
+            return toJava(env, errorJson("This hub field is not a localized text slot and is read-only."));
+        nfsnl::Rr3Texts texts;
+        if (!texts.load(assets, read) || texts.english < 0)
+            return toJava(env, errorJson("The English text table and gametext.txt must both be indexed before editing hub labels."));
+        if (value.empty()) {
+            oldValue.clear();
+        } else {
+            const std::string key = rr3CareerUniqueTextKey(
+                texts, "GAMETEXT_RR3_HUB_FIELD_", rr3NativeSlug(value),
+                section * 100 + fieldIndex);
+            oldValue = key;
+            texts.set(key, value);
+        }
+        node->type2 = rr3CareerHubWrite(hub);
+        const auto changedTexts = texts.changedFiles();
+        std::string report = value.empty()
+            ? "Cleared optional season hub footer field " + std::to_string(fieldIndex + 1) + "."
+            : "Updated season hub " + std::string(section == 0 ? "header" : "footer") +
+                " field " + std::to_string(fieldIndex + 1) + ".";
+        std::string whyWrite;
+        if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
+                                   eventsPath, assetListPath, career,
+                                   changedTexts, report, whyWrite))
+            return toJava(env, errorJson(whyWrite.empty() ? "The season hub field update failed." : whyWrite));
+        return toJava(env, rr3NativePackageJson(2 + changedTexts.size(), report));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of memory while editing the season hub fields. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("Could not edit season hub fields: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The season hub field update failed unexpectedly. No depot files were changed."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
     jint superGroupIndex, jstring nodePathText, jint seriesId, jint hubListIndex,
