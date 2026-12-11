@@ -4442,8 +4442,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerHubFieldPackage(
             return toJava(env, errorJson("The selected season hub has an unsupported field layout."));
         auto& fields = section == 0 ? hub.headerStrings : hub.footerStrings;
         std::string& oldValue = fields[static_cast<size_t>(fieldIndex)];
-        if (!oldValue.empty() && oldValue.rfind("GAMETEXT_", 0) != 0)
-            return toJava(env, errorJson("This hub field is not a localized text slot and is read-only."));
+        if (section == 1 && !oldValue.empty()) {
+            const bool keyLike = std::all_of(oldValue.begin(), oldValue.end(),
+                [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+            if (!keyLike)
+                return toJava(env, errorJson("This footer slot is not a localized text key and is read-only."));
+        }
         nfsnl::Rr3Texts texts;
         if (!texts.load(assets, read) || texts.english < 0)
             return toJava(env, errorJson("The English text table and gametext.txt must both be indexed before editing hub labels."));
