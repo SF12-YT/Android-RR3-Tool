@@ -424,6 +424,9 @@ class MainActivity : Activity() {
     private var sharedLoadingProgressLabel: TextView? = null
     private val sharedLoadingProgressTasks = linkedMapOf<Long, String>()
     private var sharedLoadingProgressNextToken = 0L
+    private var eventsLoadingStatusView: TextView? = null
+    private val eventsLoadingStatusTasks = linkedMapOf<Long, String>()
+    private var eventsLoadingStatusNextToken = 0L
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
@@ -1862,6 +1865,22 @@ class MainActivity : Activity() {
             rootScrollView.visibility = View.GONE
             setupIndexButton.isEnabled = !savedRootGameData.isNullOrBlank()
         }
+        val eventsLoadingIndicator = text("Loading EVENTS…", 9, UiPalette.textSecondary).apply {
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = rounded(UiPalette.surface, dp(8).toFloat())
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+        }
+        eventsLoadingStatusView = eventsLoadingIndicator
+        appRoot.addView(
+            eventsLoadingIndicator,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply { topMargin = dp(5) }
+        )
+        refreshEventsLoadingStatusUi()
         setContentView(appRoot)
         // Keep the floating bottom navigation above Android's system navigation
         // area, and reserve enough scroll space so page controls are never hidden.
@@ -8831,6 +8850,29 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refreshEventsLoadingStatusUi() {
+        val view = eventsLoadingStatusView ?: return
+        val message = eventsLoadingStatusTasks.values.lastOrNull()
+        view.text = message.orEmpty()
+        view.visibility = if (message == null) View.GONE else View.VISIBLE
+    }
+
+    private fun beginEventsLoadingStatus(message: String): Long {
+        val token = ++eventsLoadingStatusNextToken
+        runOnUiThread {
+            eventsLoadingStatusTasks[token] = message
+            refreshEventsLoadingStatusUi()
+        }
+        return token
+    }
+
+    private fun endEventsLoadingStatus(token: Long) {
+        runOnUiThread {
+            eventsLoadingStatusTasks.remove(token)
+            refreshEventsLoadingStatusUi()
+        }
+    }
+
     private fun runCareerPackageOperation(
         entry: GameDataFile,
         packageLabel: String,
@@ -9612,7 +9654,7 @@ class MainActivity : Activity() {
         loadingCareerIndexPath = entry.relativePath
         careerInspectorStatus.text = "Loading ${entry.relativePath}…"
         val loadingToken = if (careerPackageWriteInProgress) null
-            else beginLoadingProgress("Loading Career database…")
+            else beginEventsLoadingStatus("Loading EVENTS…")
         Rr3BackgroundExecutor.execute(showProgress = false) {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
@@ -9791,7 +9833,7 @@ class MainActivity : Activity() {
                 }
             } finally {
                 plainFile.delete()
-                loadingToken?.let(::endLoadingProgress)
+                loadingToken?.let(::endEventsLoadingStatus)
             }
         }
     }
@@ -10099,7 +10141,7 @@ class MainActivity : Activity() {
     }
     private fun openCareerInspectorFile(uri: Uri) {
         careerInspectorStatus.text = "Streaming and inspecting career file…"
-        val loadingToken = beginLoadingProgress("Inspecting events.dat…")
+        val loadingToken = beginEventsLoadingStatus("Loading EVENTS…")
         Rr3BackgroundExecutor.execute(showProgress = false) {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
@@ -10126,7 +10168,7 @@ class MainActivity : Activity() {
                 runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while inspecting this career file." }
             } finally {
                 if (currentCareerPlainFile !== plainFile) plainFile.delete()
-                endLoadingProgress(loadingToken)
+                endEventsLoadingStatus(loadingToken)
             }
         }
     }
@@ -11285,7 +11327,7 @@ class MainActivity : Activity() {
         }
         it?.isEnabled = false
         it?.text = "Loading events…"
-        val loadingToken = beginLoadingProgress("Loading tier events and track details…")
+        val loadingToken = beginEventsLoadingStatus("Loading EVENTS…")
         Rr3BackgroundExecutor.execute(showProgress = false) {
             try {
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
@@ -11385,7 +11427,7 @@ class MainActivity : Activity() {
                     careerInspectorStatus.text = "Android ran out of memory while loading this tier's events."
                 }
             } finally {
-                endLoadingProgress(loadingToken)
+                endEventsLoadingStatus(loadingToken)
             }
         }
     }

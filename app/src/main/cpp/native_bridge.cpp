@@ -3941,26 +3941,105 @@ bool rr3CareerSetNodeLabels(
     return true;
 }
 
-void rr3CareerSetHubLabels(
+std::string rr3CareerFindYear(const std::string& value) {
+    for (size_t at = 0; at + 4 <= value.size(); ++at) {
+        if (at > 0 && std::isdigit(static_cast<unsigned char>(value[at - 1]))) continue;
+        if (at + 4 < value.size() && std::isdigit(static_cast<unsigned char>(value[at + 4]))) continue;
+        bool digits = true;
+        for (size_t i = 0; i < 4; ++i)
+            digits = digits && std::isdigit(static_cast<unsigned char>(value[at + i]));
+        if (!digits) continue;
+        const int year = (value[at] - '0') * 1000 + (value[at + 1] - '0') * 100 +
+            (value[at + 2] - '0') * 10 + (value[at + 3] - '0');
+        if (year >= 1900 && year <= 2099) return value.substr(at, 4);
+    }
+    return {};
+}
+
+std::string rr3CareerReplaceTemplateYear(
+    const std::string& templateText, const std::string& newYear,
+    const std::string& fallback) {
+    if (templateText.empty() || newYear.empty()) return fallback;
+    const std::string oldYear = rr3CareerFindYear(templateText);
+    if (oldYear.empty()) return fallback;
+    std::string result = templateText;
+    const size_t at = result.find(oldYear);
+    if (at == std::string::npos) return fallback;
+    result.replace(at, oldYear.size(), newYear);
+    return result;
+}
+
+bool rr3CareerSetHubLabels(
     nfsnl::Rr3GroupNode& node, nfsnl::Rr3Texts& texts,
     const std::string& name, const std::string& flavour,
-    int32_t id) {
-    if (node.type != 2 || node.type2.empty()) return;
+    int32_t id, std::string& why) {
+    if (node.type != 2 || node.type2.empty()) {
+        why = "The selected menu entry is not a supported season hub.";
+        return false;
+    }
     Rr3CareerHubData hub;
-    if (!rr3CareerHubRead(node.type2, hub)) return;
+    if (!rr3CareerHubRead(node.type2, hub)) {
+        why = "The season hub has an unsupported field layout.";
+        return false;
+    }
+
+    // Most F1 seasons keep the card title, description and screen title in
+    // headerStrings[1,2,4]. The 2023 hub stores those same three fields in
+    // footerStrings[1,2,4], with footerStrings[0] holding an LTS identifier.
+    // Detect the actual populated block instead of assuming every season has
+    // the same schema generation.
+    const bool headerSeasonFields =
+        !hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
+        !hub.headerStrings[4].empty();
+    const bool footerSeasonFields =
+        !hub.footerStrings[1].empty() || !hub.footerStrings[2].empty() ||
+        !hub.footerStrings[4].empty();
+    std::array<std::string, 5>* seasonFields = nullptr;
+    if (headerSeasonFields) seasonFields = &hub.headerStrings;
+    else if (footerSeasonFields) seasonFields = &hub.footerStrings;
+    else {
+        why = "The copied hub does not contain a recognised season-card title layout.";
+        return false;
+    }
+    if (hub.headerStrings[0].empty() || (*seasonFields)[1].empty() ||
+        (*seasonFields)[2].empty() || (*seasonFields)[4].empty()) {
+        why = "The copied hub is missing one or more required season title fields.";
+        return false;
+    }
+
     const std::string slug = rr3NativeSlug(name);
-    for (size_t i : {size_t(0), size_t(1), size_t(2), size_t(4)}) {
-        const std::string& oldKey = hub.headerStrings[i];
-        // Hub records also store some localized references without the
-        // GAMETEXT_ prefix. Rr3Texts::set normalizes both forms; rejecting
-        // prefix-less references here leaves the donor season's title intact.
-        if (oldKey.empty()) continue;
+    const std::string year = rr3CareerFindYear(name);
+    const std::string cardTitle = rr3CareerReplaceTemplateYear(
+        texts.get((*seasonFields)[1]), year, name);
+    const std::string cardDescription = flavour.empty()
+        ? rr3CareerReplaceTemplateYear(texts.get((*seasonFields)[2]), year, name)
+        : flavour;
+    const std::string screenName = rr3CareerReplaceTemplateYear(
+        texts.get((*seasonFields)[4]), year, name);
+
+    auto setTextField = [&](std::array<std::string, 5>& fields,
+                            size_t fieldIndex, const std::string& value,
+                            int keyField) {
+        const std::string oldKey = fields[fieldIndex];
+        if (oldKey.empty()) return false;
         const std::string key = rr3CareerUniqueMenuTextKey(
-            texts, "GAMETEXT_RR3_HUB_", slug, id, static_cast<int>(i + 1));
-        texts.set(key, i == 2 ? (flavour.empty() ? name : flavour) : name);
-        hub.headerStrings[i] = key;
+            texts, "GAMETEXT_RR3_HUB_", slug, id, keyField);
+        texts.set(key, value);
+        fields[fieldIndex] = key;
+        return true;
+    };
+
+    // The page heading always stays in headerStrings[0], even on legacy
+    // layouts where the season-card fields moved into footerStrings.
+    if (!setTextField(hub.headerStrings, 0, name, 1) ||
+        !setTextField(*seasonFields, 1, cardTitle, 2) ||
+        !setTextField(*seasonFields, 2, cardDescription, 3) ||
+        !setTextField(*seasonFields, 4, screenName, 5)) {
+        why = "The copied hub has incomplete localized season title fields.";
+        return false;
     }
     node.type2 = rr3CareerHubWrite(hub);
+    return true;
 }
 
 bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
@@ -3979,12 +4058,14 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         hub.unknownA = 0;
         hub.unknownB = 0;
         hub.cards.clear();
-        // The 14 footer slots describe the two optional secondary hub lists
-        // (including their card images, titles, blurbs and locked messages).
-        // This new season has no linked items in either list. Keeping the
-        // template's footer references while clearing the lists leaves RR3
-        // with dangling group metadata and can crash while opening the hub.
-        for (auto& value : hub.footerStrings) value.clear();
+        // The footer layout varies between RR3 season generations. Older
+        // hubs can store their primary season-card title, description, image
+        // and screen name in footer slots 1-4, so those must survive cloning.
+        // Slot 0 is a donor-specific LTS reference; slots 5-13 describe the
+        // optional invitational/secondary list and must be cleared with it.
+        hub.footerStrings[0].clear();
+        for (size_t i = 5; i < hub.footerStrings.size(); ++i)
+            hub.footerStrings[i].clear();
         node.type2 = rr3CareerHubWrite(hub);
     }
     return true;
@@ -4361,8 +4442,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
                 return toJava(env, errorJson(why));
-            rr3CareerSetHubLabels(added, texts, name, flavour,
-                                  static_cast<int32_t>(parent->children.size()));
+            if (!rr3CareerSetHubLabels(added, texts, name, flavour,
+                                       static_cast<int32_t>(parent->children.size()), why))
+                return toJava(env, errorJson(why));
             parent->children.push_back(std::move(added));
             madeId = static_cast<int32_t>(parent->children.size() - 1);
             report = "Added season/variant \"" + name + "\" under " +
@@ -4375,8 +4457,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 if (!rr3CareerSetNodeLabels(*target, texts, name, flavour,
                                             static_cast<int32_t>(pathParts.back()), why))
                     return toJava(env, errorJson(why));
-                rr3CareerSetHubLabels(*target, texts, name, flavour,
-                                      static_cast<int32_t>(pathParts.back()));
+                if (!rr3CareerSetHubLabels(*target, texts, name, flavour,
+                                           static_cast<int32_t>(pathParts.back()), why))
+                    return toJava(env, errorJson(why));
                 report = "Updated the menu selection name to \"" + name + "\".";
             } else {
                 std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
