@@ -54,9 +54,10 @@ internal object Rr3TrackVariantRules {
                 )
             }
 
-        // Keep the original layout ordering where possible; only the
-        // redundant time-of-day siblings are removed.
-        return retained.sortedBy { it.index }.map { it.value }
+        // groupBy preserves the first-seen layout order. Do not sort by the
+        // selected time variant's index: that can reorder layouts when a later
+        // preferred-time record wins over an earlier night/dusk record.
+        return retained.map { it.value }
     }
 
     private fun timePreference(value: String): Int =
