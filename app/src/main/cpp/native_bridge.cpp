@@ -3934,7 +3934,9 @@ bool rr3CareerSetNodeLabels(
         rr3CareerUniqueMenuTextKey(texts, "GAMETEXT_GROUP_FLAVOUR_TEXT_", slug, id);
     node.base[0].s = nameKey;
     node.base[1].s = flavourKey;
-    texts.set(nameKey, name);
+    // RR3's STREAM_GROUP_* localization is a group heading, not a plain
+    // season name. Stock entries resolve to "Group <name>".
+    texts.set(nameKey, "Group " + name);
     texts.set(flavourKey, flavour.empty() ? name : flavour);
     return true;
 }
@@ -3977,8 +3979,12 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         hub.unknownA = 0;
         hub.unknownB = 0;
         hub.cards.clear();
-        // Preserve secondary hub strings and node metadata so copied season
-        // selections retain the menu fields required by RR3.
+        // The 14 footer slots describe the two optional secondary hub lists
+        // (including their card images, titles, blurbs and locked messages).
+        // This new season has no linked items in either list. Keeping the
+        // template's footer references while clearing the lists leaves RR3
+        // with dangling group metadata and can crash while opening the hub.
+        for (auto& value : hub.footerStrings) value.clear();
         node.type2 = rr3CareerHubWrite(hub);
     }
     return true;
@@ -4002,6 +4008,25 @@ bool rr3CareerWritePackage(
     if (rebuilt.empty() ||
         !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verify, why))
         return false;
+    std::function<bool(const nfsnl::Rr3GroupNode&)> validateHubNodes =
+        [&](const nfsnl::Rr3GroupNode& node) -> bool {
+            if (node.type == 2) {
+                Rr3CareerHubData hub;
+                if (node.type2.empty() || !rr3CareerHubRead(node.type2, hub)) {
+                    why = "A season hub failed its internal field-layout validation; no Career files were written.";
+                    return false;
+                }
+            }
+            for (const auto& child : node.children) {
+                if (!validateHubNodes(child)) return false;
+            }
+            return true;
+        };
+    for (const auto& group : verify.superGroups) {
+        for (const auto& node : group.groups) {
+            if (!validateHubNodes(node)) return false;
+        }
+    }
     nfsnl::Bytes encoded = rr3EncodeNct(rebuilt, "events.dat");
     nfsnl::Bytes decodedAgain;
     if (!nfsnl::nctTransform(encoded.data(), encoded.size(), decodedAgain, nullptr) ||
