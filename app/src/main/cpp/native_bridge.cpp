@@ -3917,7 +3917,10 @@ void rr3CareerSetHubLabels(
     const std::string slug = rr3NativeSlug(name);
     for (size_t i : {size_t(0), size_t(1), size_t(2), size_t(4)}) {
         const std::string& oldKey = hub.headerStrings[i];
-        if (oldKey.rfind("GAMETEXT_", 0) != 0) continue;
+        // Hub records also store some localized references without the
+        // GAMETEXT_ prefix. Rr3Texts::set normalizes both forms; rejecting
+        // prefix-less references here leaves the donor season's title intact.
+        if (oldKey.empty()) continue;
         const std::string key = rr3CareerUniqueMenuTextKey(
             texts, "GAMETEXT_RR3_HUB_", slug, id, static_cast<int>(i + 1));
         texts.set(key, i == 2 ? (flavour.empty() ? name : flavour) : name);
