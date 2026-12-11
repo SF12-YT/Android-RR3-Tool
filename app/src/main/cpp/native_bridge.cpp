@@ -3951,7 +3951,7 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
 bool rr3ResolveCareerTextPath(const std::vector<std::string>& assets,
                               std::string& relativePath, std::string& why) {
     if (relativePath.find('/') != std::string::npos ||
-        relativePath.find('\\\\') != std::string::npos) return true;
+        relativePath.find('\\') != std::string::npos) return true;
     auto lower = [](std::string value) {
         std::transform(value.begin(), value.end(), value.begin(),
             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -3960,7 +3960,7 @@ bool rr3ResolveCareerTextPath(const std::vector<std::string>& assets,
     const std::string wanted = lower(relativePath);
     std::vector<std::string> matches;
     for (const auto& asset : assets) {
-        const size_t slash = asset.find_last_of("/\\\\");
+        const size_t slash = asset.find_last_of("/\\");
         const std::string leaf = slash == std::string::npos ? asset : asset.substr(slash + 1);
         if (lower(leaf) == wanted) matches.push_back(asset);
     }
