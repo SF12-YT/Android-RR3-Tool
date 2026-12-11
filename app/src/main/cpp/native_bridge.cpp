@@ -3449,6 +3449,21 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             std::string why;
             if (!nfsnl::rr3CareerRead(generatedPlain.data(), generatedPlain.size(), generatedCareer, why))
                 return toJava(env, errorJson("The generated career events.dat could not be parsed: " + why));
+            // rr3SeriesBuild adds new series to its default Amateur menu page.
+            // This workflow links the new series to a chosen season separately,
+            // so remove the default page references before the explicit link.
+            std::function<void(nfsnl::Rr3GroupNode&)> removeDefaultSeriesLinks =
+                [&](nfsnl::Rr3GroupNode& node) {
+                    for (auto& page : node.pages)
+                        page.erase(std::remove(page.begin(), page.end(), madeId), page.end());
+                    node.pages.erase(std::remove_if(node.pages.begin(), node.pages.end(),
+                        [](const std::vector<int32_t>& page) { return page.empty(); }),
+                        node.pages.end());
+                    for (auto& child : node.children) removeDefaultSeriesLinks(child);
+                };
+            for (auto& group : generatedCareer.superGroups)
+                for (auto& node : group.groups) removeDefaultSeriesLinks(node);
+
             std::vector<nfsnl::Rr3Tier*> generatedTiers;
             for (auto& tier : generatedCareer.tiers)
                 if (tier.seriesId() == madeId) generatedTiers.push_back(&tier);
@@ -4120,11 +4135,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerTierPackage(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
-    jint superGroupIndex, jstring nodePathText, jstring operationText,
-    jstring nameText, jstring flavourText, jstring outputRootText) {
+    jint superGroupIndex, jstring nodePathText, jstring templateNodePathText,
+    jstring operationText, jstring nameText, jstring flavourText, jstring outputRootText) {
     const std::string assetRoot = fromJava(env, assetRootText);
     const std::string outputRoot = fromJava(env, outputRootText);
     const std::string nodePathTextValue = fromJava(env, nodePathText);
+    const std::string templateNodePathValue = fromJava(env, templateNodePathText);
     const std::string operation = fromJava(env, operationText);
     const std::string name = fromJava(env, nameText);
     const std::string flavour = fromJava(env, flavourText);
@@ -4140,8 +4156,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         ((renameNode || removeNode) && nodePathTextValue.empty()))
         return toJava(env, errorJson("The menu selection path is missing or invalid."));
     std::vector<size_t> pathParts;
+    std::vector<size_t> templatePathParts;
     if (!rr3CareerParseNodePath(nodePathTextValue, pathParts))
         return toJava(env, errorJson("The selected menu path is invalid."));
+    if (addVariant && !templateNodePathValue.empty() &&
+        !rr3CareerParseNodePath(templateNodePathValue, templatePathParts))
+        return toJava(env, errorJson("The selected season template path is invalid."));
     std::vector<std::string> assets;
     if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
         return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
@@ -4204,12 +4224,23 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 return toJava(env, errorJson("The selected class or parent menu node no longer exists."));
             if (pathParts.size() != 1)
                 return toJava(env, errorJson("A new season/variant must be added directly under a class, not inside another season."));
-            // Prefer an existing season under this same class. Falling back
-            // to another category is only for classes with no local season hub.
-            const nfsnl::Rr3GroupNode* templateNode =
-                rr3CareerFindDirectHubTemplate(parent->children);
-            if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children);
-            if (!templateNode) templateNode = rr3CareerFindHubTemplate(superGroup.groups);
+            const nfsnl::Rr3GroupNode* templateNode = nullptr;
+            if (!templatePathParts.empty()) {
+                if (templatePathParts.size() != 2 ||
+                    templatePathParts.front() != pathParts.front()) {
+                    return toJava(env, errorJson(
+                        "Choose a season/variant directly under the selected class."));
+                }
+                templateNode = rr3CareerNodeAt(superGroup, templatePathParts);
+                if (!templateNode || templateNode->type != 2 || templateNode->type2.empty()) {
+                    return toJava(env, errorJson(
+                        "The selected season template is no longer a supported RR3 hub."));
+                }
+            } else {
+                templateNode = rr3CareerFindDirectHubTemplate(parent->children);
+                if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children);
+                if (!templateNode) templateNode = rr3CareerFindHubTemplate(superGroup.groups);
+            }
             if (!templateNode)
                 return toJava(env, errorJson(
                     "This Career category has no existing season hub to use as a template. "

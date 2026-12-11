@@ -297,17 +297,21 @@ internal object Rr3EditorLogic {
             folderName.split(Regex("\\s+")).filter { it.isNotBlank() }
                 .joinToString(" ") { part -> part.replaceFirstChar { it.titlecase(Locale.ROOT) } }
         }
-        val variant = time.trim()
-        if (variant.isNotBlank()) {
-            val escaped = Regex.escape(variant)
-            var previous: String
-            do {
-                previous = result
+        val timeTokens = (listOf(time) + listOf("afternoon", "morning", "sunset", "night", "dawn"))
+            .map(String::trim)
+            .filter(String::isNotBlank)
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .sortedByDescending(String::length)
+        var previous: String
+        do {
+            previous = result
+            for (token in timeTokens) {
+                val escaped = Regex.escape(token)
                 result = result
                     .replace(Regex("(?i)\\s*\\(\\s*$escaped\\s*\\)\\s*$"), "")
-                    .replace(Regex("(?i)\\s+$escaped\\s*$"), "")
-            } while (result != previous)
-        }
+                    .replace(Regex("(?i)[\\s_-]+$escaped\\s*$"), "")
+            }
+        } while (result != previous)
         return result.replace('_', ' ').replace(Regex("\\s+"), " ").trim()
     }
 

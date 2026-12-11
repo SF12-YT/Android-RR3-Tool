@@ -177,6 +177,18 @@ class Rr3EditorLogicTest {
             "Berlin",
             Rr3EditorLogic.trackBaseName("Berlin (Morning) morning", "berlin", "Morning")
         )
+        assertEquals("Berlin", Rr3EditorLogic.trackBaseName("Berlin morning morning", "berlin", ""))
+        assertEquals("Berlin", Rr3EditorLogic.trackBaseName("Berlin (Morning) morning", "berlin", "Dawn"))
+        assertEquals("Berlin", Rr3EditorLogic.trackBaseName("Berlin_night_morning", "berlin", ""))
+        assertEquals("Circuit of the Americas", Rr3EditorLogic.trackBaseName(
+            "Circuit of the Americas afternoon morning", "cota", ""
+        ))
+        assertEquals("Circuit of the Americas Club", Rr3EditorLogic.trackBaseName(
+            "Circuit of the Americas Club night", "cota_club", ""
+        ))
+        assertEquals("Circuit of the Americas GP", Rr3EditorLogic.trackBaseName(
+            "Circuit of the Americas GP sunset", "cota_gp", ""
+        ))
         assertEquals(
             "Mount Panorama",
             Rr3EditorLogic.trackBaseName("", "tracks/data/mount_panorama", "Day")

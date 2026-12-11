@@ -634,7 +634,7 @@ class MainActivity : Activity() {
         val toolPageNames = listOf(
             "Index", "Save Editor", "Data Editor", "Car Editor",
             "Liveries", "Career", "Track Inspector", "About", "Settings",
-            "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+            "Vehicle Lab", "UV Export", "Livery Studio", "Batch Tools", "Asset Graph",
             "Event Explorer", "Binary Lab", "Depot Diagnostics",
             "Modification History", "Projects"
         )
@@ -647,7 +647,7 @@ class MainActivity : Activity() {
         }
         val categoryNames = listOf("Home", "Cars", "Tracks", "Events", "Data", "Workshop", "Settings")
         val categoryTools = linkedMapOf(
-            "Cars" to listOf("Car Editor", "Liveries", "Vehicle Lab"),
+            "Cars" to listOf("Car Editor", "Liveries", "Vehicle Lab", "UV Export"),
             "Tracks" to listOf("Track Inspector"),
             "Events" to listOf("Career"),
             "Data" to listOf("Index", "Save Editor", "Data Editor"),
@@ -669,6 +669,7 @@ class MainActivity : Activity() {
             "Settings" to "Preferences",
             "About" to "About & Diagnostics",
             "Vehicle Lab" to "Vehicle Lab",
+            "UV Export" to "UV Export",
             "Livery Studio" to "Livery Studio",
             "Batch Tools" to "Batch Tools",
             "Asset Graph" to "Asset Graph",
@@ -784,7 +785,7 @@ class MainActivity : Activity() {
                 "Car Editor" to "Cars", "Liveries" to "Cars",
                 "Track Inspector" to "Tracks", "Career" to "Events",
                 "About" to "Settings",
-                "Vehicle Lab" to "Cars", "Livery Studio" to "Workshop",
+                "Vehicle Lab" to "Cars", "UV Export" to "Cars", "Livery Studio" to "Workshop",
                 "Batch Tools" to "Workshop", "Asset Graph" to "Workshop",
                 "Event Explorer" to "Workshop", "Binary Lab" to "Workshop",
                 "Depot Diagnostics" to "Workshop", "Modification History" to "Workshop",
@@ -1629,6 +1630,7 @@ class MainActivity : Activity() {
             Triple("Data Editor", "Data", "Data Editor"),
             Triple("Depot Browser", "Data", "Index"),
             Triple("Vehicle Lab", "Workshop", "Vehicle Lab"),
+            Triple("UV Export", "Cars", "UV Export"),
             Triple("Livery Studio", "Workshop", "Livery Studio"),
             Triple("Batch Tools", "Workshop", "Batch Tools"),
             Triple("Asset Graph", "Workshop", "Asset Graph"),
@@ -8950,6 +8952,19 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun careerMenuOverrideKey(superGroupIndex: Int, nodePath: String, field: String): String =
+        "career_menu_override_${superGroupIndex}_${nodePath.replace('/', '_')}_$field"
+
+    private fun clearCareerMenuOverrides(superGroupIndex: Int, nodePath: String) {
+        val keyPrefix = "career_menu_override_${superGroupIndex}_${nodePath.replace('/', '_')}"
+        val editor = preferences.edit()
+        preferences.all.keys
+            .filter { it == "${keyPrefix}_name" || it == "${keyPrefix}_flavour" ||
+                it.startsWith("${keyPrefix}_") }
+            .forEach(editor::remove)
+        editor.apply()
+    }
+
     private fun runCareerMenuNodePackage(
         entry: GameDataFile,
         superGroupIndex: Int,
@@ -8957,6 +8972,7 @@ class MainActivity : Activity() {
         operation: String,
         name: String = "",
         flavour: String = "",
+        templateNodePath: String = "",
         afterBuild: (JSONObject) -> Unit = {}
     ) {
         runCareerPackageOperation(
@@ -8970,7 +8986,7 @@ class MainActivity : Activity() {
             },
             { root, assets, output ->
                 NativeBridge.nativeEditRr3CareerMenuNodePackage(
-                    root, assets, superGroupIndex, nodePath, operation,
+                    root, assets, superGroupIndex, nodePath, templateNodePath, operation,
                     name, flavour, output
                 )
             },
@@ -9300,13 +9316,19 @@ class MainActivity : Activity() {
                     item.put("displayResolved", resolvedDisplay != null)
                 }
                 val menuItems = payload.optJSONArray("menu")
-                fun resolveMenuNode(node: JSONObject) {
+                fun resolveMenuNode(node: JSONObject, superGroupIndex: Int, nodePath: String) {
                     val nameKey = node.optString("nameKey")
                     val flavourKey = node.optString("flavourKey")
                     val resolvedName = Rr3Localization.resolve(nameKey, names)
                     val resolvedFlavour = Rr3Localization.resolve(flavourKey, names)
-                    node.put("nameText", resolvedName ?: Rr3Localization.fallbackName(nameKey))
-                    node.put("flavourText", resolvedFlavour.orEmpty())
+                    val savedName = preferences.getString(
+                        careerMenuOverrideKey(superGroupIndex, nodePath, "name"), null
+                    )
+                    val savedFlavour = preferences.getString(
+                        careerMenuOverrideKey(superGroupIndex, nodePath, "flavour"), null
+                    )
+                    node.put("nameText", savedName ?: resolvedName ?: Rr3Localization.fallbackName(nameKey))
+                    node.put("flavourText", savedFlavour ?: resolvedFlavour.orEmpty())
                     val hub = node.optJSONObject("hub")
                     val hubCards = hub?.optJSONArray("cards")
                     for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
@@ -9319,14 +9341,18 @@ class MainActivity : Activity() {
                     }
                     val children = node.optJSONArray("children")
                     for (childIndex in 0 until (children?.length() ?: 0)) {
-                        children?.optJSONObject(childIndex)?.let(::resolveMenuNode)
+                        children?.optJSONObject(childIndex)?.let {
+                            resolveMenuNode(it, superGroupIndex, "$nodePath/$childIndex")
+                        }
                     }
                 }
                 for (menuIndex in 0 until (menuItems?.length() ?: 0)) {
                     val group = menuItems?.optJSONObject(menuIndex) ?: continue
                     val nodes = group.optJSONArray("groups")
                     for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
-                        nodes?.optJSONObject(nodeIndex)?.let(::resolveMenuNode)
+                        nodes?.optJSONObject(nodeIndex)?.let {
+                            resolveMenuNode(it, menuIndex, nodeIndex.toString())
+                        }
                     }
                 }
                 if (!cacheHit) {
@@ -9928,8 +9954,23 @@ class MainActivity : Activity() {
                     showCareerMenuNodeDialog(entry, selectedCareerSuperGroupIndex, activeVariantPath, "rename_variant", selected)
                 }
             }) {
-                currentCareerEntry?.let {
-                    showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "add_variant", null)
+                val entry = currentCareerEntry
+                val classNode = activeClass
+                if (entry == null || classNode == null) {
+                    careerInspectorStatus.text = "Choose a class before adding a season / variant."
+                } else {
+                    val children = classNode.optJSONArray("children")
+                    val templates = (0 until (children?.length() ?: 0)).mapNotNull { childIndex ->
+                        val child = children?.optJSONObject(childIndex) ?: return@mapNotNull null
+                        if (child.optInt("type", -1) != 2) return@mapNotNull null
+                        val label = nodeLabel(child, "variant")
+                        if (label.isBlank()) return@mapNotNull null
+                        "$selectedCareerClassPath/$childIndex" to label
+                    }
+                    showCareerMenuNodeDialog(
+                        entry, selectedCareerSuperGroupIndex, selectedCareerClassPath,
+                        "add_variant", null, templates
+                    )
                 }
             }
             addDropdownPlus("Series", onEdit = {
@@ -10203,17 +10244,38 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showCareerMenuNodeDialog(entry: GameDataFile, superGroupIndex: Int, nodePath: String, operation: String, node: JSONObject?) {
+    private fun showCareerMenuNodeDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        operation: String,
+        node: JSONObject?,
+        templateOptions: List<Pair<String, String>> = emptyList()
+    ) {
         val isRename = operation.startsWith("rename")
         val nameInput = editBox("Selection name", if (isRename) node?.optString("nameText").orEmpty() else "", numeric = false)
         val flavourInput = editBox("Optional description", if (isRename) node?.optString("flavourText").orEmpty() else "", numeric = false)
         val kind = if (operation.contains("variant")) "season / variant" else "class selection"
+        val templateSpinner = if (operation == "add_variant" && templateOptions.isNotEmpty()) {
+            Spinner(this).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    templateOptions.map { it.second }
+                )
+                setSelection(0, false)
+            }
+        } else null
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(4))
             addView(text(if (operation == "add_class") "A new class copies an existing class structure. Its menu records are independent." else if (operation == "add_variant") "A new season/variant copies the selected node's RR3 structure. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
             addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
             addView(nameInput, matchWrap(bottom = 9))
+            if (templateSpinner != null) {
+                addView(text("COPY STRUCTURE FROM", 10, UiPalette.accent, bold = true), matchWrap(top = 10, bottom = 4))
+                addView(templateSpinner, matchWrap(bottom = 7))
+            }
             addView(text("DESCRIPTION / FLAVOUR", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
             addView(flavourInput, matchWrap())
         }
@@ -10229,8 +10291,25 @@ class MainActivity : Activity() {
                     flavour.length > 256 -> careerInspectorStatus.text = "The description must be 256 characters or fewer."
                     else -> {
                         dialog.dismiss()
-                        runCareerMenuNodePackage(entry, superGroupIndex, nodePath, operation, name, flavour) { result ->
+                        val selectedTemplatePath = templateSpinner?.selectedItemPosition
+                            ?.let(templateOptions::getOrNull)?.first.orEmpty()
+                        runCareerMenuNodePackage(
+                            entry, superGroupIndex, nodePath, operation, name, flavour,
+                            selectedTemplatePath
+                        ) { result ->
                             val madeIndex = result.optInt("id", -1)
+                            val labelPath = when (operation) {
+                                "add_class" -> madeIndex.takeIf { it >= 0 }?.toString()
+                                "add_variant" -> madeIndex.takeIf { it >= 0 }?.let { "$nodePath/$it" }
+                                "rename_class", "rename_variant" -> nodePath
+                                else -> null
+                            }
+                            if (labelPath != null) {
+                                preferences.edit()
+                                    .putString(careerMenuOverrideKey(superGroupIndex, labelPath, "name"), name)
+                                    .putString(careerMenuOverrideKey(superGroupIndex, labelPath, "flavour"), flavour)
+                                    .apply()
+                            }
                             when (operation) {
                                 "add_class" -> if (madeIndex >= 0) {
                                     selectedCareerClassPath = madeIndex.toString()
@@ -10262,6 +10341,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove selection") { _, _ ->
                 runCareerMenuNodePackage(entry, superGroupIndex, nodePath, operation) {
+                    clearCareerMenuOverrides(superGroupIndex, nodePath)
                     if (kind == "class") { selectedCareerClassPath = "0"; selectedCareerVariantPath = "0" }
                     else selectedCareerVariantPath = selectedCareerClassPath
                     selectedCareerSeriesId = -1
@@ -10864,7 +10944,7 @@ class MainActivity : Activity() {
         homeQuickAccessContainer.removeAllViews()
         val tools = listOf(
             "Index", "Save Editor", "Data Editor", "Car Editor", "Liveries",
-            "Career", "Track Inspector", "Vehicle Lab", "Livery Studio",
+            "Career", "Track Inspector", "Vehicle Lab", "UV Export", "Livery Studio",
             "Batch Tools", "Asset Graph", "Event Explorer", "Binary Lab",
             "Depot Diagnostics", "Modification History", "Projects", "Settings", "About"
         ).distinct()

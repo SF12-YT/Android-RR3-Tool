@@ -414,6 +414,7 @@ internal class Rr3WorkshopPages(
 
     fun create(tool: String): View = when (tool) {
         "Vehicle Lab" -> vehicleLab()
+        "UV Export" -> uvExporter()
         "Livery Studio" -> liveryStudio()
         "Batch Tools" -> batchTools()
         "Asset Graph" -> assetGraph()
@@ -511,6 +512,25 @@ internal class Rr3WorkshopPages(
         return root
     }
 
+    private fun uvExporter(): View {
+        val root = page("UV Export", "Generate a UV atlas from an indexed vehicle M3G model.")
+        val selection = card(root, "Vehicle")
+        val selectedLabel = label("No vehicle selected.", 12, muted = true)
+        val content = column()
+        selection.addView(selectedLabel, wrap(top = 7))
+        selection.addView(button("Choose vehicle") {
+            carPicker("Choose vehicle for UV export") { car ->
+                selectedLabel.text = car.displayName + "  ·  " + car.modelFolder
+                importedM3gBytes = null
+                importedM3gName = null
+                content.removeAllViews()
+                renderVehicleModelPreview(content, car, uvOnly = true)
+            }
+        }, wrap(top = 8))
+        root.addView(content, wrap())
+        return root
+    }
+
     private data class TrackPreset(
         val name: String,
         val distanceKm: Double,
@@ -541,10 +561,14 @@ internal class Rr3WorkshopPages(
      * RR3's Tracks/data entries are time-of-day records, not separate circuits.
      * The metadata folder identifies the physical circuit shared by Day/Dusk/Night.
      */
-    private fun trackCircuitKey(variant: TrackVariant): String =
-        normalizedTrackKey(variant.folder).ifBlank {
-            normalizedTrackKey(variant.trackName)
-        }
+    private fun trackCircuitKey(variant: TrackVariant): String {
+        val rawIdentity = listOf(variant.trackName, variant.folder, variant.assetFile).joinToString(" ")
+        val identity = normalizedTrackKey(rawIdentity)
+        return if (identity.contains("circuitoftheamericas") ||
+            Regex("(^|[^a-z])cota([^a-z]|$)", RegexOption.IGNORE_CASE).containsMatchIn(rawIdentity)
+        ) "circuitoftheamericas"
+        else normalizedTrackKey(variant.folder).ifBlank { normalizedTrackKey(variant.trackName) }
+    }
 
     private fun inspectTrackVariant(entry: GameDataFile): TrackVariant? = runCatching {
         val info = JSONObject(NativeBridge.nativeInspectRr3Track(readFile(entry)))
@@ -557,7 +581,10 @@ internal class Rr3WorkshopPages(
         if (folder.isBlank()) return@runCatching null
         val assetFile = info.optString("file")
         val time = info.optString("time").ifBlank {
-            entry.relativePath.substringAfterLast('/').removeSuffix(".bin.nct")
+            val stem = entry.relativePath.substringAfterLast('/').substringBeforeLast('.')
+                .substringBeforeLast('.')
+            Regex("(?i)(?:^|[_\\s-])(afternoon|morning|sunset|night|dawn)$")
+                .find(stem)?.groupValues?.get(1).orEmpty()
         }
         val layout = info.optString("layout")
         val display = listOf(name, time, layout)
@@ -693,9 +720,13 @@ internal class Rr3WorkshopPages(
         return path
     }
 
-    private fun renderVehicleModelPreview(parent: LinearLayout, snapshot: CarSnapshot) {
-        val box = card(parent, "Vehicle model & UV exporter")
-        val modelFolder = snapshot.car.modelFolder
+    private fun renderVehicleModelPreview(
+        parent: LinearLayout,
+        car: WorkshopCar,
+        uvOnly: Boolean = false
+    ) {
+        val box = card(parent, if (uvOnly) "UV Export" else "Vehicle model")
+        val modelFolder = car.modelFolder
             .replace('\\', '/')
             .trim('/')
             .lowercase(Locale.ROOT)
@@ -732,7 +763,11 @@ internal class Rr3WorkshopPages(
 
         var selectedModel = preferredModel
         var previewRequest = 0
-        val status = label("Looking for the selected car's exterior M3G…", 11, muted = true)
+        val status = label(
+            if (uvOnly) "Ready to generate a UV atlas." else "Looking for the selected car's exterior M3G…",
+            11, muted = true
+        )
+        currentModelUsesUv = uvOnly
         currentModelStatus = status
         box.addView(status, wrap(top = 8))
         val preview = ImageView(activity).apply {
@@ -799,19 +834,26 @@ internal class Rr3WorkshopPages(
                 }
             }
         }
-        refreshCurrentModelPreview = { render(currentModelUsesUv) }
+        refreshCurrentModelPreview = {
+            if (uvOnly) status.text = "Ready to generate a UV atlas."
+            else render(false)
+        }
 
         val controls = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        controls.addView(compactButton("3D MODEL") {
-            render(false)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { marginEnd = dp(5) })
-        controls.addView(compactButton("GENERATE UV ATLAS") {
-            render(true)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { marginEnd = dp(5) })
+        if (!uvOnly) {
+            controls.addView(compactButton("3D MODEL") {
+                render(false)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = dp(5) })
+        }
+        if (uvOnly) {
+            controls.addView(compactButton("GENERATE UV ATLAS") {
+                render(true)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = dp(5) })
+        }
         controls.addView(compactButton("Choose M3G") {
             if (fallbackModels.isEmpty()) {
                 status.text = "No M3G files are indexed under ${folderRoot}."
@@ -822,7 +864,10 @@ internal class Rr3WorkshopPages(
                         selectedModel = fallbackModels.getOrNull(which)
                         importedM3gBytes = null
                         importedM3gName = null
-                        render(false)
+                        if (uvOnly) {
+                            status.text = "Ready to generate a UV atlas."
+                            preview.setImageDrawable(null)
+                        } else render(false)
                     }
                     .setNegativeButton("Cancel", null)
                     .show()
@@ -832,7 +877,7 @@ internal class Rr3WorkshopPages(
         box.addView(compactButton("Import M3G") {
             chooseM3gImport()
         }, wrap(top = 6))
-        render(false)
+        if (!uvOnly) render(false)
     }
 
     private fun renderVehicleComparison(
@@ -852,7 +897,7 @@ internal class Rr3WorkshopPages(
         } else {
             summary.addView(label("Power-to-weight unavailable: RR3 did not expose both numeric fields.", 11, muted = true), wrap(top = 7))
         }
-        renderVehicleModelPreview(parent, a)
+        renderVehicleModelPreview(parent, a.car)
         renderPerformanceGraph(parent, a, b)
         renderTrackTimeSimulator(parent, a, b)
 
@@ -3058,12 +3103,18 @@ internal class Rr3WorkshopPages(
                                 ?.key
                                 ?.ifBlank { firstVariant.folder.substringAfterLast('/') }
                                 ?: firstVariant.folder.substringAfterLast('/')
+                            val displayCircuitName = if (variants.any {
+                                trackCircuitKey(it) == "circuitoftheamericas"
+                            }) "Circuit of the Americas" else canonicalName
                             val folderAlias = firstVariant.folder.substringAfterLast('/')
-                            val aliases = listOf(canonicalName, firstVariant.folder, folderAlias)
+                            val aliases = listOf(
+                                displayCircuitName, canonicalName, "Circuit of the Americas",
+                                "COTA", firstVariant.folder, folderAlias
+                            )
                                 .filter { normalizedTrackKey(it).length >= 3 }
                                 .distinct()
                             TrackPreset(
-                                name = canonicalName,
+                                name = displayCircuitName,
                                 distanceKm = 5.000,
                                 aliases = aliases,
                                 variants = variants.sortedWith(compareBy<TrackVariant>(

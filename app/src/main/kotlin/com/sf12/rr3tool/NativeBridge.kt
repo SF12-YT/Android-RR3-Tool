@@ -144,6 +144,7 @@ internal object NativeBridge {
         assetPaths: Array<String>,
         superGroupIndex: Int,
         nodePath: String,
+        templateNodePath: String,
         operation: String,
         name: String,
         flavour: String,

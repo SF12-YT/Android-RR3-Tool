@@ -47,6 +47,32 @@ class Rr3TrackVariantRulesTest {
     }
 
     @Test
+    fun collapsesRepeatedKnownTimeSuffixesEvenWithoutMetadata() {
+        val suffixes = listOf("afternoon", "morning", "sunset", "night", "dawn")
+        for (suffix in suffixes) {
+            val items = listOf(
+                Variant("double", "Berlin $suffix $suffix", "Tracks/berlin", "", ""),
+                Variant("single", "Berlin $suffix", "Tracks/berlin", "", "")
+            )
+            assertEquals(1, collapse(items).size)
+        }
+    }
+
+    @Test
+    fun groupsCotaLayoutsAcrossFoldersAndKeepsClubSeparateFromGp() {
+        val items = listOf(
+            Variant("gp-night", "Circuit of the Americas GP night", "Tracks/cota_gp", "night", ""),
+            Variant("club-dawn", "Circuit of the Americas Club dawn", "Tracks/cota_club", "dawn", ""),
+            Variant("gp-morning", "Circuit of the Americas GP morning", "Tracks/circuit_of_the_americas_gp", "morning", ""),
+            Variant("club-morning", "Circuit of the Americas Club morning", "Tracks/circuit_of_the_americas_club", "morning", "")
+        )
+        assertEquals(
+            listOf("gp-morning", "club-morning"),
+            collapse(items).map { it.id }
+        )
+    }
+
+    @Test
     fun keepsOneAvailableTimeVariantAndPrefersDayWhenPresent() {
         val duskAndNight = listOf(
             Variant("night", "Spa Night", "Tracks/spa", "Night", ""),
