@@ -3339,6 +3339,38 @@ nfsnl::Bytes rr3NativeWriteTrackRecord(const Rr3NativeTrackRecord& record) {
     return out;
 }
 
+bool rr3ResolveCareerTextPath(const std::vector<std::string>& assets,
+                              std::string& relativePath, std::string& why) {
+    if (relativePath.find('/') != std::string::npos ||
+        relativePath.find('\\') != std::string::npos) return true;
+    auto lower = [](std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    };
+    const std::string wanted = lower(relativePath);
+    std::vector<std::string> matches;
+    for (const auto& asset : assets) {
+        const size_t slash = asset.find_last_of("/\\");
+        const std::string leaf = slash == std::string::npos ? asset : asset.substr(slash + 1);
+        if (lower(leaf) == wanted) matches.push_back(asset);
+    }
+    std::sort(matches.begin(), matches.end());
+    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+    if (matches.size() == 1) {
+        relativePath = matches.front();
+        return true;
+    }
+    if (matches.empty()) {
+        why = "The changed localized text file " + relativePath +
+            " could not be matched to an indexed depot path.";
+    } else {
+        why = "More than one indexed depot file is named " + relativePath +
+            "; refusing to write localized text to an ambiguous path.";
+    }
+    return false;
+}
+
 std::string rr3NativeSlug(const std::string& value) {
     std::string slug;
     for (unsigned char ch : value) {
@@ -3447,7 +3479,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
         std::vector<std::string> removedTextPaths;
         std::string textPathError;
         for (auto& output : outputs) {
-            if (output.type != "text") continue;
+            if (output.note != "text") continue;
             const std::string originalPath = output.path;
             if (!rr3ResolveCareerTextPath(assets, output.path, textPathError))
                 return toJava(env, errorJson(textPathError));
@@ -3556,7 +3588,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             std::vector<std::pair<std::string, nfsnl::Bytes>> changedFiles;
             changedFiles.reserve(outputs.size() - 1);
             for (const auto& output : outputs) {
-                if (output.type == "asset list") continue;
+                if (output.note == "asset list") continue;
                 changedFiles.emplace_back(output.path, output.data);
             }
             assetListOutput->data = rr3RemoveAssetListEntries(assetRaw, removedTextPaths, changedFiles);
@@ -3950,38 +3982,6 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         node.type2 = rr3CareerHubWrite(hub);
     }
     return true;
-}
-
-bool rr3ResolveCareerTextPath(const std::vector<std::string>& assets,
-                              std::string& relativePath, std::string& why) {
-    if (relativePath.find('/') != std::string::npos ||
-        relativePath.find('\\') != std::string::npos) return true;
-    auto lower = [](std::string value) {
-        std::transform(value.begin(), value.end(), value.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return value;
-    };
-    const std::string wanted = lower(relativePath);
-    std::vector<std::string> matches;
-    for (const auto& asset : assets) {
-        const size_t slash = asset.find_last_of("/\\");
-        const std::string leaf = slash == std::string::npos ? asset : asset.substr(slash + 1);
-        if (lower(leaf) == wanted) matches.push_back(asset);
-    }
-    std::sort(matches.begin(), matches.end());
-    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
-    if (matches.size() == 1) {
-        relativePath = matches.front();
-        return true;
-    }
-    if (matches.empty()) {
-        why = "The changed localized text file " + relativePath +
-            " could not be matched to an indexed depot path.";
-    } else {
-        why = "More than one indexed depot file is named " + relativePath +
-            "; refusing to write localized text to an ambiguous path.";
-    }
-    return false;
 }
 
 bool rr3CareerWritePackage(
