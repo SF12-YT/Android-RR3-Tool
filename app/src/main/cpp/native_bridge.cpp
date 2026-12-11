@@ -3702,7 +3702,9 @@ std::string rr3CareerUniqueMenuTextKey(
             value = value / 26 - 1;
         } while (value >= 0);
         const std::string candidate = base + "_COPY_" + suffix;
-        if (texts.keyLine.find(candidate) == texts.keyLine.end()) return candidate;
+        const std::string candidateLookup = candidate.rfind("GAMETEXT_", 0) == 0
+            ? candidate : "GAMETEXT_" + candidate;
+        if (texts.keyLine.find(candidateLookup) == texts.keyLine.end()) return candidate;
     }
     return rr3CareerUniqueTextKey(texts, prefix, slug, id, field);
 }
@@ -4058,8 +4060,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 return toJava(env, errorJson("The selected class or parent menu node no longer exists."));
             if (pathParts.size() != 1)
                 return toJava(env, errorJson("A new season/variant must be added directly under a class, not inside another season."));
+            // Prefer an existing season under this same class. Falling back
+            // to another category is only for classes with no local season hub.
             const nfsnl::Rr3GroupNode* templateNode =
-                rr3CareerFindHubTemplate(superGroup.groups);
+                rr3CareerFindHubTemplate(parent->children);
+            if (!templateNode) templateNode = rr3CareerFindHubTemplate(superGroup.groups);
             if (!templateNode)
                 return toJava(env, errorJson(
                     "This Career category has no existing season hub to use as a template. "
