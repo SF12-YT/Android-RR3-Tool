@@ -4087,7 +4087,7 @@ bool rr3CareerBuildEnglishTextLookup(
     // mismatch means this is not a verified pair; applying a guessed offset
     // can resolve a key to a plausible but unrelated neighbouring string.
     for (const std::string& row : keys) {
-        const size_t separator = row.find_first_of("\\t=");
+        const size_t separator = row.find_first_of("\t=");
         if (separator == std::string::npos || separator == 0) continue;
         const std::string key = rr3CareerCleanTextRow(row.substr(0, separator));
         const std::string value = rr3CareerCleanTextRow(row.substr(separator + 1));
