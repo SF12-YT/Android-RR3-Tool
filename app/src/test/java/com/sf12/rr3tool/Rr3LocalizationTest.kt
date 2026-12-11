@@ -61,6 +61,53 @@ class Rr3LocalizationTest {
     }
 
     @Test
+    fun mismatchedTablesResolveOnlyAnchorVerifiedStockF1HubRows() {
+        val keys = listOf(
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_CARD_TITLE",
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_CARD_BLURB",
+            "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE",
+            "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB",
+            "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME",
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_SERIES_LOCKED_OWNED",
+            "GAMETEXT_RR3_HUB_FORMULA_1_2016_FIELD_1",
+            "UNRELATED_KEY"
+        )
+        val values = listOf(
+            "2024 SEASON",
+            "Take on the 2024 Season of Formula 1®",
+            "GRAND PRIX™\\nSPECIAL EVENTS",
+            "Prove your skills in these exciting F1® events!",
+            "Grand Prix™ Special Events",
+            "PLACEHOLDER UNLOCK REQUIREMENTS",
+            "A neighbouring custom track name",
+            "An unrelated translation",
+            "An extra trailing row"
+        )
+
+        val lookup = Rr3Localization.buildEnglishLookup(keys, values)
+
+        assertEquals("2024 SEASON", Rr3Localization.resolve(keys[0], lookup))
+        assertEquals("GRAND PRIX™\\nSPECIAL EVENTS", Rr3Localization.resolve(keys[2], lookup))
+        assertEquals("Grand Prix™ Special Events", Rr3Localization.resolve(keys[4], lookup))
+        assertNull(Rr3Localization.resolve(keys[6], lookup))
+        assertNull(Rr3Localization.resolve(keys[7], lookup))
+    }
+
+    @Test
+    fun mismatchedF1TablesWithoutVerifiedAnchorsStillDoNotGuess() {
+        val lookup = Rr3Localization.buildEnglishLookup(
+            listOf(
+                "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_CARD_TITLE",
+                "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE"
+            ),
+            listOf("Wrong row", "Wrong second row", "Extra row")
+        )
+        assertNull(Rr3Localization.resolve(
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_CARD_TITLE", lookup
+        ))
+    }
+
+    @Test
     fun inlineRowsRemainResolvableWhenParallelTablesDifferInLength() {
         val lookup = Rr3Localization.buildEnglishLookup(
             listOf("INLINE_KEY=Explicit English", "KEY_TWO"),
