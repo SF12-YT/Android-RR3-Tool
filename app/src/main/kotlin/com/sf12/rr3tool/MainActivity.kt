@@ -9269,18 +9269,27 @@ class MainActivity : Activity() {
                 // fixed layout slots. Only actual GAMETEXT references are safe
                 // to edit; an empty slot is not automatically a text field.
                 val editable = key.startsWith("GAMETEXT_", ignoreCase = true)
-                val label = if (section == 0) {
-                    headerLabels.getOrElse(index) { "Header slot " + (index + 1) }
-                } else if (legacySeasonFieldsInFooter && index < legacyFooterLabels.size) {
-                    legacyFooterLabels[index]
-                } else {
-                    "Footer text slot " + (index + 1)
+                if (section == 2 && index == 0) continue
+                val label = when (section) {
+                    0 -> headerLabels.getOrElse(index) { "Header slot " + (index + 1) }
+                    2 -> listOf(
+                        "", "Parent card title", "Parent card title (one line)",
+                        "Parent card description", "Parent card locked message (owned)",
+                        "Parent card locked message (unowned)"
+                    ).getOrElse(index) { "Parent card slot " + (index + 1) }
+                    else -> if (legacySeasonFieldsInFooter && index < legacyFooterLabels.size) {
+                        legacyFooterLabels[index]
+                    } else {
+                        "Footer text slot " + (index + 1)
+                    }
                 }
-                fields += HubField(section, index, label, value, editable, editable && section == 1)
+                val clearable = editable && (section == 1 || (section == 2 && index >= 4))
+                fields += HubField(section, index, label, value, editable, clearable)
             }
         }
         collect(0, "headerStrings", "headerTexts", 5)
         collect(1, "footerStrings", "footerTexts", 14)
+        collect(2, "parentCardStrings", "parentCardTexts", 6)
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9385,8 +9394,12 @@ class MainActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (initialValue.isBlank()) "Add " + label else "Edit " + label)
             .setMessage(
-                if (section == 0) "Required hub header text. This field cannot be cleared."
-                else "Optional hub footer text. Leave it blank to clear this slot."
+                when {
+                    section == 0 -> "Required hub header text. This field cannot be cleared."
+                    section == 2 && fieldIndex <= 3 -> "Required parent-card text. This field cannot be cleared."
+                    section == 2 -> "Optional parent-card lock text. Leave it blank to clear this slot."
+                    else -> "Optional hub footer text. Leave it blank to clear this slot."
+                }
             )
             .setView(input)
             .setNegativeButton("Cancel", null)
@@ -9396,8 +9409,8 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val value = input.text.toString().trim()
                 when {
-                    section == 0 && value.isBlank() ->
-                        careerInspectorStatus.text = "Required hub header fields cannot be cleared."
+                    (section == 0 || (section == 2 && fieldIndex <= 3)) && value.isBlank() ->
+                        careerInspectorStatus.text = "Required hub and parent-card fields cannot be cleared."
                     value.length > 256 ->
                         careerInspectorStatus.text = "Hub text must be 256 characters or fewer."
                     else -> {
@@ -9786,8 +9799,12 @@ class MainActivity : Activity() {
                             }
                             hub.put(targetName, resolved)
                         }
+                        node.optJSONArray("parentCardStrings")?.let {
+                            hub.put("parentCardStrings", it)
+                        }
                         resolveHubFields("headerStrings", "headerTexts")
                         resolveHubFields("footerStrings", "footerTexts")
+                        resolveHubFields("parentCardStrings", "parentCardTexts")
                     }
                     val hubCards = hub?.optJSONArray("cards")
                     for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
