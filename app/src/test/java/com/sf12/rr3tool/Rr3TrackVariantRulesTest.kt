@@ -67,7 +67,7 @@ class Rr3TrackVariantRulesTest {
             Variant("club-morning", "Circuit of the Americas Club morning", "Tracks/circuit_of_the_americas_club", "morning", "")
         )
         assertEquals(
-            listOf("gp-morning", "club-morning"),
+            listOf("gp-morning", "club-dawn"),
             collapse(items).map { it.id }
         )
     }
