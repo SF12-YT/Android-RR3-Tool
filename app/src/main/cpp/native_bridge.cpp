@@ -3390,6 +3390,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             std::string why;
             if (!nfsnl::rr3CareerRead(plain.data(), plain.size(), career, why))
                 return toJava(env, errorJson("Could not read the template career series: " + why));
+            nfsnl::Rr3Texts languageTables;
+            if (!languageTables.load(assets, read) || languageTables.english < 0)
+                return toJava(env, errorJson(
+                    "The English text table (text_en.txt) and gametext.txt must both be indexed. "
+                    "Re-index the RR3 depot before creating a series so its title and description do not appear as raw keys."));
             bool templateFound = false;
             for (const auto& series : career.series)
                 if (series.id() == job.templateId) templateFound = true;
@@ -3831,8 +3836,7 @@ std::string rr3CareerUniqueMenuTextKey(
     if (texts.keyLine.find(lookupKey) == texts.keyLine.end()) return base;
 
     for (int attempt = 0; attempt < 10000; ++attempt) {
-        std::string candidate = base + "_NODE_" + std::to_string(std::max(0, id));
-        if (field) candidate += "_FIELD_" + std::to_string(field);
+        std::string candidate = base + "_CUSTOM_" + std::to_string(std::max(0, id));
         if (attempt) candidate += "_" + std::to_string(attempt + 1);
         const std::string candidateLookup = candidate.rfind("GAMETEXT_", 0) == 0
             ? candidate : "GAMETEXT_" + candidate;
@@ -3899,6 +3903,10 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         }
         hub.seriesId = -1;
         for (auto& list : hub.seriesLists) list.clear();
+        // These counters mirror the second and third menu lists in RR3's hub.
+        // Leaving their template values behind creates phantom trailing nodes.
+        hub.unknownA = 0;
+        hub.unknownB = 0;
         hub.cards.clear();
         // Preserve secondary hub strings and node metadata so copied season
         // selections retain the menu fields required by RR3.
@@ -4196,8 +4204,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         auto& superGroup = career.superGroups[static_cast<size_t>(superGroupIndex)];
         int32_t madeId = -1;
         nfsnl::Rr3Texts texts;
-        if (!texts.load(assets, read))
-            return toJava(env, errorJson("Could not load the indexed Career language files."));
+        if (!texts.load(assets, read) || texts.english < 0)
+            return toJava(env, errorJson(
+                "The English text table (text_en.txt) and gametext.txt must both be indexed before editing a Career class or season."));
         if (addVariant && pathParts.size() != 1)
             return toJava(env, errorJson("Choose a class selection before adding a season/variant."));
 
@@ -4299,7 +4308,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
-    jint superGroupIndex, jstring nodePathText, jint seriesId, jstring outputRootText) {
+    jint superGroupIndex, jstring nodePathText, jint seriesId, jint hubListIndex,
+    jstring outputRootText) {
     const std::string assetRoot = fromJava(env, assetRootText);
     const std::string outputRoot = fromJava(env, outputRootText);
     const std::string pathText = fromJava(env, nodePathText);
@@ -4359,20 +4369,35 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             Rr3CareerHubData hub;
             if (!rr3CareerHubRead(node->type2, hub))
                 return toJava(env, errorJson("The selected season/variant has an unsupported hub record layout."));
-            for (const auto& list : hub.seriesLists)
-                if (std::find(list.begin(), list.end(), seriesId) != list.end()) added = true;
-            for (const auto& card : hub.cards) if (card.seriesId == seriesId) added = true;
-            if (!added) {
-                hub.seriesLists[0].push_back(seriesId);
+            if (hubListIndex < 0 ||
+                static_cast<size_t>(hubListIndex) >= hub.seriesLists.size())
+                return toJava(env, errorJson("Choose one of the available groups in this season hub."));
+            auto& targetList = hub.seriesLists[static_cast<size_t>(hubListIndex)];
+            if (std::find(targetList.begin(), targetList.end(), seriesId) != targetList.end())
+                return toJava(env, errorJson("That series is already linked to the selected season group."));
+            // Moving a series between hub groups must not leave an extra
+            // reference behind in the previous group.
+            for (size_t listIndex = 0; listIndex < hub.seriesLists.size(); ++listIndex) {
+                if (listIndex == static_cast<size_t>(hubListIndex)) continue;
+                auto& list = hub.seriesLists[listIndex];
+                list.erase(std::remove(list.begin(), list.end(), seriesId), list.end());
+            }
+            targetList.push_back(seriesId);
+            const bool cardExists = std::any_of(hub.cards.begin(), hub.cards.end(),
+                [&](const Rr3CareerHubCard& card) { return card.seriesId == seriesId; });
+            if (!cardExists) {
                 Rr3CareerHubCard card;
                 if (!hub.cards.empty()) card = hub.cards.back();
                 card.seriesId = seriesId;
                 card.fields[1] = series->titleKey();
                 card.fields[2] = series->descKey();
                 hub.cards.push_back(std::move(card));
-                node->type2 = rr3CareerHubWrite(hub);
-                added = true;
             }
+            // RR3 stores counts for the secondary hub lists separately.
+            hub.unknownA = static_cast<int32_t>(hub.seriesLists[1].size());
+            hub.unknownB = static_cast<int32_t>(hub.seriesLists[2].size());
+            node->type2 = rr3CareerHubWrite(hub);
+            added = true;
         } else {
             return toJava(env, errorJson("The selected menu node type cannot contain series."));
         }
@@ -4461,6 +4486,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeDeleteRr3CareerSeriesPackage(
                         list.erase(std::remove(list.begin(), list.end(), static_cast<int32_t>(seriesId)), list.end());
                         changed = changed || list.size() != before;
                     }
+                    hub.unknownA = static_cast<int32_t>(hub.seriesLists[1].size());
+                    hub.unknownB = static_cast<int32_t>(hub.seriesLists[2].size());
                     const size_t beforeCards = hub.cards.size();
                     hub.cards.erase(std::remove_if(hub.cards.begin(), hub.cards.end(),
                         [&](const Rr3CareerHubCard& card) { return card.seriesId == seriesId; }), hub.cards.end());

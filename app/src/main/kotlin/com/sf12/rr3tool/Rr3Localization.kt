@@ -82,7 +82,7 @@ internal object Rr3Localization {
             "SERIES_TITLE_PORCHE50" -> return "Porsche 50"
         }
         val displayKey = key
-            .replace(Regex("_NODE_\\d+$"), "")
+            .replace(Regex("_(?:NODE|CUSTOM)_\\d+(?:_FIELD_\\d+)?(?:_\\d+)?$"), "")
             .let { if (it.startsWith("SERIES_TITLE_")) it.replace(Regex("_\\d+$"), "") else it }
         var readable = displayKey
             .replace(Regex("^(STREAM_|SERIES_TITLE_|EVENT_TITLE_|TITLE_)"), "")

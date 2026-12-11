@@ -157,6 +157,7 @@ internal object NativeBridge {
         superGroupIndex: Int,
         nodePath: String,
         seriesId: Int,
+        hubListIndex: Int,
         outputRoot: String
     ): String
 

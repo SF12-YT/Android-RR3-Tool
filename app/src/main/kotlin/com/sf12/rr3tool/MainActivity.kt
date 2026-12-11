@@ -420,6 +420,10 @@ class MainActivity : Activity() {
     private var careerPackageRefreshPending = false
     private var afterCareerPackageRefresh: (() -> Unit)? = null
     private var careerPackageProgressDialog: AlertDialog? = null
+    private var sharedLoadingProgressDialog: AlertDialog? = null
+    private var sharedLoadingProgressLabel: TextView? = null
+    private val sharedLoadingProgressTasks = linkedMapOf<Long, String>()
+    private var sharedLoadingProgressNextToken = 0L
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
@@ -8766,6 +8770,51 @@ class MainActivity : Activity() {
         careerPackageProgressDialog = null
     }
 
+    private fun beginLoadingProgress(message: String): Long {
+        val token = ++sharedLoadingProgressNextToken
+        sharedLoadingProgressTasks[token] = message
+        if (sharedLoadingProgressDialog == null) {
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(15), dp(20), dp(17))
+            }
+            sharedLoadingProgressLabel = text(message, 12, UiPalette.text, bold = false)
+            content.addView(sharedLoadingProgressLabel, matchWrap(bottom = 10))
+            content.addView(
+                ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    isIndeterminate = true
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(7))
+            )
+            sharedLoadingProgressDialog = AlertDialog.Builder(this)
+                .setTitle("Loading")
+                .setView(content)
+                .setCancelable(false)
+                .create()
+                .also {
+                    it.setCanceledOnTouchOutside(false)
+                    it.show()
+                }
+        } else {
+            sharedLoadingProgressLabel?.text = message
+        }
+        return token
+    }
+
+    private fun endLoadingProgress(token: Long) {
+        runOnUiThread {
+            sharedLoadingProgressTasks.remove(token)
+            val nextMessage = sharedLoadingProgressTasks.values.lastOrNull()
+            if (nextMessage == null) {
+                sharedLoadingProgressDialog?.dismiss()
+                sharedLoadingProgressDialog = null
+                sharedLoadingProgressLabel = null
+            } else {
+                sharedLoadingProgressLabel?.text = nextMessage
+            }
+        }
+    }
+
     private fun runCareerPackageOperation(
         entry: GameDataFile,
         packageLabel: String,
@@ -8994,20 +9043,96 @@ class MainActivity : Activity() {
         )
     }
 
+
+    private data class CareerHubGroupOption(
+        val index: Int,
+        val label: String,
+        val sampleSeriesIds: Set<Int>
+    )
+
+    private fun careerHubGroupOptions(
+        classNode: JSONObject?,
+        seriesById: Map<Int, JSONObject>
+    ): List<CareerHubGroupOption> {
+        if (classNode == null) return emptyList()
+        val samples = Array(3) { linkedSetOf<Int>() }
+        var foundHub = false
+
+        fun visit(node: JSONObject) {
+            val hub = node.optJSONObject("hub")
+            if (hub != null) {
+                foundHub = true
+                val lists = hub.optJSONArray("seriesLists")
+                for (groupIndex in 0 until minOf(3, lists?.length() ?: 0)) {
+                    val ids = lists?.optJSONArray(groupIndex) ?: continue
+                    for (itemIndex in 0 until ids.length()) {
+                        val id = ids.optInt(itemIndex, -1)
+                        if (id >= 0) samples[groupIndex].add(id)
+                    }
+                }
+            }
+            val children = node.optJSONArray("children")
+            for (index in 0 until (children?.length() ?: 0)) {
+                children?.optJSONObject(index)?.let(::visit)
+            }
+        }
+        visit(classNode)
+        if (!foundHub) return emptyList()
+
+        return (0..2).map { groupIndex ->
+            val ids = samples[groupIndex]
+            val examples = ids.mapNotNull(seriesById::get)
+            val keys = examples.joinToString(" ") {
+                it.optString("titleKey") + " " + it.optString("displayTitle") + " " +
+                    it.optString("titleText")
+            }.uppercase(Locale.ROOT)
+            val hasType = examples.map { it.optInt("type", -1) }.toSet()
+            val descriptor = when {
+                keys.contains("INVITATIONAL") || 8 in hasType -> "Invitational"
+                keys.contains("RD_F1") || keys.contains("QUEST_F1") ||
+                    keys.contains("RACE DAY") || 4 in hasType -> "Race Day / Grand Prix"
+                ids.isNotEmpty() -> "Additional"
+                groupIndex == 0 -> "Invitational"
+                groupIndex == 1 -> "Race Day / Grand Prix"
+                else -> "Other / special"
+            }
+            CareerHubGroupOption(groupIndex, "Group ${groupIndex + 1} · $descriptor", ids.toSet())
+        }
+    }
+
+    private fun inferCareerHubGroupIndex(
+        templateId: Int,
+        groupOptions: List<CareerHubGroupOption>,
+        seriesById: Map<Int, JSONObject>
+    ): Int {
+        groupOptions.firstOrNull { templateId in it.sampleSeriesIds }?.let { return it.index }
+        val template = seriesById[templateId] ?: return 0
+        val key = (template.optString("titleKey") + " " +
+            template.optString("displayTitle") + " " + template.optString("titleText"))
+            .uppercase(Locale.ROOT)
+        return when {
+            key.contains("INVITATIONAL") || template.optInt("type", -1) == 8 -> 0
+            key.contains("RD_F1") || key.contains("QUEST_F1") ||
+                key.contains("RACE DAY") || template.optInt("type", -1) == 4 -> 1
+            else -> 0
+        }
+    }
+
     private fun runCareerSeriesLinkPackage(
         entry: GameDataFile,
         superGroupIndex: Int,
         nodePath: String,
         seriesId: Int,
+        hubListIndex: Int = -1,
         afterBuild: (JSONObject) -> Unit = {}
     ) {
         runCareerPackageOperation(
             entry,
             "Career Menu Editor",
-            "Linking series " + seriesId + " to the selected class/season and verifying events.dat…",
+            "Linking series " + seriesId + " to the selected class/season group and verifying events.dat…",
             { root, assets, output ->
                 NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
-                    root, assets, superGroupIndex, nodePath, seriesId, output
+                    root, assets, superGroupIndex, nodePath, seriesId, hubListIndex, output
                 )
             },
             afterBuild
@@ -9063,7 +9188,8 @@ class MainActivity : Activity() {
     private fun showNewCareerSeriesDialog(
         series: List<JSONObject>,
         superGroupIndex: Int,
-        nodePath: String
+        nodePath: String,
+        groupOptions: List<CareerHubGroupOption> = emptyList()
     ) {
         val entry = currentCareerEntry ?: return
         val options = series
@@ -9073,12 +9199,23 @@ class MainActivity : Activity() {
         }
         var selectedTemplate: Int? = null
         val templateLabel = text("No template selected", 11, UiPalette.textMuted)
+        val groupSpinner = Spinner(this).apply {
+            background = rounded(UiPalette.surfaceRaised, dp(11).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
+            minimumHeight = dp(46)
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_item,
+                groupOptions.map { it.label }
+            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
         val title = editBox("Name shown in RR3", "", numeric = false)
         val description = editBox("Description shown in RR3", "", numeric = false)
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
-            addView(text("A new series copies the event structure of an existing series. Its display title and description are written to the game's localized text tables; event/track IDs are not guessed.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
+            addView(text("A new series copies the event structure of an existing series. Choose which group in this season hub should contain it.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
             addView(actionButton("Choose event template") {
                 showSearchableChoiceDialog(
                     "Choose template series",
@@ -9098,9 +9235,19 @@ class MainActivity : Activity() {
                     selectedTemplate = selected.optInt("id")
                     templateLabel.text = selected.optString("displayTitle")
                         .ifBlank { selected.optString("titleText") } + " · ID " + selectedTemplate
+                    val inferred = inferCareerHubGroupIndex(
+                        selectedTemplate ?: -1, groupOptions,
+                        options.associateBy { it.optInt("id", -1) }
+                    )
+                    val position = groupOptions.indexOfFirst { it.index == inferred }
+                    if (position >= 0) groupSpinner.setSelection(position)
                 }
             }, matchWrap(bottom = 4))
             addView(templateLabel, matchWrap(bottom = 9))
+            if (groupOptions.isNotEmpty()) {
+                addView(text("GROUP", 10, UiPalette.textMuted, bold = true), matchWrap(bottom = 4))
+                addView(groupSpinner, matchWrap(bottom = 9))
+            }
             addView(title, matchWrap(bottom = 8))
             addView(description, matchWrap())
         }
@@ -9114,6 +9261,7 @@ class MainActivity : Activity() {
                 val desc = description.text.toString().trim()
                 if (template == null) { careerInspectorStatus.text = "Choose an event template first."; return@setOnClickListener }
                 if (name.isBlank()) { careerInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
+                val selectedHubList = groupOptions.getOrNull(groupSpinner.selectedItemPosition)?.index ?: -1
                 dialog.dismiss()
                 var createdSeriesId = -1
                 runCareerSeriesPackage(
@@ -9129,7 +9277,7 @@ class MainActivity : Activity() {
                     },
                     afterRefresh = {
                         if (createdSeriesId >= 0) {
-                            runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, createdSeriesId) {
+                            runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, createdSeriesId, selectedHubList) {
                                 selectedCareerSeriesId = createdSeriesId
                                 selectedCareerTierId = -1
                                 selectedCareerDestinationIds = null
@@ -9252,6 +9400,8 @@ class MainActivity : Activity() {
         currentCareerPlainFile = null
         loadingCareerIndexPath = entry.relativePath
         careerInspectorStatus.text = "Loading ${entry.relativePath}…"
+        val loadingToken = if (careerPackageWriteInProgress) null
+            else beginLoadingProgress("Loading Career database…")
         Rr3BackgroundExecutor.execute {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
@@ -9415,11 +9565,13 @@ class MainActivity : Activity() {
                 }
             } finally {
                 plainFile.delete()
+                loadingToken?.let(::endLoadingProgress)
             }
         }
     }
     private fun openCarEditorFile(uri: Uri) {
         carEditorStatus.text = "Reading car data file…"
+        val loadingToken = beginLoadingProgress("Reading car data file…")
         Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
@@ -9446,6 +9598,8 @@ class MainActivity : Activity() {
                 runOnUiThread { carEditorStatus.text = e.message ?: "Could not inspect this car file." }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { carEditorStatus.text = "Android ran out of memory while reading this car file." }
+            } finally {
+                endLoadingProgress(loadingToken)
             }
         }
     }
@@ -9719,6 +9873,7 @@ class MainActivity : Activity() {
     }
     private fun openCareerInspectorFile(uri: Uri) {
         careerInspectorStatus.text = "Streaming and inspecting career file…"
+        val loadingToken = beginLoadingProgress("Inspecting events.dat…")
         Rr3BackgroundExecutor.execute {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
@@ -9745,6 +9900,7 @@ class MainActivity : Activity() {
                 runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while inspecting this career file." }
             } finally {
                 if (currentCareerPlainFile !== plainFile) plainFile.delete()
+                endLoadingProgress(loadingToken)
             }
         }
     }
@@ -9980,7 +10136,13 @@ class MainActivity : Activity() {
             }) {
                 if (activeVariant != null) {
                     currentCareerEntry?.let {
-                        showNewCareerSeriesDialog(seriesById.values.toList(), selectedCareerSuperGroupIndex, activeVariantPath)
+                        val groupOptions = if (activeVariant?.optInt("type", -1) == 2) {
+                            careerHubGroupOptions(activeClass, seriesById)
+                        } else emptyList()
+                        showNewCareerSeriesDialog(
+                            seriesById.values.toList(), selectedCareerSuperGroupIndex,
+                            activeVariantPath, groupOptions
+                        )
                     }
                 } else {
                     careerInspectorStatus.text = "Choose a class or season before adding a series."
@@ -10234,9 +10396,12 @@ class MainActivity : Activity() {
                 },
                 compactActionButton("Link existing series") {
                     if (activeVariant != null) currentCareerEntry?.let {
+                        val groupOptions = if (activeVariant?.optInt("type", -1) == 2) {
+                            careerHubGroupOptions(activeClass, seriesById)
+                        } else emptyList()
                         showCareerLinkSeriesDialog(
                             it, selectedCareerSuperGroupIndex, activeVariantPath,
-                            seriesById.values.toList()
+                            seriesById.values.toList(), groupOptions
                         )
                     }
                 }
@@ -10352,7 +10517,13 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun showCareerLinkSeriesDialog(entry: GameDataFile, superGroupIndex: Int, nodePath: String, options: List<JSONObject>) {
+    private fun showCareerLinkSeriesDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        options: List<JSONObject>,
+        groupOptions: List<CareerHubGroupOption> = emptyList()
+    ) {
         if (options.isEmpty()) { careerInspectorStatus.text = "There are no series available to link."; return }
         showSearchableChoiceDialog(
             "Link a series", "Search series name, description or ID", options,
@@ -10360,10 +10531,26 @@ class MainActivity : Activity() {
             { item -> listOf(item.optString("titleText"), item.optString("titleKey"), item.optString("descriptionText"), item.optString("descriptionKey"), item.optInt("id").toString()) }
         ) { selected ->
             val id = selected.optInt("id", -1)
-            if (id >= 0) runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, id) {
-                selectedCareerSeriesId = id
-                selectedCareerTierId = -1
-                selectedCareerDestinationIds = null
+            if (id >= 0) {
+                val link = { groupIndex: Int ->
+                    runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, id, groupIndex) {
+                        selectedCareerSeriesId = id
+                        selectedCareerTierId = -1
+                        selectedCareerDestinationIds = null
+                    }
+                }
+                if (groupOptions.isEmpty()) {
+                    link(-1)
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Choose season group")
+                        .setSingleChoiceItems(groupOptions.map { it.label }.toTypedArray(), 0) { dialog, which ->
+                            dialog.dismiss()
+                            groupOptions.getOrNull(which)?.let { link(it.index) }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
             }
         }
     }
@@ -10837,6 +11024,7 @@ class MainActivity : Activity() {
         }
         it?.isEnabled = false
         it?.text = "Loading events…"
+        val loadingToken = beginLoadingProgress("Loading tier events and track details…")
         Rr3BackgroundExecutor.execute {
             try {
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
@@ -10935,6 +11123,8 @@ class MainActivity : Activity() {
                     it?.text = "Retry loading events"
                     careerInspectorStatus.text = "Android ran out of memory while loading this tier's events."
                 }
+            } finally {
+                endLoadingProgress(loadingToken)
             }
         }
     }
@@ -11089,6 +11279,7 @@ class MainActivity : Activity() {
     private fun openEditableDataFile(uri: Uri) {
         closeDataEditorAction?.invoke()
         dataEditorStatus.text = "Reading data file…"
+        val loadingToken = beginLoadingProgress("Reading and preparing data file…")
         Rr3BackgroundExecutor.execute {
             val careerFile = newCacheFile("rr3-career-source")
             val careerTextFile = newCacheFile("rr3-career-edit", ".txt")
@@ -11207,6 +11398,7 @@ class MainActivity : Activity() {
                     plainTextPager?.close()
                     plainTextFile.delete()
                 }
+                endLoadingProgress(loadingToken)
             }
         }
     }
@@ -12060,6 +12252,7 @@ class MainActivity : Activity() {
             if (loading || reachedEnd || building || closed) return
             loading = true
             loadStatus.text = "Loading the next section…"
+            val loadingToken = beginLoadingProgress("Loading the next text section…")
             Rr3BackgroundExecutor.execute {
                 var nextPage: String? = null
                 var failure: String? = null
@@ -12089,6 +12282,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                endLoadingProgress(loadingToken)
             }
         }
         checkNearBottom = {
