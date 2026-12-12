@@ -5048,6 +5048,18 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                     hasCategoryCardTemplate = true;
                 }
 
+                // These legacy references sit outside the three series lists and
+                // individual-card vector. Clear them too, otherwise a donor's
+                // featured series / LTS card can remain visible beside the new card.
+                if (hub.seriesId != -1) {
+                    hub.seriesId = -1;
+                    hubChanged = true;
+                }
+                if (!hub.footerStrings[0].empty()) {
+                    hub.footerStrings[0].clear();
+                    hubChanged = true;
+                }
+
                 for (auto& list : hub.seriesLists) {
                     if (!list.empty()) {
                         list.clear();
