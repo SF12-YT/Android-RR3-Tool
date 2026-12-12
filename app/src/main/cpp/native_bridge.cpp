@@ -4945,7 +4945,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
     jint superGroupIndex, jstring nodePathText, jint seriesId, jint hubListIndex,
-    jstring outputRootText) {
+    jboolean replaceHubContent, jstring outputRootText) {
     const std::string assetRoot = fromJava(env, assetRootText);
     const std::string outputRoot = fromJava(env, outputRootText);
     const std::string pathText = fromJava(env, nodePathText);
@@ -5018,8 +5018,49 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 return key;
             };
             const size_t selectedList = static_cast<size_t>(hubListIndex);
-            auto& targetList = hub.seriesLists[selectedList];
             bool hubChanged = false;
+            Rr3CareerHubCard categoryCardTemplate;
+            bool hasCategoryCardTemplate = false;
+
+            // The new-series flow can request a single-card hub. Preserve a
+            // card template from the selected category before clearing the
+            // other lists, so the replacement card keeps that category's
+            // RR3 metadata rather than inheriting an unrelated card type.
+            if (replaceHubContent == JNI_TRUE) {
+                const auto& selectedExistingList = hub.seriesLists[selectedList];
+                for (auto idIt = selectedExistingList.rbegin();
+                     idIt != selectedExistingList.rend(); ++idIt) {
+                    const auto existingCard = std::find_if(
+                        hub.cards.begin(), hub.cards.end(),
+                        [&](const Rr3CareerHubCard& item) {
+                            return item.seriesId == *idIt;
+                        });
+                    if (existingCard != hub.cards.end()) {
+                        categoryCardTemplate = *existingCard;
+                        hasCategoryCardTemplate = true;
+                        break;
+                    }
+                }
+                // A hub may have no card record in the selected group. In
+                // that case, retain one existing card's layout as a fallback.
+                if (!hasCategoryCardTemplate && !hub.cards.empty()) {
+                    categoryCardTemplate = hub.cards.back();
+                    hasCategoryCardTemplate = true;
+                }
+
+                for (auto& list : hub.seriesLists) {
+                    if (!list.empty()) {
+                        list.clear();
+                        hubChanged = true;
+                    }
+                }
+                if (!hub.cards.empty()) {
+                    hub.cards.clear();
+                    hubChanged = true;
+                }
+            }
+
+            auto& targetList = hub.seriesLists[selectedList];
 
             // Repair previous links too: earlier builds stored bare SERIES_*
             // values in hub-card fields, whereas RR3 expects GAMETEXT_* keys.
@@ -5039,7 +5080,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 [&](const Rr3CareerHubCard& item) { return item.seriesId == seriesId; });
             if (card == hub.cards.end()) {
                 Rr3CareerHubCard created;
-                if (!hub.cards.empty()) created = hub.cards.back();
+                if (replaceHubContent == JNI_TRUE && hasCategoryCardTemplate)
+                    created = categoryCardTemplate;
+                else if (!hub.cards.empty())
+                    created = hub.cards.back();
                 created.seriesId = seriesId;
                 hub.cards.push_back(std::move(created));
                 card = std::prev(hub.cards.end());
@@ -5082,6 +5126,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             return toJava(env, errorJson("That series is already linked to this class or season/variant."));
         std::string report = "Linked series " + std::to_string(seriesId) +
             " to " + (node->base.empty() ? std::string("the selected menu node") : node->base[0].s) + ".";
+        if (node->type == 2 && replaceHubContent == JNI_TRUE)
+            report += " Replaced the hub's other series cards and lists; only the selected category remains.";
         std::string whyWrite;
         const auto changedHubTexts = hubTexts.changedFiles();
         if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,

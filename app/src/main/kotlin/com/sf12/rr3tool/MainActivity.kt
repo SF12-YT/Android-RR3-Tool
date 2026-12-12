@@ -32,6 +32,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -9467,15 +9468,20 @@ class MainActivity : Activity() {
         nodePath: String,
         seriesId: Int,
         hubListIndex: Int = -1,
+        replaceHubContent: Boolean = false,
         afterBuild: (JSONObject) -> Unit = {}
     ) {
         runCareerPackageOperation(
             entry,
             "Career Menu Editor",
-            "Linking series " + seriesId + " to the selected class/season group and verifying events.dat…",
+            if (replaceHubContent)
+                "Creating a single-card season hub and verifying events.dat…"
+            else
+                "Linking series " + seriesId + " to the selected class/season group and verifying events.dat…",
             { root, assets, output ->
                 NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
-                    root, assets, superGroupIndex, nodePath, seriesId, hubListIndex, output
+                    root, assets, superGroupIndex, nodePath, seriesId, hubListIndex,
+                    replaceHubContent, output
                 )
             },
             afterBuild
@@ -9555,6 +9561,12 @@ class MainActivity : Activity() {
         }
         val title = editBox("Name shown in RR3", "", numeric = false)
         val description = editBox("Description shown in RR3", "", numeric = false)
+        val onlySelectedCard = CheckBox(this).apply {
+            text = "Only keep this new series card in the hub"
+            isChecked = true
+            setTextColor(UiPalette.text)
+            buttonTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+        }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
@@ -9589,7 +9601,15 @@ class MainActivity : Activity() {
             addView(templateLabel, matchWrap(bottom = 9))
             if (groupOptions.isNotEmpty()) {
                 addView(text("GROUP", 10, UiPalette.textMuted, bold = true), matchWrap(bottom = 4))
-                addView(groupSpinner, matchWrap(bottom = 9))
+                addView(groupSpinner, matchWrap(bottom = 5))
+                addView(onlySelectedCard, matchWrap(bottom = 3))
+                addView(
+                    text(
+                        "When enabled, existing series cards and entries in the other hub groups are removed from this hub. Their underlying series records are not deleted.",
+                        11, UiPalette.textMuted
+                    ),
+                    matchWrap(bottom = 9)
+                )
             }
             addView(title, matchWrap(bottom = 8))
             addView(description, matchWrap())
@@ -9605,6 +9625,7 @@ class MainActivity : Activity() {
                 if (template == null) { careerInspectorStatus.text = "Choose an event template first."; return@setOnClickListener }
                 if (name.isBlank()) { careerInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
                 val selectedHubList = groupOptions.getOrNull(groupSpinner.selectedItemPosition)?.index ?: -1
+                val keepOnlySelectedCard = groupOptions.isNotEmpty() && onlySelectedCard.isChecked
                 dialog.dismiss()
                 var createdSeriesId = -1
                 runCareerSeriesPackage(
@@ -9620,7 +9641,10 @@ class MainActivity : Activity() {
                     },
                     afterRefresh = {
                         if (createdSeriesId >= 0) {
-                            runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, createdSeriesId, selectedHubList) {
+                            runCareerSeriesLinkPackage(
+                                entry, superGroupIndex, nodePath, createdSeriesId,
+                                selectedHubList, replaceHubContent = keepOnlySelectedCard
+                            ) {
                                 selectedCareerSeriesId = createdSeriesId
                                 selectedCareerTierId = -1
                                 selectedCareerDestinationIds = null
