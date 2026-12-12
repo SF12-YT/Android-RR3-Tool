@@ -9468,6 +9468,7 @@ class MainActivity : Activity() {
         nodePath: String,
         seriesId: Int,
         hubListIndex: Int = -1,
+        cardTemplateSeriesId: Int = -1,
         replaceHubContent: Boolean = false,
         afterBuild: (JSONObject) -> Unit = {}
     ) {
@@ -9481,7 +9482,7 @@ class MainActivity : Activity() {
             { root, assets, output ->
                 NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
                     root, assets, superGroupIndex, nodePath, seriesId, hubListIndex,
-                    replaceHubContent, output
+                    cardTemplateSeriesId, replaceHubContent, output
                 )
             },
             afterBuild
@@ -9643,7 +9644,8 @@ class MainActivity : Activity() {
                         if (createdSeriesId >= 0) {
                             runCareerSeriesLinkPackage(
                                 entry, superGroupIndex, nodePath, createdSeriesId,
-                                selectedHubList, replaceHubContent = keepOnlySelectedCard
+                                selectedHubList, cardTemplateSeriesId = template,
+                                replaceHubContent = keepOnlySelectedCard
                             ) {
                                 selectedCareerSeriesId = createdSeriesId
                                 selectedCareerTierId = -1

@@ -4945,7 +4945,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
     jint superGroupIndex, jstring nodePathText, jint seriesId, jint hubListIndex,
-    jboolean replaceHubContent, jstring outputRootText) {
+    jint cardTemplateSeriesId, jboolean replaceHubContent, jstring outputRootText) {
     const std::string assetRoot = fromJava(env, assetRootText);
     const std::string outputRoot = fromJava(env, outputRootText);
     const std::string pathText = fromJava(env, nodePathText);
@@ -4985,7 +4985,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             return toJava(env, errorJson("Could not parse events.dat: " + why));
         if (static_cast<size_t>(superGroupIndex) >= career.superGroups.size())
             return toJava(env, errorJson("The selected Career category no longer exists."));
-        auto* node = rr3CareerNodeAt(career.superGroups[static_cast<size_t>(superGroupIndex)], pathParts);
+        auto& selectedSuperGroup = career.superGroups[static_cast<size_t>(superGroupIndex)];
+        auto* node = rr3CareerNodeAt(selectedSuperGroup, pathParts);
         if (!node)
             return toJava(env, errorJson("The selected class or season/variant no longer exists."));
         auto series = std::find_if(career.series.begin(), career.series.end(),
@@ -5019,14 +5020,52 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             };
             const size_t selectedList = static_cast<size_t>(hubListIndex);
             bool hubChanged = false;
+            bool ancestorHubChanged = false;
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
 
-            // The new-series flow can request a single-card hub. Preserve a
-            // card template from the selected category before clearing the
-            // other lists, so the replacement card keeps that category's
-            // RR3 metadata rather than inheriting an unrelated card type.
-            if (replaceHubContent == JNI_TRUE) {
+            // A newly-created season starts with an intentionally empty hub,
+            // so its own card list cannot supply a layout. Use the exact series
+            // selected as the event template and recover its card definition
+            // from a sibling season before trying any local fallback.
+            if (replaceHubContent == JNI_TRUE && cardTemplateSeriesId >= 0) {
+                std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
+                const auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
+                std::function<bool(const nfsnl::Rr3GroupNode&)> findTemplateCard =
+                    [&](const nfsnl::Rr3GroupNode& candidate) -> bool {
+                        if (candidate.type == 2 && !candidate.type2.empty()) {
+                            Rr3CareerHubData candidateHub;
+                            if (rr3CareerHubRead(candidate.type2, candidateHub)) {
+                                const auto found = std::find_if(
+                                    candidateHub.cards.begin(), candidateHub.cards.end(),
+                                    [&](const Rr3CareerHubCard& item) {
+                                        return item.seriesId == cardTemplateSeriesId;
+                                    });
+                                if (found != candidateHub.cards.end()) {
+                                    categoryCardTemplate = *found;
+                                    hasCategoryCardTemplate = true;
+                                    return true;
+                                }
+                            }
+                        }
+                        for (const auto& child : candidate.children)
+                            if (findTemplateCard(child)) return true;
+                        return false;
+                    };
+                if (parentNode) {
+                    for (const auto& sibling : parentNode->children)
+                        if (findTemplateCard(sibling)) break;
+                }
+                if (!hasCategoryCardTemplate) {
+                    for (const auto& root : selectedSuperGroup.groups)
+                        if (findTemplateCard(root)) break;
+                }
+            }
+
+            // The local destination may already have a suitable card template
+            // (for example when linking into an established season). Prefer
+            // it only when the exact event-template card was not found.
+            if (replaceHubContent == JNI_TRUE && !hasCategoryCardTemplate) {
                 const auto& selectedExistingList = hub.seriesLists[selectedList];
                 for (auto idIt = selectedExistingList.rbegin();
                      idIt != selectedExistingList.rend(); ++idIt) {
@@ -5041,12 +5080,14 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                         break;
                     }
                 }
-                // A hub may have no card record in the selected group. In
-                // that case, retain one existing card's layout as a fallback.
-                if (!hasCategoryCardTemplate && !hub.cards.empty()) {
-                    categoryCardTemplate = hub.cards.back();
-                    hasCategoryCardTemplate = true;
-                }
+            }
+            // A hub may have no card record in the selected group. Use its
+            // last local card only as a final fallback.
+            if (replaceHubContent == JNI_TRUE &&
+                !hasCategoryCardTemplate && !hub.cards.empty()) {
+                categoryCardTemplate = hub.cards.back();
+                hasCategoryCardTemplate = true;
+            }
 
                 // These legacy references sit outside the three series lists and
                 // individual-card vector. Clear them too, otherwise a donor's
@@ -5058,6 +5099,56 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 if (!hub.footerStrings[0].empty()) {
                     hub.footerStrings[0].clear();
                     hubChanged = true;
+                }
+
+                // The F1 Exhibition card is stored one level above the year
+                // hubs. RR3 also presents that ancestor card inside its child
+                // season screens, so a single-card season must unlink only that
+                // inherited card from its parent. Keep the series/tier/event
+                // records themselves intact.
+                if (!pathParts.empty()) {
+                    std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
+                    auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
+                    if (parentNode && parentNode->type == 2 && !parentNode->type2.empty()) {
+                        Rr3CareerHubData parentHub;
+                        if (!rr3CareerHubRead(parentNode->type2, parentHub))
+                            return toJava(env, errorJson("The parent Career hub has an unsupported card layout; no series links were changed."));
+                        auto isExhibitionCard = [](const Rr3CareerHubCard& item) {
+                            auto hasExhibition = [](std::string value) {
+                                std::transform(value.begin(), value.end(), value.begin(),
+                                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                                return value.find("EXHIBITION") != std::string::npos;
+                            };
+                            return hasExhibition(item.fields[0]) ||
+                                hasExhibition(item.fields[1]) ||
+                                hasExhibition(item.fields[2]);
+                        };
+                        std::vector<int32_t> removedParentSeries;
+                        parentHub.cards.erase(std::remove_if(
+                            parentHub.cards.begin(), parentHub.cards.end(),
+                            [&](const Rr3CareerHubCard& item) {
+                                if (!isExhibitionCard(item)) return false;
+                                removedParentSeries.push_back(item.seriesId);
+                                return true;
+                            }), parentHub.cards.end());
+                        for (int32_t removedId : removedParentSeries) {
+                            if (parentHub.seriesId == removedId) parentHub.seriesId = -1;
+                            for (auto& list : parentHub.seriesLists) {
+                                const size_t before = list.size();
+                                list.erase(std::remove(list.begin(), list.end(), removedId), list.end());
+                                if (list.size() != before) ancestorHubChanged = true;
+                            }
+                        }
+                        const int32_t parentSecondCount =
+                            static_cast<int32_t>(parentHub.seriesLists[1].size());
+                        const int32_t parentThirdCount =
+                            static_cast<int32_t>(parentHub.seriesLists[2].size());
+                        parentHub.unknownA = parentSecondCount;
+                        parentHub.unknownB = parentThirdCount;
+                        if (!removedParentSeries.empty()) ancestorHubChanged = true;
+                        if (ancestorHubChanged)
+                            parentNode->type2 = rr3CareerHubWrite(parentHub);
+                    }
                 }
 
                 for (auto& list : hub.seriesLists) {
@@ -5138,7 +5229,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             hub.unknownA = secondCount;
             hub.unknownB = thirdCount;
 
-            if (!hubChanged && hubTexts.changedFiles().empty())
+            if (!hubChanged && !ancestorHubChanged && hubTexts.changedFiles().empty())
                 return toJava(env, errorJson("That series is already linked to the selected season group and its card keys are correct."));
             node->type2 = rr3CareerHubWrite(hub);
             added = true;
@@ -5149,8 +5240,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             return toJava(env, errorJson("That series is already linked to this class or season/variant."));
         std::string report = "Linked series " + std::to_string(seriesId) +
             " to " + (node->base.empty() ? std::string("the selected menu node") : node->base[0].s) + ".";
-        if (node->type == 2 && replaceHubContent == JNI_TRUE)
+        if (node->type == 2 && replaceHubContent == JNI_TRUE) {
             report += " Replaced the hub's existing series entries and cards; only the new series remains in the selected category.";
+            if (ancestorHubChanged)
+                report += " Removed the inherited parent Exhibition Series card link; its series records were retained.";
+        }
         std::string whyWrite;
         const auto changedHubTexts = hubTexts.changedFiles();
         if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,

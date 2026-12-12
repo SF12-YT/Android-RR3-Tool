@@ -179,6 +179,7 @@ internal object NativeBridge {
         nodePath: String,
         seriesId: Int,
         hubListIndex: Int,
+        cardTemplateSeriesId: Int,
         replaceHubContent: Boolean,
         outputRoot: String
     ): String
