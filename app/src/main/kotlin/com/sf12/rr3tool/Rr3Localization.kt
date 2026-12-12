@@ -62,6 +62,7 @@ internal object Rr3Localization {
                 "GAMETEXT_RR3_CUSTOM_SEASON_CARD_",
                 "GAMETEXT_RR3_CUSTOM_GROUP_FLAVOUR_",
                 "GAMETEXT_STREAM_GROUP_RR3_CUSTOM_",
+                "GAMETEXT_STREAM_GROUP_CUSTOM_",
                 "GAMETEXT_SERIES_TITLE_",
                 "GAMETEXT_SERIES_DESC_"
             )
@@ -107,8 +108,13 @@ internal object Rr3Localization {
         when (key) {
             "SERIES_TITLE_PORCHE50" -> return "Porsche 50"
         }
-        val displayKey = key
-            .replace(Regex("_(?:NODE|CUSTOM)_\\d+(?:_FIELD_\\d+)?(?:_\\d+)?$"), "")
+        val displayKey = when {
+            key.startsWith("STREAM_GROUP_RR3_CUSTOM_") ->
+                key.removePrefix("STREAM_GROUP_RR3_CUSTOM_")
+            key.startsWith("STREAM_GROUP_CUSTOM_") ->
+                key.removePrefix("STREAM_GROUP_CUSTOM_")
+            else -> key
+        }.replace(Regex("_(?:NODE|CUSTOM)_\\d+(?:_FIELD_\\d+)?(?:_\\d+)?$"), "")
             .let { if (it.startsWith("SERIES_TITLE_")) it.replace(Regex("_\\d+$"), "") else it }
         var readable = displayKey
             .replace(Regex("^(STREAM_|SERIES_TITLE_|EVENT_TITLE_|TITLE_)"), "")

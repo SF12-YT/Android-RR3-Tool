@@ -4060,6 +4060,21 @@ bool rr3CareerHubHasSeasonCardFields(const Rr3CareerHubData& hub) {
     return headerFields || footerFields;
 }
 
+bool rr3CareerHubClearSpecialEventsPromotion(Rr3CareerHubData& hub) {
+    bool changed = false;
+    for (auto& field : hub.headerStrings) {
+        std::string upper = field;
+        std::transform(upper.begin(), upper.end(), upper.begin(),
+            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (upper.find("SPECIAL_EVENTS") != std::string::npos ||
+            upper.find("EXHIBITION") != std::string::npos) {
+            field.clear();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
     const std::vector<nfsnl::Rr3GroupNode>& nodes) {
     const nfsnl::Rr3GroupNode* fallback = nullptr;
@@ -4154,14 +4169,12 @@ bool rr3CareerSetNodeLabels(
         return false;
     }
     const std::string nameKey = rr3CareerStableMenuTextKey(
-        texts, node.base[0].s, "STREAM_GROUP_RR3_CUSTOM_", slug, id);
+        texts, node.base[0].s, "STREAM_GROUP_CUSTOM_", slug, id);
     const std::string flavourKey = rr3CareerStableMenuTextKey(
         texts, node.base[1].s, "GAMETEXT_RR3_CUSTOM_GROUP_FLAVOUR_", slug, id);
     node.base[0].s = nameKey;
     node.base[1].s = flavourKey;
-    // RR3's STREAM_GROUP_* localization is a group heading, not a plain
-    // season name. Stock entries resolve to "Group <name>".
-    texts.set(nameKey, "Group " + name);
+    texts.set(nameKey, name);
     texts.set(flavourKey, flavour.empty() ? name : flavour);
     return true;
 }
@@ -4273,19 +4286,26 @@ bool rr3CareerSetHubLabels(
     const std::string slug = rr3NativeSlug(name);
     const std::string year = rr3CareerFindYear(name);
 
+    const bool genericCareerSeason = node.base.size() > 3 &&
+        node.base[3].s.find("events/career/") != std::string::npos;
     const std::string titleTemplate = rr3CareerSeasonTemplateText(
         texts, seasonField(1), "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE");
     const std::string descriptionTemplate = rr3CareerSeasonTemplateText(
         texts, seasonField(2), "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB");
     const std::string screenTemplate = rr3CareerSeasonTemplateText(
         texts, seasonField(4), "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME");
+    const std::string genericSeasonTitle =
+        year.empty() ? name : year + " SEASON";
 
-    const std::string cardTitle =
-        rr3CareerReplaceTemplateYear(titleTemplate, year, name);
-    const std::string cardDescription =
-        rr3CareerReplaceTemplateYear(descriptionTemplate, year, name);
-    const std::string screenName =
-        rr3CareerReplaceTemplateYear(screenTemplate, year, name);
+    const std::string cardTitle = genericCareerSeason
+        ? genericSeasonTitle
+        : rr3CareerReplaceTemplateYear(titleTemplate, year, name);
+    const std::string cardDescription = genericCareerSeason
+        ? "Compete throughout the " + name + " season."
+        : rr3CareerReplaceTemplateYear(descriptionTemplate, year, name);
+    const std::string screenName = genericCareerSeason
+        ? name
+        : rr3CareerReplaceTemplateYear(screenTemplate, year, name);
 
     auto setHubTextField = [&](std::string& field, const std::string& value,
                                int keyField) {
@@ -4327,13 +4347,19 @@ bool rr3CareerSetHubLabels(
     const std::string parentUnownedTemplate = rr3CareerSeasonTemplateText(
         texts, node.base2[5].s, kParentFallbackKeys[5]);
 
-    const std::string parentTitle = rr3CareerReplaceTemplateYear(
-        parentTitleTemplate, year, year.empty() ? name : year + " SEASON");
-    const std::string parentOneLine = rr3CareerReplaceTemplateYear(
-        parentOneLineTemplate, year, year.empty() ? name : year + " SEASON");
-    const std::string parentBlurb = rr3CareerReplaceTemplateYear(
-        parentBlurbTemplate, year,
-        year.empty() ? name : "Take on the " + year + " Season of Formula 1®");
+    const std::string parentTitle = genericCareerSeason
+        ? genericSeasonTitle
+        : rr3CareerReplaceTemplateYear(
+            parentTitleTemplate, year, year.empty() ? name : year + " SEASON");
+    const std::string parentOneLine = genericCareerSeason
+        ? genericSeasonTitle
+        : rr3CareerReplaceTemplateYear(
+            parentOneLineTemplate, year, year.empty() ? name : year + " SEASON");
+    const std::string parentBlurb = genericCareerSeason
+        ? "Compete throughout the " + name + " season."
+        : rr3CareerReplaceTemplateYear(
+            parentBlurbTemplate, year,
+            year.empty() ? name : "Take on the " + year + " Season of Formula 1®");
     const std::string parentOwned = parentOwnedTemplate.empty()
         ? "PLACEHOLDER UNLOCK REQUIREMENTS" : parentOwnedTemplate;
     const std::string parentUnowned = parentUnownedTemplate.empty()
@@ -4392,12 +4418,7 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         // template carries this image, and copying it into a new year creates
         // an additional blank 10/10 card. Do not clear normal season-group
         // artwork from older templates.
-        std::string featureImage = hub.headerStrings[3];
-        std::transform(featureImage.begin(), featureImage.end(), featureImage.begin(),
-            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        if (featureImage.find("SPECIAL_EVENTS") != std::string::npos ||
-            featureImage.find("EXHIBITION") != std::string::npos)
-            hub.headerStrings[3].clear();
+        rr3CareerHubClearSpecialEventsPromotion(hub);
 
         node.type2 = rr3CareerHubWrite(hub);
     }
@@ -4751,6 +4772,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             if (pathParts.size() != 1)
                 return toJava(env, errorJson("A new season/variant must be added directly under a class, not inside another season."));
             const nfsnl::Rr3GroupNode* templateNode = nullptr;
+            bool templateFromOtherCategory = false;
             if (!templatePathParts.empty()) {
                 if (templatePathParts.size() != 2 ||
                     templatePathParts.front() != pathParts.front()) {
@@ -4766,12 +4788,35 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 templateNode = rr3CareerFindDirectHubTemplate(parent->children);
                 if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children);
                 if (!templateNode) templateNode = rr3CareerFindHubTemplate(superGroup.groups);
+                if (!templateNode) {
+                    for (size_t sourceIndex = 0;
+                         sourceIndex < career.superGroups.size(); ++sourceIndex) {
+                        if (sourceIndex == static_cast<size_t>(superGroupIndex)) continue;
+                        templateNode = rr3CareerFindHubTemplate(
+                            career.superGroups[sourceIndex].groups);
+                        if (templateNode) {
+                            templateFromOtherCategory = true;
+                            break;
+                        }
+                    }
+                }
             }
             if (!templateNode)
                 return toJava(env, errorJson(
-                    "This Career category has no existing season hub to use as a template. "
+                    "No compatible season-hub template exists anywhere in events.dat. "
                     "No menu entries or event records were changed."));
             nfsnl::Rr3GroupNode added = *templateNode;
+            if (templateFromOtherCategory) {
+                // A foreign hub (currently the F1 season layout) supplies the
+                // binary structure only. Keep the selected Career class's
+                // artwork, logo and loading-screen references.
+                if (parent->base.size() > 3 && added.base.size() > 3)
+                    added.base[3] = parent->base[3];
+                if (parent->base.size() > 4 && added.base.size() > 4)
+                    added.base[4] = parent->base[4];
+                if (parent->base.size() > 5 && added.base.size() > 5)
+                    added.base[5] = parent->base[5];
+            }
             if (!rr3CareerClearNodeContent(added, why))
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
@@ -5033,9 +5078,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 return key;
             };
             const size_t selectedList = static_cast<size_t>(hubListIndex);
-            bool hubChanged = false;
+            bool hubChanged = rr3CareerHubClearSpecialEventsPromotion(hub);
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
+            bool hasExactTemplateCard = false;
+            Rr3CareerHubCard fallbackCardTemplate;
+            bool hasFallbackCardTemplate = false;
 
             // A newly-created season starts with an intentionally empty hub,
             // so its own card list cannot supply a layout. Use the exact series
@@ -5057,7 +5105,19 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                                 if (found != candidateHub.cards.end()) {
                                     categoryCardTemplate = *found;
                                     hasCategoryCardTemplate = true;
+                                    hasExactTemplateCard = true;
                                     return true;
+                                }
+                                if (!hasFallbackCardTemplate) {
+                                    const auto artCard = std::find_if(
+                                        candidateHub.cards.begin(), candidateHub.cards.end(),
+                                        [](const Rr3CareerHubCard& item) {
+                                            return !item.fields[0].empty();
+                                        });
+                                    if (artCard != candidateHub.cards.end()) {
+                                        fallbackCardTemplate = *artCard;
+                                        hasFallbackCardTemplate = true;
+                                    }
                                 }
                             }
                         }
@@ -5072,6 +5132,19 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 if (!hasCategoryCardTemplate) {
                     for (const auto& root : selectedSuperGroup.groups)
                         if (findTemplateCard(root)) break;
+                }
+                if (!hasExactTemplateCard) {
+                    for (size_t sourceIndex = 0;
+                         sourceIndex < career.superGroups.size(); ++sourceIndex) {
+                        if (sourceIndex == static_cast<size_t>(superGroupIndex)) continue;
+                        for (const auto& root : career.superGroups[sourceIndex].groups)
+                            if (findTemplateCard(root)) break;
+                        if (hasExactTemplateCard) break;
+                    }
+                }
+                if (!hasExactTemplateCard && hasFallbackCardTemplate) {
+                    categoryCardTemplate = fallbackCardTemplate;
+                    hasCategoryCardTemplate = true;
                 }
             }
 
