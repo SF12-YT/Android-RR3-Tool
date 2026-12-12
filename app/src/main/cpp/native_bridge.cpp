@@ -5007,6 +5007,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
         if (series == career.series.end())
             return toJava(env, errorJson("The selected series no longer exists in events.dat."));
         bool added = false;
+        bool ancestorHubChanged = false;
         nfsnl::Rr3Texts hubTexts;
         if (node->type == 0 || node->type == 1) {
             for (const auto& page : node->pages)
@@ -5033,7 +5034,6 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             };
             const size_t selectedList = static_cast<size_t>(hubListIndex);
             bool hubChanged = false;
-            bool ancestorHubChanged = false;
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
 
