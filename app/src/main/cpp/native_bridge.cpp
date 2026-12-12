@@ -4787,7 +4787,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             } else {
                 templateNode = rr3CareerFindDirectHubTemplate(parent->children);
                 if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children);
-                if (!templateNode) templateNode = rr3CareerFindHubTemplate(superGroup.groups);
+                if (!templateNode) {
+                    templateNode = rr3CareerFindHubTemplate(superGroup.groups);
+                    if (templateNode) templateFromOtherCategory = true;
+                }
                 if (!templateNode) {
                     for (size_t sourceIndex = 0;
                          sourceIndex < career.superGroups.size(); ++sourceIndex) {
@@ -4807,9 +4810,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                     "No menu entries or event records were changed."));
             nfsnl::Rr3GroupNode added = *templateNode;
             if (templateFromOtherCategory) {
-                // A foreign hub (currently the F1 season layout) supplies the
-                // binary structure only. Keep the selected Career class's
-                // artwork, logo and loading-screen references.
+                // A hub borrowed from another class/category supplies the
+                // binary structure only. Keep the selected class's artwork,
+                // logo and loading-screen references.
                 if (parent->base.size() > 3 && added.base.size() > 3)
                     added.base[3] = parent->base[3];
                 if (parent->base.size() > 4 && added.base.size() > 4)
