@@ -4971,6 +4971,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
         if (series == career.series.end())
             return toJava(env, errorJson("The selected series no longer exists in events.dat."));
         bool added = false;
+        nfsnl::Rr3Texts hubTexts;
         if (node->type == 0 || node->type == 1) {
             for (const auto& page : node->pages)
                 if (std::find(page.begin(), page.end(), seriesId) != page.end()) added = true;
@@ -4986,30 +4987,70 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             if (hubListIndex < 0 ||
                 static_cast<size_t>(hubListIndex) >= hub.seriesLists.size())
                 return toJava(env, errorJson("Choose one of the available groups in this season hub."));
-            auto& targetList = hub.seriesLists[static_cast<size_t>(hubListIndex)];
-            if (std::find(targetList.begin(), targetList.end(), seriesId) != targetList.end())
-                return toJava(env, errorJson("That series is already linked to the selected season group."));
-            // Moving a series between hub groups must not leave an extra
-            // reference behind in the previous group.
+            if (!hubTexts.load(assets, read) || hubTexts.english < 0)
+                return toJava(env, errorJson("The English text table and gametext.txt must both be indexed before linking a season card."));
+
+            const auto cardTextKey = [](std::string key) {
+                if (!key.empty() && key.rfind("GAMETEXT_", 0) != 0)
+                    key.insert(0, "GAMETEXT_");
+                return key;
+            };
+            const size_t selectedList = static_cast<size_t>(hubListIndex);
+            auto& targetList = hub.seriesLists[selectedList];
+            bool hubChanged = false;
+
+            // Repair previous links too: earlier builds stored bare SERIES_*
+            // values in hub-card fields, whereas RR3 expects GAMETEXT_* keys.
             for (size_t listIndex = 0; listIndex < hub.seriesLists.size(); ++listIndex) {
-                if (listIndex == static_cast<size_t>(hubListIndex)) continue;
+                if (listIndex == selectedList) continue;
                 auto& list = hub.seriesLists[listIndex];
+                const size_t before = list.size();
                 list.erase(std::remove(list.begin(), list.end(), seriesId), list.end());
+                hubChanged = hubChanged || list.size() != before;
             }
-            targetList.push_back(seriesId);
-            const bool cardExists = std::any_of(hub.cards.begin(), hub.cards.end(),
-                [&](const Rr3CareerHubCard& card) { return card.seriesId == seriesId; });
-            if (!cardExists) {
-                Rr3CareerHubCard card;
-                if (!hub.cards.empty()) card = hub.cards.back();
-                card.seriesId = seriesId;
-                card.fields[1] = series->titleKey();
-                card.fields[2] = series->descKey();
-                hub.cards.push_back(std::move(card));
+            if (std::find(targetList.begin(), targetList.end(), seriesId) == targetList.end()) {
+                targetList.push_back(seriesId);
+                hubChanged = true;
             }
-            // RR3 stores counts for the secondary hub lists separately.
-            hub.unknownA = static_cast<int32_t>(hub.seriesLists[1].size());
-            hub.unknownB = static_cast<int32_t>(hub.seriesLists[2].size());
+
+            auto card = std::find_if(hub.cards.begin(), hub.cards.end(),
+                [&](const Rr3CareerHubCard& item) { return item.seriesId == seriesId; });
+            if (card == hub.cards.end()) {
+                Rr3CareerHubCard created;
+                if (!hub.cards.empty()) created = hub.cards.back();
+                created.seriesId = seriesId;
+                hub.cards.push_back(std::move(created));
+                card = std::prev(hub.cards.end());
+                hubChanged = true;
+            }
+
+            const std::string cardTitleKey = cardTextKey(series->titleKey());
+            const std::string cardDescriptionKey = cardTextKey(series->descKey());
+            if (card->fields[1] != cardTitleKey) {
+                card->fields[1] = cardTitleKey;
+                hubChanged = true;
+            }
+            if (card->fields[2] != cardDescriptionKey) {
+                card->fields[2] = cardDescriptionKey;
+                hubChanged = true;
+            }
+
+            // Create a real, empty localization row when a series has no
+            // description. Otherwise RR3 renders the SERIES_DESC_* key.
+            if (!cardDescriptionKey.empty() &&
+                hubTexts.keyLine.find(cardDescriptionKey) == hubTexts.keyLine.end()) {
+                hubTexts.set(series->descKey(), "");
+            }
+
+            const int32_t secondCount = static_cast<int32_t>(hub.seriesLists[1].size());
+            const int32_t thirdCount = static_cast<int32_t>(hub.seriesLists[2].size());
+            if (hub.unknownA != secondCount || hub.unknownB != thirdCount)
+                hubChanged = true;
+            hub.unknownA = secondCount;
+            hub.unknownB = thirdCount;
+
+            if (!hubChanged && hubTexts.changedFiles().empty())
+                return toJava(env, errorJson("That series is already linked to the selected season group and its card keys are correct."));
             node->type2 = rr3CareerHubWrite(hub);
             added = true;
         } else {
@@ -5020,8 +5061,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
         std::string report = "Linked series " + std::to_string(seriesId) +
             " to " + (node->base.empty() ? std::string("the selected menu node") : node->base[0].s) + ".";
         std::string whyWrite;
+        const auto changedHubTexts = hubTexts.changedFiles();
         if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
-                                   eventsPath, assetListPath, career, {}, report, whyWrite))
+                                   eventsPath, assetListPath, career, changedHubTexts, report, whyWrite))
             return toJava(env, errorJson(whyWrite.empty() ? "The Career series link failed verification." : whyWrite));
         return toJava(env, rr3NativePackageJson(2, report));
     } catch (const std::bad_alloc&) {
