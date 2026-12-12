@@ -4386,6 +4386,19 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         hub.footerStrings[0].clear();
         for (size_t i = 5; i < hub.footerStrings.size(); ++i)
             hub.footerStrings[i].clear();
+
+        // Some newer F1 hubs use header slot 3 for an optional Special
+        // Events promotion rather than the season-card artwork. The 2024
+        // template carries this image, and copying it into a new year creates
+        // an additional blank 10/10 card. Do not clear normal season-group
+        // artwork from older templates.
+        std::string featureImage = hub.headerStrings[3];
+        std::transform(featureImage.begin(), featureImage.end(), featureImage.begin(),
+            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (featureImage.find("SPECIAL_EVENTS") != std::string::npos ||
+            featureImage.find("EXHIBITION") != std::string::npos)
+            hub.headerStrings[3].clear();
+
         node.type2 = rr3CareerHubWrite(hub);
     }
     return true;
