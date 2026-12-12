@@ -110,6 +110,8 @@ class Rr3LocalizationTest {
             "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_SERIES_LOCKED_OWNED",
             "GAMETEXT_SERIES_TITLE_2019_F1_CHAMPION_10000",
             "GAMETEXT_SERIES_DESC_2019_F1_CHAMPION_10000",
+            "GAMETEXT_RR3_CUSTOM_HUB_CARD_2019_CHAMPION_FIELD_1",
+            "GAMETEXT_RR3_CUSTOM_HUB_CARD_A_CHALLENGING_SERIES_FIELD_2",
             "UNRELATED_KEY"
         )
         val values = listOf(
@@ -121,13 +123,17 @@ class Rr3LocalizationTest {
             "PLACEHOLDER UNLOCK REQUIREMENTS",
             "2019 F1 Champion",
             "The 2019 Formula 1 Championship series",
+            "2019 CHAMPION SERIES",
+            "A custom editable hub-card description",
             "Unrelated translation",
             "Extra trailing row"
         )
         val lookup = Rr3Localization.buildEnglishLookup(keys, values)
         assertEquals("2019 F1 Champion", Rr3Localization.resolve(keys[6], lookup))
         assertEquals("The 2019 Formula 1 Championship series", Rr3Localization.resolve(keys[7], lookup))
-        assertNull(Rr3Localization.resolve(keys[8], lookup))
+        assertEquals("2019 CHAMPION SERIES", Rr3Localization.resolve(keys[8], lookup))
+        assertEquals("A custom editable hub-card description", Rr3Localization.resolve(keys[9], lookup))
+        assertNull(Rr3Localization.resolve(keys[10], lookup))
     }
 
     @Test

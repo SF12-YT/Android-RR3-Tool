@@ -9283,13 +9283,38 @@ class MainActivity : Activity() {
                         "Footer text slot " + (index + 1)
                     }
                 }
-                val clearable = editable && (section == 1 || (section == 2 && index >= 4))
+                val clearable = editable && (
+                    section == 1 || (section == 2 && index >= 4) ||
+                        (section == 3 && index % 2 == 1)
+                    )
                 fields += HubField(section, index, label, value, editable, clearable)
             }
         }
         collect(0, "headerStrings", "headerTexts", 5)
         collect(1, "footerStrings", "footerTexts", 14)
         collect(2, "parentCardStrings", "parentCardTexts", 6)
+
+        // Series cards carry their own title/description keys inside the hub.
+        // They were visible in the inspector but missing from the edit list.
+        val hubCards = hub.optJSONArray("cards")
+        for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
+            val card = hubCards?.optJSONObject(cardIndex) ?: continue
+            val seriesId = card.optInt("seriesId", -1)
+            val titleKey = card.optString("titleKey")
+            val descriptionKey = card.optString("descriptionKey")
+            val titleEditable = titleKey.isBlank() || titleKey.startsWith("GAMETEXT_", ignoreCase = true)
+            val descriptionEditable = descriptionKey.isBlank() || descriptionKey.startsWith("GAMETEXT_", ignoreCase = true)
+            fields += HubField(
+                3, cardIndex * 2,
+                "Series card ${cardIndex + 1} title · ID $seriesId",
+                card.optString("titleText"), titleEditable, false
+            )
+            fields += HubField(
+                3, cardIndex * 2 + 1,
+                "Series card ${cardIndex + 1} description · ID $seriesId",
+                card.optString("descriptionText"), descriptionEditable, true
+            )
+        }
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9303,7 +9328,15 @@ class MainActivity : Activity() {
             )
         }
         lateinit var dialog: AlertDialog
+        var seriesCardSectionShown = false
         fields.forEach { field ->
+            if (field.section == 3 && !seriesCardSectionShown) {
+                seriesCardSectionShown = true
+                body.addView(
+                    text("INDIVIDUAL SERIES CARDS", 10, UiPalette.textSecondary, bold = true),
+                    matchWrap(top = 10, bottom = 4)
+                )
+            }
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -9398,6 +9431,8 @@ class MainActivity : Activity() {
                     section == 0 -> "Required hub header text. This field cannot be cleared."
                     section == 2 && fieldIndex <= 3 -> "Required parent-card text. This field cannot be cleared."
                     section == 2 -> "Optional parent-card lock text. Leave it blank to clear this slot."
+                    section == 3 && fieldIndex % 2 == 0 -> "Required series-card title. This field cannot be cleared."
+                    section == 3 -> "Series-card description. Leave it blank to remove the description."
                     else -> "Optional hub footer text. Leave it blank to clear this slot."
                 }
             )
@@ -9409,8 +9444,9 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val value = input.text.toString().trim()
                 when {
-                    (section == 0 || (section == 2 && fieldIndex <= 3)) && value.isBlank() ->
-                        careerInspectorStatus.text = "Required hub and parent-card fields cannot be cleared."
+                    (section == 0 || (section == 2 && fieldIndex <= 3) ||
+                        (section == 3 && fieldIndex % 2 == 0)) && value.isBlank() ->
+                        careerInspectorStatus.text = "Required hub, parent-card and series-card titles cannot be cleared."
                     value.length > 256 ->
                         careerInspectorStatus.text = "Hub text must be 256 characters or fewer."
                     else -> {

@@ -4823,14 +4823,16 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerHubFieldPackage(
     if (assetRoot.empty() || outputRoot.empty() || superGroupIndex < 0 ||
         value.size() > 256)
         return toJava(env, errorJson("The indexed assets, hub selection, field value or output folder is invalid."));
-    if (section < 0 || section > 2)
-        return toJava(env, errorJson("Choose a valid season hub or parent-card field."));
+    if (section < 0 || section > 3)
+        return toJava(env, errorJson("Choose a valid season hub, parent-card or series-card field."));
     if ((section == 0 && (fieldIndex < 0 || fieldIndex >= 5 || fieldIndex == 3)) ||
         (section == 1 && (fieldIndex < 0 || fieldIndex >= 14)) ||
-        (section == 2 && (fieldIndex < 1 || fieldIndex >= 6)))
+        (section == 2 && (fieldIndex < 1 || fieldIndex >= 6)) ||
+        (section == 3 && (fieldIndex < 0 || fieldIndex >= 2000000)))
         return toJava(env, errorJson("That season hub field is reserved or outside the supported range."));
-    if ((section == 0 || (section == 2 && fieldIndex <= 3)) && value.empty())
-        return toJava(env, errorJson("Required season and parent-card fields cannot be cleared."));
+    if ((section == 0 || (section == 2 && fieldIndex <= 3) ||
+         (section == 3 && (fieldIndex % 2) == 0)) && value.empty())
+        return toJava(env, errorJson("Required hub, parent-card and series-card titles cannot be cleared."));
     std::vector<size_t> pathParts;
     if (!rr3CareerParseNodePath(nodePath, pathParts))
         return toJava(env, errorJson("Choose a season/variant hub before editing its fields."));
@@ -4871,11 +4873,19 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerHubFieldPackage(
         Rr3CareerHubData hub;
         if (!rr3CareerHubRead(node->type2, hub))
             return toJava(env, errorJson("The selected season hub has an unsupported field layout."));
-        std::string& oldValue = section == 0
-            ? hub.headerStrings[static_cast<size_t>(fieldIndex)]
-            : section == 1
-                ? hub.footerStrings[static_cast<size_t>(fieldIndex)]
-                : node->base2[static_cast<size_t>(fieldIndex)].s;
+        const size_t hubCardIndex = section == 3
+            ? static_cast<size_t>(fieldIndex / 2) : 0;
+        if (section == 2 && static_cast<size_t>(fieldIndex) >= node->base2.size())
+            return toJava(env, errorJson("The selected season is missing its parent-card text fields."));
+        if (section == 3 && hubCardIndex >= hub.cards.size())
+            return toJava(env, errorJson("The selected series card no longer exists in this season hub."));
+        std::string* oldValuePointer = nullptr;
+        if (section == 0) oldValuePointer = &hub.headerStrings[static_cast<size_t>(fieldIndex)];
+        else if (section == 1) oldValuePointer = &hub.footerStrings[static_cast<size_t>(fieldIndex)];
+        else if (section == 2) oldValuePointer = &node->base2[static_cast<size_t>(fieldIndex)].s;
+        else oldValuePointer = &hub.cards[hubCardIndex].fields[
+            static_cast<size_t>(1 + (fieldIndex % 2))];
+        std::string& oldValue = *oldValuePointer;
         if (section != 0 && !oldValue.empty()) {
             const bool keyLike = std::all_of(oldValue.begin(), oldValue.end(),
                 [](unsigned char c) { return std::isalnum(c) || c == '_'; });
@@ -4888,22 +4898,34 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerHubFieldPackage(
         if (value.empty()) {
             oldValue.clear();
         } else {
-            const std::string prefix = section == 2
-                ? "GAMETEXT_RR3_CUSTOM_SEASON_CARD_"
-                : "GAMETEXT_RR3_CUSTOM_HUB_";
+            const bool isSeriesCardField = section == 3;
+            const std::string prefix = isSeriesCardField
+                ? "GAMETEXT_RR3_CUSTOM_HUB_CARD_"
+                : (section == 2
+                    ? "GAMETEXT_RR3_CUSTOM_SEASON_CARD_"
+                    : "GAMETEXT_RR3_CUSTOM_HUB_");
+            const std::string slug = rr3NativeSlug(value);
+            if (isSeriesCardField && slug.empty())
+                return toJava(env, errorJson("The series-card text needs at least one letter or number."));
+            const int keyField = isSeriesCardField
+                ? (fieldIndex % 2) + 1 : fieldIndex;
+            const int32_t keyId = isSeriesCardField
+                ? hub.cards[hubCardIndex].seriesId
+                : static_cast<int32_t>(pathParts.back());
             const std::string key = rr3CareerStableMenuTextKey(
-                texts, oldValue, prefix, rr3NativeSlug(value),
-                static_cast<int32_t>(pathParts.back()), fieldIndex);
+                texts, oldValue, prefix, slug, keyId, keyField);
             oldValue = key;
             texts.set(key, value);
         }
         node->type2 = rr3CareerHubWrite(hub);
         const auto changedTexts = texts.changedFiles();
+        const std::string fieldKind = section == 3
+            ? (((fieldIndex % 2) == 0) ? "series-card title" : "series-card description")
+            : (section == 2 ? "parent-card" :
+                (section == 0 ? "season hub header" : "season hub footer"));
         std::string report = value.empty()
-            ? "Cleared optional season hub text field " + std::to_string(fieldIndex + 1) + "."
-            : "Updated " + std::string(section == 2 ? "parent-card" :
-                (section == 0 ? "season hub header" : "season hub footer")) +
-                " field " + std::to_string(fieldIndex + 1) + ".";
+            ? "Cleared optional " + fieldKind + " text."
+            : "Updated " + fieldKind + " field " + std::to_string(fieldIndex + 1) + ".";
         std::string whyWrite;
         if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
                                    eventsPath, assetListPath, career,
