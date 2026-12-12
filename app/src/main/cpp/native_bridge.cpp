@@ -3522,8 +3522,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3CarEditorPackage(
                 if (nameKey.rfind("CAR_NAME_", 0) != 0)
                     return toJava(env, errorJson(
                         "Name text keys must start with CAR_NAME_ (for example CAR_NAME_RB12); do not include the GAMETEXT_ prefix."));
-                if (changedFields.count("model") || !hasTextKey(nameKey) || texts.get(nameKey).empty())
-                    texts.set(nameKey, modelName.empty() ? nameKey.substr(9) : modelName);
+                // The key field was deliberately changed: write the current model
+                // as its English display value, even if an orphaned row already
+                // exists with a stale or misaligned translation.
+                texts.set(nameKey, modelName.empty() ? nameKey.substr(9) : modelName);
             }
         }
         if (changedFields.count("make_key") || changedFields.count("make")) {
@@ -3531,8 +3533,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3CarEditorPackage(
                 if (makeKey.rfind("CAR_MANUFACTURER_", 0) != 0)
                     return toJava(env, errorJson(
                         "Make text keys must start with CAR_MANUFACTURER_; do not include the GAMETEXT_ prefix."));
-                if (changedFields.count("make") || !hasTextKey(makeKey) || texts.get(makeKey).empty())
-                    texts.set(makeKey, makeName.empty() ? makeKey.substr(17) : makeName);
+                // Keep the make label paired with the make key for the same reason.
+                texts.set(makeKey, makeName.empty() ? makeKey.substr(17) : makeName);
             }
         }
 
