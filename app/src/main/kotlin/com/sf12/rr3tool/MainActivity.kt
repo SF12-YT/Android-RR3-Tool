@@ -10144,28 +10144,62 @@ class MainActivity : Activity() {
                     throw IllegalStateException("The rebuilt data is identical to the original. Check that the edited values are different.")
                 }
                 val indexedSource = currentCarEntry
-                if (indexedSource != null) {
-                    writeIndexedDepotFilesAtomically(
-                        listOf(indexedSource to output),
-                        "Car Editor",
-                        changedValues.keys.toList(),
-                        currentCarOriginal?.let {
-                            mapOf(
-                                indexedSource.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) to
-                                    Rr3EditorLogic.sha256(it)
-                            )
-                        } ?: emptyMap()
+                val localizationFields = setOf("name_key", "make_key", "model", "make")
+                if (indexedSource == null && changedValues.keys.any { it in localizationFields }) {
+                    throw IllegalStateException(
+                        "Changing a car name or make needs the matching gametext.txt and text_en.txt files. " +
+                            "Open this car from the indexed RR3 depot so the car data and translations can be updated together."
                     )
-                    runOnUiThread {
-                        currentCarOriginal = output.copyOf()
-                        currentCarOriginalFields = editedValues
-                        carUndoHistory.clear()
-                        carUndoHistory.add(editedValues)
-                        carRedoHistory.clear()
-                        updateCarHistoryButtons()
-                        updateCarEditorDirtyStatus()
-                        carEditorStatus.text =
-                            "Saved and verified ${indexedSource.relativePath} · ${output.size} bytes written to the RR3 depot."
+                }
+                if (indexedSource != null) {
+                    var workspace: File? = null
+                    val packageDirectory = newCacheFile("rr3-car-editor-package")
+                    try {
+                        val relativePath = indexedSource.relativePath.replace('\\', '/')
+                        val staged = stageNativeAssetWorkspace(
+                            "rr3-car-editor-assets", false, false, setOf(relativePath)
+                        )
+                        workspace = staged.first
+                        packageDirectory.deleteRecursively()
+                        if (!packageDirectory.mkdirs()) {
+                            throw IllegalStateException("Could not create a temporary car-edit package folder.")
+                        }
+                        val result = JSONObject(NativeBridge.nativeBuildRr3CarEditorPackage(
+                            workspace.absolutePath,
+                            staged.second,
+                            original,
+                            relativePath,
+                            changedValues.keys.toTypedArray(),
+                            changedValues.values.toTypedArray(),
+                            packageDirectory.absolutePath
+                        ))
+                        if (!result.optBoolean("ok")) {
+                            throw IllegalStateException(result.optString("error", "Could not rebuild the car package."))
+                        }
+                        val expected = nativeWorkspaceFingerprints(workspace, staged.second)
+                        val written = writeDepotPackageFromDirectory(
+                            packageDirectory, "Car Editor", expected
+                        )
+                        val carOutput = File(packageDirectory, relativePath.replace('/', File.separatorChar))
+                        if (!carOutput.isFile) {
+                            throw IllegalStateException("The verified package did not contain the rebuilt car data file.")
+                        }
+                        val updatedCar = carOutput.readBytes()
+                        runOnUiThread {
+                            currentCarOriginal = updatedCar.copyOf()
+                            currentCarOriginalFields = editedValues
+                            carUndoHistory.clear()
+                            carUndoHistory.add(editedValues)
+                            carRedoHistory.clear()
+                            updateCarHistoryButtons()
+                            updateCarEditorDirtyStatus()
+                            carEditorStatus.text =
+                                result.optString("report", "Saved the car package.") +
+                                    "\\nSaved and verified ${written.size} depot file(s)."
+                        }
+                    } finally {
+                        workspace?.deleteRecursively()
+                        packageDirectory.deleteRecursively()
                     }
                 } else {
                     runCatching {

@@ -100,6 +100,37 @@ class Rr3LocalizationTest {
     }
 
     @Test
+    fun mismatchedTablesResolveGeneratedSeriesTitleAndDescriptionRows() {
+        val keys = listOf(
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_CARD_TITLE",
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_CARD_BLURB",
+            "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE",
+            "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB",
+            "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME",
+            "GAMETEXT_F1_HUB_2024_PREVIOUS_GROUP_SERIES_LOCKED_OWNED",
+            "GAMETEXT_SERIES_TITLE_2019_F1_CHAMPION_10000",
+            "GAMETEXT_SERIES_DESC_2019_F1_CHAMPION_10000",
+            "UNRELATED_KEY"
+        )
+        val values = listOf(
+            "2024 SEASON",
+            "Take on the 2024 Season of Formula 1®",
+            "GRAND PRIX™\\nSPECIAL EVENTS",
+            "Prove your skills in these exciting F1® events!",
+            "Grand Prix™ Special Events",
+            "PLACEHOLDER UNLOCK REQUIREMENTS",
+            "2019 F1 Champion",
+            "The 2019 Formula 1 Championship series",
+            "Unrelated translation",
+            "Extra trailing row"
+        )
+        val lookup = Rr3Localization.buildEnglishLookup(keys, values)
+        assertEquals("2019 F1 Champion", Rr3Localization.resolve(keys[6], lookup))
+        assertEquals("The 2019 Formula 1 Championship series", Rr3Localization.resolve(keys[7], lookup))
+        assertNull(Rr3Localization.resolve(keys[8], lookup))
+    }
+
+    @Test
     fun mismatchedF1TablesWithoutVerifiedAnchorsStillDoNotGuess() {
         val lookup = Rr3Localization.buildEnglishLookup(
             listOf(

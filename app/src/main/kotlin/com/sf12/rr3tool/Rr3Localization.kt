@@ -61,7 +61,9 @@ internal object Rr3Localization {
                 "GAMETEXT_RR3_CUSTOM_HUB_",
                 "GAMETEXT_RR3_CUSTOM_SEASON_CARD_",
                 "GAMETEXT_RR3_CUSTOM_GROUP_FLAVOUR_",
-                "GAMETEXT_STREAM_GROUP_RR3_CUSTOM_"
+                "GAMETEXT_STREAM_GROUP_RR3_CUSTOM_",
+                "GAMETEXT_SERIES_TITLE_",
+                "GAMETEXT_SERIES_DESC_"
             )
             val safeCount = minOf(keyRows.size, valueRows.size)
             for (index in 0 until safeCount) {

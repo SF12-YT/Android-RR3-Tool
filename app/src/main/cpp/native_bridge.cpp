@@ -1784,6 +1784,44 @@ bool rr3EncodeTextDocument(const Rr3TextDocument& doc, nfsnl::Bytes& output) {
     return true;
 }
 
+bool rr3EnsureTextOutputTerminators(
+    std::vector<nfsnl::Rr3CarOutput>& outputs, std::string& why) {
+    for (auto& output : outputs) {
+        const size_t slash = output.path.find_last_of("/\\");
+        std::string leaf = slash == std::string::npos
+            ? output.path : output.path.substr(slash + 1);
+        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool isGameText = leaf == "gametext.txt" ||
+            (leaf.size() > 9 && leaf.compare(0, 5, "text_") == 0 &&
+             leaf.compare(leaf.size() - 4, 4, ".txt") == 0);
+        if (!isGameText) continue;
+
+        Rr3TextDocument document;
+        if (!rr3ReadTextDocument(output.data, document)) {
+            why = "Could not decode " + output.path + " while finalising its text rows.";
+            return false;
+        }
+        // RR3's line tables retain a final empty row. Rr3Texts::set() can
+        // append a translation to a shorter table without that final CRLF;
+        // then the final translation is not consistently read by the game.
+        if (!document.lines.empty() && !document.lines.back().empty()) {
+            const std::string ending = document.endings.empty()
+                ? "\r\n" : document.endings.back();
+            document.endings.push_back(ending);
+            document.lines.emplace_back();
+            nfsnl::Bytes encoded;
+            if (!rr3EncodeTextDocument(document, encoded)) {
+                why = "Could not safely re-encode " + output.path +
+                    " after adding its final text-row terminator.";
+                return false;
+            }
+            output.data.swap(encoded);
+        }
+    }
+    return true;
+}
+
 std::string rr3KeyWithoutBom(const std::string& line) {
     if (line.size() >= 3 &&
         static_cast<uint8_t>(line[0]) == 0xEF &&
@@ -3392,6 +3430,173 @@ std::string rr3NativeSlug(const std::string& value) {
 } // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3CarEditorPackage(
+    JNIEnv* env, jobject /* thiz */, jstring assetRootText,
+    jobjectArray assetPathsArray, jbyteArray inputArray, jstring carPathText,
+    jobjectArray fieldKeysArray, jobjectArray fieldValuesArray,
+    jstring outputRootText) {
+    const std::string assetRoot = fromJava(env, assetRootText);
+    const std::string outputRoot = fromJava(env, outputRootText);
+    const std::string carPath = fromJava(env, carPathText);
+    if (assetRoot.empty() || outputRoot.empty() || carPath.empty() || !inputArray)
+        return toJava(env, errorJson("The indexed car asset, source data or output folder is missing."));
+
+    std::vector<std::string> assets;
+    if (!rr3NativeLoadAssetPaths(env, assetPathsArray, assets))
+        return toJava(env, errorJson("The indexed RR3 asset list is missing or invalid."));
+    const auto pathIt = std::find_if(assets.begin(), assets.end(), [&](const std::string& path) {
+        return path == carPath;
+    });
+    if (pathIt == assets.end())
+        return toJava(env, errorJson("The selected car file is no longer in the indexed RR3 depot. Re-index and reopen it."));
+
+    const jsize inputLength = env->GetArrayLength(inputArray);
+    if (inputLength <= 0)
+        return toJava(env, errorJson("The selected car data file is empty."));
+    jbyte* inputBytes = env->GetByteArrayElements(inputArray, nullptr);
+    if (!inputBytes)
+        return toJava(env, errorJson("Could not read the selected car data."));
+    nfsnl::Bytes original(
+        reinterpret_cast<const uint8_t*>(inputBytes),
+        reinterpret_cast<const uint8_t*>(inputBytes) + inputLength);
+    env->ReleaseByteArrayElements(inputArray, inputBytes, JNI_ABORT);
+
+    const jsize keyCount = fieldKeysArray ? env->GetArrayLength(fieldKeysArray) : 0;
+    const jsize valueCount = fieldValuesArray ? env->GetArrayLength(fieldValuesArray) : 0;
+    if (keyCount <= 0 || keyCount != valueCount || keyCount > 128)
+        return toJava(env, errorJson("Select at least one valid car field to update."));
+
+    auto read = [&](const std::string& path, nfsnl::Bytes& bytes) -> bool {
+        return rr3NativeReadAsset(assetRoot, path, bytes);
+    };
+    try {
+        nfsnl::Bytes indexedOriginal;
+        if (!read(carPath, indexedOriginal) || indexedOriginal != original)
+            return toJava(env, errorJson(
+                "The car file changed after it was opened. Reopen it and reapply your edits; the newer depot file was not overwritten."));
+
+        nfsnl::Rr3Car car;
+        if (!nfsnl::rr3CarRead(original.data(), original.size(), car))
+            return toJava(env, errorJson(car.why.empty()
+                ? "The selected file is not a valid RR3 car-data file." : car.why));
+
+        std::set<std::string> changedFields;
+        for (jsize i = 0; i < keyCount; ++i) {
+            auto keyObject = static_cast<jstring>(env->GetObjectArrayElement(fieldKeysArray, i));
+            auto valueObject = static_cast<jstring>(env->GetObjectArrayElement(fieldValuesArray, i));
+            if (!keyObject || !valueObject) {
+                if (keyObject) env->DeleteLocalRef(keyObject);
+                if (valueObject) env->DeleteLocalRef(valueObject);
+                return toJava(env, errorJson("A changed car field was missing its key or value."));
+            }
+            const std::string key = fromJava(env, keyObject);
+            const std::string value = fromJava(env, valueObject);
+            env->DeleteLocalRef(keyObject);
+            env->DeleteLocalRef(valueObject);
+            if (key.empty()) return toJava(env, errorJson("A changed car field has an empty key."));
+            std::string why;
+            if (!nfsnl::rr3CarSet(car, key, value, why))
+                return toJava(env, errorJson(why.empty() ? "Could not update car field " + key + "." : why));
+            changedFields.insert(key);
+        }
+
+        std::map<std::string, std::string> values;
+        for (const auto& field : nfsnl::rr3CarFields(car))
+            values[field.key] = field.value;
+        const std::string nameKey = values["name_key"];
+        const std::string makeKey = values["make_key"];
+        const std::string modelName = values["model"];
+        const std::string makeName = values["make"];
+
+        nfsnl::Rr3Texts texts;
+        if (!texts.load(assets, read) || texts.english < 0)
+            return toJava(env, errorJson(
+                "The English text table (text_en.txt) and gametext.txt must both be indexed to update car-name translations."));
+
+        auto hasTextKey = [&](const std::string& key) {
+            if (key.empty()) return false;
+            return texts.keyLine.find(rr3NormaliseGameTextKey(key)) != texts.keyLine.end();
+        };
+        if (changedFields.count("name_key") || changedFields.count("model")) {
+            if (!nameKey.empty()) {
+                if (nameKey.rfind("CAR_NAME_", 0) != 0)
+                    return toJava(env, errorJson(
+                        "Name text keys must start with CAR_NAME_ (for example CAR_NAME_RB12); do not include the GAMETEXT_ prefix."));
+                if (changedFields.count("model") || !hasTextKey(nameKey) || texts.get(nameKey).empty())
+                    texts.set(nameKey, modelName.empty() ? nameKey.substr(9) : modelName);
+            }
+        }
+        if (changedFields.count("make_key") || changedFields.count("make")) {
+            if (!makeKey.empty()) {
+                if (makeKey.rfind("CAR_MANUFACTURER_", 0) != 0)
+                    return toJava(env, errorJson(
+                        "Make text keys must start with CAR_MANUFACTURER_; do not include the GAMETEXT_ prefix."));
+                if (changedFields.count("make") || !hasTextKey(makeKey) || texts.get(makeKey).empty())
+                    texts.set(makeKey, makeName.empty() ? makeKey.substr(17) : makeName);
+            }
+        }
+
+        nfsnl::Bytes updatedCar;
+        std::string why;
+        if (!nfsnl::rr3CarWrite(car, updatedCar, why) || updatedCar.empty())
+            return toJava(env, errorJson(why.empty() ? "The updated car file could not be encoded." : why));
+        nfsnl::Rr3Car verifiedCar;
+        if (!nfsnl::rr3CarRead(updatedCar.data(), updatedCar.size(), verifiedCar))
+            return toJava(env, errorJson("The rebuilt car file failed read-back verification."));
+
+        std::vector<nfsnl::Rr3CarOutput> outputs;
+        outputs.push_back({carPath, updatedCar, "car"});
+        std::vector<std::string> removedTextPaths;
+        for (const auto& textFile : texts.changedFiles()) {
+            std::string resolvedPath = textFile.first;
+            if (!rr3ResolveCareerTextPath(assets, resolvedPath, why))
+                return toJava(env, errorJson(why));
+            if (resolvedPath != textFile.first) removedTextPaths.push_back(textFile.first);
+            outputs.push_back({resolvedPath, textFile.second, "text"});
+        }
+        if (!rr3EnsureTextOutputTerminators(outputs, why))
+            return toJava(env, errorJson(why));
+
+        std::string assetListPath;
+        for (const auto& path : assets) {
+            std::string lower = path;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string suffix = "asset_list_base.txtcache.txt";
+            if (lower.size() >= suffix.size() &&
+                lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                assetListPath = path;
+                break;
+            }
+        }
+        nfsnl::Bytes assetRaw;
+        if (assetListPath.empty() || !read(assetListPath, assetRaw))
+            return toJava(env, errorJson("The RR3 asset list could not be read. No car files were written."));
+        std::vector<std::pair<std::string, nfsnl::Bytes>> changed;
+        changed.reserve(outputs.size());
+        for (const auto& output : outputs)
+            changed.emplace_back(output.path, output.data);
+        outputs.push_back({
+            assetListPath,
+            rr3RemoveAssetListEntries(assetRaw, removedTextPaths, changed),
+            "asset list"
+        });
+        if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
+            return toJava(env, errorJson(why));
+        const std::string report =
+            "Updated the car data and its matching GAMETEXT name/make translations. "
+            "Verified " + std::to_string(outputs.size()) + " depot file(s).";
+        return toJava(env, rr3NativePackageJson(outputs.size(), report));
+    } catch (const std::bad_alloc&) {
+        return toJava(env, errorJson("Android ran out of native memory while rebuilding the car package. No depot files were changed."));
+    } catch (const std::exception& error) {
+        return toJava(env, errorJson(std::string("The car package could not be built: ") + error.what()));
+    } catch (...) {
+        return toJava(env, errorJson("The car package failed unexpectedly. No depot files were changed."));
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
     JNIEnv* env, jobject /* thiz */, jstring assetRootText, jobjectArray assetPathsArray,
     jint seriesId, jint templateId, jstring titleText, jstring descriptionText,
@@ -3490,6 +3695,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                 return toJava(env, errorJson(textPathError));
             if (output.path != originalPath) removedTextPaths.push_back(originalPath);
         }
+        if (!rr3EnsureTextOutputTerminators(outputs, textPathError))
+            return toJava(env, errorJson(textPathError));
         if (job.seriesId < 0) {
             auto endsWith = [](const std::string& value, const std::string& suffix) {
                 return value.size() >= suffix.size() &&
@@ -4233,13 +4440,15 @@ bool rr3CareerWritePackage(
         if (!rr3ResolveCareerTextPath(assets, item.first, why)) return false;
         if (item.first != originalPath) removedTextPaths.push_back(originalPath);
     }
-    std::vector<std::pair<std::string, nfsnl::Bytes>> changed = {{eventsPath, encoded}};
     std::vector<nfsnl::Rr3CarOutput> outputs;
     outputs.push_back({eventsPath, encoded, "career"});
-    for (const auto& item : resolvedTextFiles) {
+    for (const auto& item : resolvedTextFiles)
         outputs.push_back({item.first, item.second, "text"});
-        changed.push_back(item);
-    }
+    if (!rr3EnsureTextOutputTerminators(outputs, why)) return false;
+    std::vector<std::pair<std::string, nfsnl::Bytes>> changed;
+    changed.reserve(outputs.size());
+    for (const auto& output : outputs)
+        changed.emplace_back(output.path, output.data);
     nfsnl::Bytes assetRaw;
     if (assetListPath.empty() || !read(assetListPath, assetRaw)) {
         why = "The asset list could not be read; no Career changes were written.";
