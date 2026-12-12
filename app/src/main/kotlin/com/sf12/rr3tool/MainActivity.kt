@@ -9605,7 +9605,7 @@ class MainActivity : Activity() {
                 addView(onlySelectedCard, matchWrap(bottom = 3))
                 addView(
                     text(
-                        "When enabled, existing series cards and entries in the other hub groups are removed from this hub. Their underlying series records are not deleted.",
+                        "When enabled, all existing series-card entries are removed from this hub and only the new series remains in the selected group. Underlying series records are not deleted.",
                         11, UiPalette.textMuted
                     ),
                     matchWrap(bottom = 9)

@@ -5058,6 +5058,17 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                     hub.cards.clear();
                     hubChanged = true;
                 }
+                // The Invitational/secondary card is encoded in footer slots
+                // 5-13 rather than in the individual-card vector. Keep that
+                // block only when Invitational is the selected category.
+                if (selectedList != 0) {
+                    for (size_t i = 5; i < hub.footerStrings.size(); ++i) {
+                        if (!hub.footerStrings[i].empty()) {
+                            hub.footerStrings[i].clear();
+                            hubChanged = true;
+                        }
+                    }
+                }
             }
 
             auto& targetList = hub.seriesLists[selectedList];
@@ -5127,7 +5138,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
         std::string report = "Linked series " + std::to_string(seriesId) +
             " to " + (node->base.empty() ? std::string("the selected menu node") : node->base[0].s) + ".";
         if (node->type == 2 && replaceHubContent == JNI_TRUE)
-            report += " Replaced the hub's other series cards and lists; only the selected category remains.";
+            report += " Replaced the hub's existing series entries and cards; only the new series remains in the selected category.";
         std::string whyWrite;
         const auto changedHubTexts = hubTexts.changedFiles();
         if (!rr3CareerWritePackage(assetRoot, assets, read, outputRoot,
