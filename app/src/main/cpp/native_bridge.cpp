@@ -5112,7 +5112,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                                     const auto artCard = std::find_if(
                                         candidateHub.cards.begin(), candidateHub.cards.end(),
                                         [](const Rr3CareerHubCard& item) {
-                                            return !item.fields[0].empty();
+                                            std::string image = item.fields[0];
+                                            std::transform(image.begin(), image.end(), image.begin(),
+                                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                                            return !image.empty() &&
+                                                image.find("EXHIBITION") == std::string::npos &&
+                                                image.find("SPECIAL_EVENTS") == std::string::npos;
                                         });
                                     if (artCard != candidateHub.cards.end()) {
                                         fallbackCardTemplate = *artCard;
