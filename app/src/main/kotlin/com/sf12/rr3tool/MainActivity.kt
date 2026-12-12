@@ -24,6 +24,7 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.AtomicFile
 import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
@@ -31,11 +32,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.Spinner
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -56,6 +61,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
@@ -403,12 +409,39 @@ class MainActivity : Activity() {
     private lateinit var carEditorStatus: TextView
     private lateinit var careerInspectorStatus: TextView
     private lateinit var trackInspectorStatus: TextView
+    private var currentCareerEntry: GameDataFile? = null
+    @Volatile private var currentCareerPlainFile: File? = null
+    private var loadingCareerIndexPath: String? = null
+    private var loadedCareerAutoLoadKey: String? = null
+    private var careerTrackNames: List<String> = emptyList()
+    private val careerTrackDetailsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private val careerTrackFileDetailsCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private var careerAvailableEventTypes: List<Int> = emptyList()
+    private var careerPackageWriteInProgress = false
+    private var careerPackageRefreshPending = false
+    private var afterCareerPackageRefresh: (() -> Unit)? = null
+    private var careerPackageProgressDialog: AlertDialog? = null
+    private var sharedLoadingProgressDialog: AlertDialog? = null
+    private var sharedLoadingProgressLabel: TextView? = null
+    private val sharedLoadingProgressTasks = linkedMapOf<Long, String>()
+    private var sharedLoadingProgressNextToken = 0L
+    private var eventsLoadingStatusView: TextView? = null
+    private val eventsLoadingStatusTasks = linkedMapOf<Long, String>()
+    private var eventsLoadingStatusNextToken = 0L
     private lateinit var camTweaksStatus: TextView
     private lateinit var camTweaksFieldsContainer: LinearLayout
     private lateinit var camTweaksSaveButton: TextView
     private var camTweaksDialog: AlertDialog? = null
     private var indexingDialog: AlertDialog? = null
     private var indexingStatusText: TextView? = null
+    private var indexingProgressBar: ProgressBar? = null
+    private var indexingProgressPercent: TextView? = null
+    private var indexingProgressDetails: TextView? = null
+    private var indexingElapsedText: TextView? = null
+    private var indexingExpectedFiles = 0
+    private var indexingStartedAtMs = 0L
+    private val indexingUiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var indexingElapsedTicker: Runnable? = null
     private var currentCamTweaksOriginal: ByteArray? = null
     private var currentCamTweaksWorking: ByteArray? = null
     private var currentCamTweaksDecoded: CamTweaksV5? = null
@@ -416,11 +449,37 @@ class MainActivity : Activity() {
     private var selectedCamTweaksTransformOffset: Int? = null
     private lateinit var camTweaksTransformStatus: TextView
     private var currentCamTweaksName: String = "camTweaks.dat"
+    private var currentCamTweaksEntry: GameDataFile? = null
     private val camTweaksInputs = linkedMapOf<Int, EditText>()
     private lateinit var carFieldsContainer: LinearLayout
     private lateinit var carEditorIndexedCarsContainer: LinearLayout
     private lateinit var careerDetailsContainer: LinearLayout
+    private lateinit var careerPathSelectorContainer: LinearLayout
     private lateinit var trackDetailsContainer: LinearLayout
+    private lateinit var careerIndexedFilesContainer: LinearLayout
+    private lateinit var trackIndexedFilesContainer: LinearLayout
+    private val indexedTrackNameCache = mutableMapOf<String, String>()
+    private val indexedTrackInfoCache = mutableMapOf<String, JSONObject>()
+    private val trackNameLoadsInProgress = mutableSetOf<String>()
+    private var trackMetadataCacheHydrated = false
+    private val rr3LogLock = Any()
+    private val rr3LogBuffer = StringBuilder()
+    private var rr3LogRelativePath: String? = null
+    private val rr3LogExecutor by lazy {
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "rr3-diagnostics-writer").apply { isDaemon = true }
+        }
+    }
+    private var selectedCareerDestinationIds: Pair<Int, Int>? = null
+    private var selectedCareerDestinationLabel: String = ""
+    private var selectedCareerCategoryName: String = ""
+    private var selectedCareerSuperGroupIndex: Int = -1
+    private var selectedCareerClassPath: String = "0"
+    private var selectedCareerVariantPath: String = ""
+    private var selectedCareerSeriesId: Int = -1
+    private var selectedCareerTierId: Int = -1
+    private lateinit var carEditorVehicleSearch: EditText
+    private lateinit var trackIndexedSearch: EditText
     private lateinit var saveFieldsContainer: LinearLayout
     private lateinit var advancedFieldsContainer: LinearLayout
     private lateinit var advancedSearch: EditText
@@ -442,10 +501,11 @@ class MainActivity : Activity() {
     private lateinit var homeDepotStatus: TextView
     private lateinit var homeRecentContainer: LinearLayout
     private lateinit var homeFavoritesContainer: LinearLayout
+    private lateinit var homeQuickAccessContainer: LinearLayout
     private var currentCarOriginal: ByteArray? = null
+    private var currentCarEntry: GameDataFile? = null
     private var currentCarName: String = "car.bin.nct"
     private var currentCarOriginalFields: Map<String, String> = emptyMap()
-    private var currentCarTextByteLimits: Map<String, Int> = emptyMap()
     private val carFieldInputs = linkedMapOf<String, EditText>()
     private val carUndoHistory = mutableListOf<Map<String, String>>()
     private val carRedoHistory = mutableListOf<Map<String, String>>()
@@ -463,13 +523,26 @@ class MainActivity : Activity() {
     private val expandedLiveryBrands = mutableSetOf<String>()
     private val expandedCarEditorBrands = mutableSetOf<String>()
     private var rr3IndexedCars: List<Rr3IndexedCar> = emptyList()
+    private var activeWorkshopPages: Rr3WorkshopPages? = null
     private var rr3CarCatalogLoading = false
     private lateinit var settingsIndexStatus: TextView
     private lateinit var scanNewFilesButton: TextView
+    private lateinit var quickReindexButton: TextView
+    private lateinit var fullReindexButton: TextView
+    private var quickReindexInProgress = false
+    private var sofachromeRegular: Typeface? = null
+    private var sofachromeItalic: Typeface? = null
     private var selectedLiveryEntry: GameDataFile? = null
     private var selectedLiveryCarFolder: String = ""
     private var selectedLiveryBytes: ByteArray? = null
     private var selectedLiveryOriginalBytes: ByteArray? = null
+    private val stagedLiveryDepotUpdates = linkedMapOf<String, Pair<GameDataFile, ByteArray>>()
+    private var stagedLiveryDepotIdentity: String? = null
+    private val stagedLiveryOriginalHashes = mutableMapOf<String, String>()
+    private var restoredLiveryStage = false
+    private var liveryStageRestoreIncomplete = false
+    private lateinit var liverySaveButton: TextView
+    private lateinit var liveryDiscardButton: TextView
     private var selectedLiveryArray: org.json.JSONArray? = null
     private var selectedLiveryPayload: JSONObject? = null
     private var selectedLiverySourceName: String = ""
@@ -491,6 +564,10 @@ class MainActivity : Activity() {
         get() = File(stageDir, "TempSaveGame.dat")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Rr3BackgroundExecutor.setProgressObserver(::updateBackgroundTaskProgress)
+        logRr3("app", "RR3 Tool session started")
+        sofachromeRegular = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_regular.otf") }.getOrNull()
+        sofachromeItalic = runCatching { Typeface.createFromAsset(assets, "fonts/sofachrome_italic.otf") }.getOrNull()
         UiPalette.setLightTheme(preferences.getBoolean("light_theme", false))
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.statusBarColor = UiPalette.background
@@ -546,18 +623,18 @@ class MainActivity : Activity() {
         ))
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         page.addView(
-            text("ANDROID EDITION  •  REAL RACING 3", 11, UiPalette.accent).apply {
+            text("ANDROID EDITION", 11, UiPalette.accent).apply {
                 letterSpacing = 0.10f
             },
             matchWrap()
         )
         page.addView(
-            text("RR3 Tool", 32, UiPalette.text, bold = true),
+            text("REAL RACING 3", 27, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
             matchWrap(top = 7)
         )
         page.addView(
             text(
-                "A native Android port of the Monkey Tool RR3 workflows.",
+                "Toolkit",
                 14,
                 UiPalette.textMuted
             ),
@@ -566,7 +643,7 @@ class MainActivity : Activity() {
         val toolPageNames = listOf(
             "Index", "Save Editor", "Data Editor", "Car Editor",
             "Liveries", "Career", "Track Inspector", "About", "Settings",
-            "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+            "Vehicle Lab", "UV Export", "Livery Studio", "Batch Tools", "Asset Graph",
             "Event Explorer", "Binary Lab", "Depot Diagnostics",
             "Modification History", "Projects"
         )
@@ -579,12 +656,12 @@ class MainActivity : Activity() {
         }
         val categoryNames = listOf("Home", "Cars", "Tracks", "Events", "Data", "Workshop", "Settings")
         val categoryTools = linkedMapOf(
-            "Cars" to listOf("Car Editor", "Liveries"),
+            "Cars" to listOf("Car Editor", "Liveries", "Vehicle Lab", "UV Export"),
             "Tracks" to listOf("Track Inspector"),
             "Events" to listOf("Career"),
             "Data" to listOf("Index", "Save Editor", "Data Editor"),
             "Workshop" to listOf(
-                "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+                "Livery Studio", "Batch Tools", "Asset Graph",
                 "Event Explorer", "Binary Lab", "Depot Diagnostics",
                 "Modification History", "Projects"
             ),
@@ -601,6 +678,7 @@ class MainActivity : Activity() {
             "Settings" to "Preferences",
             "About" to "About & Diagnostics",
             "Vehicle Lab" to "Vehicle Lab",
+            "UV Export" to "UV Export",
             "Livery Studio" to "Livery Studio",
             "Batch Tools" to "Batch Tools",
             "Asset Graph" to "Asset Graph",
@@ -625,7 +703,9 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
         }
-        val categoryNavButtons = linkedMapOf<String, TextView>()
+        val categoryNavButtons = linkedMapOf<String, LinearLayout>()
+        val categoryNavIcons = mutableMapOf<String, ImageView>()
+        val categoryNavLabels = mutableMapOf<String, TextView>()
         val subToolButtons = mutableMapOf<String, MutableMap<String, TextView>>()
         val activeToolByCategory = mutableMapOf<String, String>().apply {
             categoryTools.forEach { (category, tools) ->
@@ -641,9 +721,14 @@ class MainActivity : Activity() {
         page.addView(contentHost, matchWrap())
         categoryPages.values.forEach { contentHost.addView(it, matchWrap()) }
 
-        val navGlyphs = mapOf(
-            "Home" to "⌂", "Cars" to "◈", "Tracks" to "⚑",
-            "Events" to "▦", "Data" to "▤", "Workshop" to "⚒", "Settings" to "⚙"
+        val navIcons = mapOf(
+            "Home" to R.drawable.ic_nav_home,
+            "Cars" to R.drawable.ic_nav_car,
+            "Tracks" to R.drawable.ic_nav_track,
+            "Events" to R.drawable.ic_nav_events,
+            "Data" to R.drawable.ic_nav_data,
+            "Workshop" to R.drawable.ic_nav_workshop,
+            "Settings" to R.drawable.ic_nav_settings
         )
         val bottomNavigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -655,16 +740,37 @@ class MainActivity : Activity() {
             elevation = dp(12).toFloat()
         }
         categoryNames.forEach { category ->
-            val button = text("${navGlyphs[category]}\n${category.uppercase(Locale.ROOT)}", 9, UiPalette.textMuted, bold = true).apply {
+            val icon = ImageView(this).apply {
+                setImageResource(navIcons.getValue(category))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setColorFilter(UiPalette.textMuted)
+                contentDescription = category
+            }
+            val label = text(category.uppercase(Locale.ROOT), 7, UiPalette.textMuted, bold = true).apply {
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
-                letterSpacing = 0.035f
-                setPadding(dp(2), dp(5), dp(2), dp(5))
-                minHeight = dp(54)
+                letterSpacing = 0.005f
+                includeFontPadding = false
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            val button = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                minimumHeight = dp(54)
                 isClickable = true
                 isFocusable = true
+                contentDescription = category
+                addView(icon, LinearLayout.LayoutParams(dp(21), dp(21)))
+                addView(label, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(3) })
             }
             categoryNavButtons[category] = button
+            categoryNavIcons[category] = icon
+            categoryNavLabels[category] = label
             bottomNavigation.addView(button, LinearLayout.LayoutParams(0, dp(58), 1f))
         }
         appRoot.addView(
@@ -675,20 +781,20 @@ class MainActivity : Activity() {
                 Gravity.BOTTOM
             )
         )
-        rootScrollView.setPadding(0, 0, 0, dp(70))
+        rootScrollView.setPadding(0, 0, 0, dp(90))
         rootScrollView.clipToPadding = false
         appRoot.removeView(editorScreen)
         appRoot.addView(editorScreen, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        fun selectCategory(selected: String, requestedTool: String? = null) {
+        fun selectCategory(selected: String, requestedTool: String? = null, countUsage: Boolean = true) {
             val aliases = mapOf(
                 "Index" to "Data", "Save Editor" to "Data", "Data Editor" to "Data",
                 "Car Editor" to "Cars", "Liveries" to "Cars",
                 "Track Inspector" to "Tracks", "Career" to "Events",
                 "About" to "Settings",
-                "Vehicle Lab" to "Workshop", "Livery Studio" to "Workshop",
+                "Vehicle Lab" to "Cars", "UV Export" to "Cars", "Livery Studio" to "Workshop",
                 "Batch Tools" to "Workshop", "Asset Graph" to "Workshop",
                 "Event Explorer" to "Workshop", "Binary Lab" to "Workshop",
                 "Depot Diagnostics" to "Workshop", "Modification History" to "Workshop",
@@ -704,6 +810,14 @@ class MainActivity : Activity() {
             if (activeTool != null) {
                 activeToolByCategory[category] = activeTool
                 preferences.edit().putString("last_tool_$category", activeTool).apply()
+                if (countUsage) {
+                    val usageKey = "tool_usage_$activeTool"
+                    preferences.edit()
+                        .putInt(usageKey, preferences.getInt(usageKey, 0) + 1)
+                        .putLong("tool_last_used_$activeTool", System.currentTimeMillis())
+                        .apply()
+                    renderHomeQuickAccess()
+                }
             }
             tools.forEach { tool ->
                 toolPages[tool]?.visibility = if (tool == activeTool) View.VISIBLE else View.GONE
@@ -711,7 +825,8 @@ class MainActivity : Activity() {
             categoryNavButtons.forEach { (name, button) ->
                 val active = name == category
                 button.background = if (active) rounded(UiPalette.burgundy, dp(11).toFloat()) else null
-                button.setTextColor(if (active) UiPalette.primary else UiPalette.textMuted)
+                categoryNavIcons[name]?.setColorFilter(if (active) UiPalette.primary else UiPalette.textMuted)
+                categoryNavLabels[name]?.setTextColor(if (active) UiPalette.primary else UiPalette.textMuted)
                 button.alpha = if (active) 1f else 0.82f
             }
             subToolButtons[category]?.forEach { (tool, button) ->
@@ -747,7 +862,7 @@ class MainActivity : Activity() {
                 "Car Editor" to "Cars", "Liveries" to "Cars",
                 "Track Inspector" to "Tracks", "Career" to "Events",
                 "About" to "Settings",
-                "Vehicle Lab" to "Workshop", "Livery Studio" to "Workshop",
+                "Vehicle Lab" to "Cars", "UV Export" to "Cars", "Livery Studio" to "Workshop",
                 "Batch Tools" to "Workshop", "Asset Graph" to "Workshop",
                 "Event Explorer" to "Workshop", "Binary Lab" to "Workshop",
                 "Depot Diagnostics" to "Workshop", "Modification History" to "Workshop",
@@ -756,7 +871,7 @@ class MainActivity : Activity() {
             val category = if (requested in categoryPages) requested else aliases[requested] ?: "Home"
             selectCategory(category, requested.takeIf { it in categoryTools[category].orEmpty() })
         }
-        selectCategory(preferences.getString("last_category", "Home") ?: "Home")
+        selectCategory(preferences.getString("last_category", "Home") ?: "Home", countUsage = false)
 
         val gameDataPage = toolPages.getValue("Index")
         val savePage = toolPages.getValue("Save Editor")
@@ -768,7 +883,7 @@ class MainActivity : Activity() {
         val aboutPage = toolPages.getValue("About")
         addSection(gameDataPage, "DEPOT INDEX")
         val gameCard = card(gameDataPage)
-        gameCard.addView(text("RR3 depot index", 17, UiPalette.text, bold = true), matchWrap())
+        gameCard.addView(text("Depot index", 17, UiPalette.text, bold = true), matchWrap())
         gameCard.addView(
             text(
                 "Browse the installed .depot listing. Use Settings → Scan for new files to discover additions without rebuilding the existing index.",
@@ -777,9 +892,11 @@ class MainActivity : Activity() {
             ),
             matchWrap(top = 6)
         )
-        gameFilesStatus = text("The RR3 depot has not been indexed yet.", 12, UiPalette.textMuted)
+        gameFilesStatus = text("The game depot has not been indexed yet.", 12, UiPalette.textMuted)
         gameCard.addView(gameFilesStatus, matchWrap(top = 10))
-        gameFilesSearch = editBox("Search indexed RR3 file names and paths", "", numeric = false)
+        quickReindexButton = compactActionButton("↻  Quick Re-index") { scanNewGameDataFiles() }
+        gameCard.addView(quickReindexButton, matchWrap(top = 8))
+        gameFilesSearch = editBox("Search indexed file names and paths", "", numeric = false)
         gameCard.addView(gameFilesSearch, matchWrap(top = 10))
         gameFilesContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -803,7 +920,7 @@ class MainActivity : Activity() {
             1,
             matchWrap(bottom = 8)
         )
-        saveCard.addView(text("RR3 save location", 17, UiPalette.text, bold = true), matchWrap())
+        saveCard.addView(text("Save location", 17, UiPalette.text, bold = true), matchWrap())
         saveCard.addView(
             text(
                 "Choose the folder containing character.2.dat. A verified backup pair is created for each applied batch.",
@@ -832,7 +949,7 @@ class MainActivity : Activity() {
             ),
             matchWrap(top = 6)
         )
-        loadSaveButton = actionButton("Load RR3 save") { loadRr3Save() }
+        loadSaveButton = actionButton("Load save") { loadRr3Save() }
         saveCard.addView(loadSaveButton, matchWrap(top = 10))
         saveStatus = text(
             "Select a save folder, then load the save.",
@@ -863,10 +980,10 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = renderAdvancedFields()
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        addSection(editorPage, "RR3 FILE CONVERSION")
+        addSection(editorPage, "FILE CONVERSION")
         val dataCard = card(editorPage)
         dataCard.addView(
-            text("Decode or re-encode RR3 data and game text", 17, UiPalette.text, bold = true),
+            text("Decode or re-encode game data and text", 17, UiPalette.text, bold = true),
             matchWrap()
         )
         dataCard.addView(
@@ -878,15 +995,19 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         dataCard.addView(
-            actionButton("Choose RR3 data (.nct / .bin / .gui / .xml / game text .txt)") { chooseRr3DataFile() },
+            manualImportAction("Import data file manually") { chooseRr3DataFile() },
             matchWrap(top = 12)
         )
-        dataStatus = text("No RR3 data file selected.", 12, UiPalette.textMuted)
+        dataCard.addView(
+            compactActionButton("Browse indexed depot files") { selectTabFromView("Index") },
+            matchWrap(top = 8)
+        )
+        dataStatus = text("No data file selected.", 12, UiPalette.textMuted)
         dataCard.addView(dataStatus, matchWrap(top = 10))
-        addSection(editorPage, "RR3 DATA EDITOR")
+        addSection(editorPage, "DATA EDITOR")
         val editorCard = card(editorPage)
         editorCard.addView(
-            text("Edit supported RR3 data files as text", 17, UiPalette.text, bold = true),
+            text("Edit supported data files as text", 17, UiPalette.text, bold = true),
             matchWrap()
         )
         editorCard.addView(
@@ -898,27 +1019,20 @@ class MainActivity : Activity() {
             matchWrap(top = 6)
         )
         editorCard.addView(
-            actionButton("Open editable RR3 data file") { chooseEditableDataFile() },
+            manualImportAction("Import editable data file manually") { chooseEditableDataFile() },
             matchWrap(top = 12)
         )
         dataEditorStatus = text("No data file opened.", 12, UiPalette.textMuted)
+        editorCard.addView(
+            actionButton("Browse indexed depot files") { selectTabFromView("Index") },
+            matchWrap(top = 8)
+        )
         editorCard.addView(dataEditorStatus, matchWrap(top = 10))
-        addSection(carPage, "RR3 CAR EDITOR")
+        addSection(carPage, "CAR EDITOR")
         val carCard = card(carPage)
+
         carCard.addView(
-            text("Edit a car's structured depot index", 17, UiPalette.text, bold = true),
-            matchWrap()
-        )
-        carCard.addView(
-            text(
-                "Open a vehicles/data/<id>_<car>.bin.nct file. The app reads the actual car fields and lets you change supported values without editing encrypted bytes by hand. Keep edited text fields the same UTF-8 byte length; RR3's encrypted record layout cannot safely shift later fields. Output is saved as a separate file.",
-                13,
-                UiPalette.textMuted
-            ),
-            matchWrap(top = 6)
-        )
-        carCard.addView(
-            actionButton("Open my own car file (.bin.nct)") { chooseCarEditorFile() },
+            manualImportAction("Import car file manually") { chooseCarEditorFile() },
             matchWrap(top = 12)
         )
         carCard.addView(actionButton("Create a new car package") { showNewCarCreatorDialog() }, matchWrap(top = 8))
@@ -928,6 +1042,18 @@ class MainActivity : Activity() {
         carEditorStatus = text("Choose an indexed car or open your own .bin.nct file.", 12, UiPalette.textMuted)
         carCard.addView(carEditorStatus, matchWrap(top = 10))
         carCard.addView(text("INDEXED CARS", 11, UiPalette.accent, bold = true), matchWrap(top = 14, bottom = 7))
+        carEditorVehicleSearch = editBox("Search brand, year, model or folder", "", numeric = false)
+        carCard.addView(carEditorVehicleSearch, matchWrap(bottom = 7))
+        carEditorVehicleSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!s.isNullOrBlank()) {
+                    preferences.edit().putBoolean("car_editor_vehicle_list_expanded", true).apply()
+                }
+                renderCarEditorIndexedChoices()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
         val carEditorIndexScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = true
             isNestedScrollingEnabled = true
@@ -945,31 +1071,26 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         carCard.addView(carFieldsContainer, matchWrap(top = 12))
-        addSection(liveryPage, "RR3 LIVERY MANAGER")
+        addSection(liveryPage, "LIVERY MANAGER")
         val liveryCard = card(liveryPage)
         liveryPage.addView(
             actionButton("Open full-screen Livery Manager") { openToolFullScreen("Livery Manager", liveryCard) },
             1,
             matchWrap(bottom = 8)
         )
-        liveryCard.addView(
-            text("Manage a car's livery slots", 17, UiPalette.text, bold = true),
-            matchWrap()
-        )
-        liveryCard.addView(
-            text(
-                "Choose a car from the indexed depot. Its existing livery slots are listed here before you add another one. New slots are appended; existing slots are preserved.",
-                13,
-                UiPalette.textMuted
-            ),
-            matchWrap(top = 6)
-        )
+
         liveryStatus = text(
-            "Index the RR3 .depot in Index to load the available cars.",
+            "Index the game depot to load the available cars.",
             12,
             UiPalette.textMuted
         )
         liveryCard.addView(liveryStatus, matchWrap(top = 10))
+        val liverySaveActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        liverySaveButton = actionButton("Save all livery changes") { saveStagedLiveryChanges() }.apply { isEnabled = false }
+        liveryDiscardButton = compactActionButton("Discard staged edits") { discardStagedLiveryChanges() }.apply { isEnabled = false }
+        liverySaveActions.addView(liverySaveButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(7) })
+        liverySaveActions.addView(liveryDiscardButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.62f))
+        liveryCard.addView(liverySaveActions, matchWrap(top = 8))
         val liveryCarsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -1029,7 +1150,7 @@ class MainActivity : Activity() {
         )
         liveryManualPanel.addView(liveryManualStatus, matchWrap(top = 10))
         liveryManualPanel.addView(
-            actionButton("Select .bin.nct file") { chooseManualLiveryFile() },
+            manualImportAction("Import livery file manually") { chooseManualLiveryFile() },
             matchWrap(top = 10)
         )
         liveryManualSlotsContainer = LinearLayout(this).apply {
@@ -1065,31 +1186,53 @@ class MainActivity : Activity() {
             matchWrap(top = 12)
         )
         liveryCard.addView(liveryDecodedPanel, matchWrap())
-        addSection(careerPage, "RR3 CAREER INSPECTOR")
+        addSection(careerPage, "CAREER PATH SELECTOR")
+        val careerPathCard = card(careerPage)
+        careerPathCard.addView(
+            text("Choose a category, class, season or variant, series and tier. Each selection filters the next.", 13, UiPalette.textMuted),
+            matchWrap()
+        )
+        careerPathSelectorContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        careerPathCard.addView(careerPathSelectorContainer, matchWrap(top = 8))
+        careerPathSelectorContainer.addView(
+            text("The selector will appear when the indexed events.dat career database has loaded.", 11, UiPalette.textSubtle),
+            matchWrap()
+        )
+        addSection(careerPage, "CAREER EVENTS")
         val careerCard = card(careerPage)
         careerCard.addView(
-            text("Inspect the career database", 17, UiPalette.text, bold = true),
+            text("Career events and series", 17, UiPalette.text, bold = true),
             matchWrap()
         )
         careerCard.addView(
             text(
-                "Open data/events.dat.nct here to inspect its RRCE career structure, including tracks, series, tiers and event counts. Use Data Editor to edit the supported career fields and rebuild the file.",
+                "Browse the indexed events.dat. Review series, tiers and events, then add or remove individual events.",
                 13,
                 UiPalette.textMuted
             ),
             matchWrap(top = 6)
         )
         careerCard.addView(
-            actionButton("Choose events.dat.nct") { chooseCareerInspectorFile() },
-            matchWrap(top = 12)
+            text("INDEXED CAREER FILES", 11, UiPalette.accent, bold = true),
+            matchWrap(top = 12, bottom = 6)
         )
-        careerInspectorStatus = text("No career file opened.", 12, UiPalette.textMuted)
+        careerIndexedFilesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        careerCard.addView(careerIndexedFilesContainer, matchWrap(bottom = 8))
+        careerCard.addView(
+            manualImportAction("Import career file manually") { chooseCareerInspectorFile() },
+            matchWrap(top = 8)
+        )
+        careerInspectorStatus = text("Career data will load automatically when the depot index is ready.", 12, UiPalette.textMuted)
         careerCard.addView(careerInspectorStatus, matchWrap(top = 10))
         careerDetailsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         careerCard.addView(careerDetailsContainer, matchWrap(top = 12))
-        addSection(trackPage, "RR3 TRACK INSPECTOR")
+        addSection(trackPage, "TRACK INSPECTOR")
         val trackCard = card(trackPage)
         trackCard.addView(
             text("Inspect a track's data record", 17, UiPalette.text, bold = true),
@@ -1097,15 +1240,36 @@ class MainActivity : Activity() {
         )
         trackCard.addView(
             text(
-                "Open a Tracks/data/*.bin.nct file to read its track ID, display name, track folder, layout, time of day and country. This is a read-only inspection tool.",
+                "Inspect track records, change their in-game display name, or add a new track from a donor. Name changes also update the game's localized text files.",
                 13,
                 UiPalette.textMuted
             ),
             matchWrap(top = 6)
         )
         trackCard.addView(
-            actionButton("Choose track data (.bin.nct)") { chooseTrackInspectorFile() },
-            matchWrap(top = 12)
+            text("INDEXED TRACK FILES", 11, UiPalette.accent, bold = true),
+            matchWrap(top = 12, bottom = 6)
+        )
+        trackIndexedSearch = editBox("Search in-game track name, folder or file", "", numeric = false)
+        trackCard.addView(trackIndexedSearch, matchWrap(bottom = 7))
+        trackIndexedSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!s.isNullOrBlank()) {
+                    preferences.edit().putBoolean("track_indexed_files_expanded", true).apply()
+                }
+                renderTrackIndexedChoices()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        trackIndexedFilesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        trackCard.addView(trackIndexedFilesContainer, matchWrap(bottom = 8))
+        trackCard.addView(actionButton("Add a track") { showAddTrackDialog() }, matchWrap(top = 8))
+        trackCard.addView(
+            manualImportAction("Import track file manually") { chooseTrackInspectorFile() },
+            matchWrap(top = 8)
         )
         trackInspectorStatus = text("No track data file opened.", 12, UiPalette.textMuted)
         trackCard.addView(trackInspectorStatus, matchWrap(top = 10))
@@ -1138,6 +1302,39 @@ class MainActivity : Activity() {
                 UiPalette.textMuted
             ),
             matchWrap(top = 6)
+        )
+        addSection(aboutPage, "DISCLAIMER")
+        val disclaimerCard = card(aboutPage)
+        disclaimerCard.addView(text("Important information", 17, UiPalette.text, bold = true), matchWrap())
+        disclaimerCard.addView(
+            text(
+                "RR3 Tool is an unofficial, independently developed fan utility. It is not sponsored, endorsed or supported by Electronic Arts or the developers of Real Racing 3.",
+                13, UiPalette.textMuted
+            ), matchWrap(top = 7)
+        )
+        disclaimerCard.addView(
+            text(
+                "Use the app at your own risk. Editing, replacing or importing game data can cause corrupted files, lost progress, unexpected behaviour or incompatibility with future game updates. Always keep a separate backup of original files and verify your changes before using them.",
+                13, UiPalette.textMuted
+            ), matchWrap(top = 10)
+        )
+        disclaimerCard.addView(
+            text(
+                "To the fullest extent permitted by applicable law, the developer is not responsible for loss, damage or disruption arising from use of this app, including indirect or consequential losses. Nothing in this notice excludes rights or remedies that cannot legally be excluded.",
+                13, UiPalette.textMuted
+            ), matchWrap(top = 10)
+        )
+        disclaimerCard.addView(
+            text(
+                "The developer is also not responsible for Acts of God, natural disasters, war, civil unrest, nuclear incidents, extraterrestrial intervention, pregnancy, spontaneous combustion, the collapse of civilisation, or other events beyond reasonable control. (The pregnancy clause is included for completeness, not because this app has anything to do with it.)",
+                12, UiPalette.textSubtle
+            ), matchWrap(top = 10)
+        )
+        disclaimerCard.addView(
+            text(
+                "Real Racing 3, its cars, tracks and related assets remain the property of their respective owners. This tool does not grant rights to redistribute copyrighted game content.",
+                12, UiPalette.textSubtle
+            ), matchWrap(top = 10)
         )
         aboutPage.addView(
             text(
@@ -1176,28 +1373,26 @@ class MainActivity : Activity() {
         appPreferencesCard.addView(hapticsPreferenceButton, matchWrap(top = 8))
         addSection(settingsPage, "DEPOT INDEX SETTINGS")
         val settingsCard = card(settingsPage)
-        settingsCard.addView(text("Find newly added RR3 files", 17, UiPalette.text, bold = true), matchWrap())
+        settingsCard.addView(text("Quick Re-index", 17, UiPalette.text, bold = true), matchWrap())
         settingsCard.addView(
             text(
-                "This walks the depot paths to discover additions, then retains existing index entries and the cached car catalogue. Only newly discovered car records are parsed.",
+                "Scan the depot for added, changed and removed files. Existing index data is retained, and the car catalogue is refreshed only when vehicle files change.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 6)
         )
         settingsIndexStatus = text("No scan has been run in this session.", 12, UiPalette.textMuted)
         settingsCard.addView(settingsIndexStatus, matchWrap(top = 10))
-        scanNewFilesButton = actionButton("Scan for new files") { scanNewGameDataFiles() }
+        scanNewFilesButton = actionButton("Quick Re-index") { scanNewGameDataFiles() }
         settingsCard.addView(scanNewFilesButton, matchWrap(top = 10))
+        settingsCard.addView(text("Full Re-index", 17, UiPalette.text, bold = true), matchWrap(top = 18))
         settingsCard.addView(
-            actionButton("Choose depot folder with Android Files (rootless)") { chooseFolder(requestGameDataTree) },
-            matchWrap(top = 8)
+            text("Rebuild the complete depot file index and regenerate the entire Car Editor vehicle catalogue from scratch. This takes longer than Quick Re-index.", 13, UiPalette.textMuted),
+            matchWrap(top = 6)
         )
-        settingsCard.addView(
-            text("Android Files / SAF uses a saved folder permission. Some operations that delete or replace files in place remain unavailable; exports are saved separately.",
-                11, UiPalette.textMuted),
-            matchWrap(top = 5)
-        )
-
+        fullReindexButton = actionButton("Full Re-index") { indexGameDataFiles() }
+        settingsCard.addView(fullReindexButton, matchWrap(top = 10))
+ 
         fun addCategoryHeader(category: String, description: String?, tools: List<String>) {
             val container = categoryPages.getValue(category)
             val titleRow = LinearLayout(this).apply {
@@ -1297,12 +1492,16 @@ class MainActivity : Activity() {
         val homePage = categoryPages.getValue("Home")
         val heroCard = card(homePage)
         heroCard.addView(
-            text("RR3 TOOL  /  ANDROID EDITION", 10, UiPalette.accent, bold = true).apply {
+            text("REAL RACING 3  /  ANDROID EDITION", 10, UiPalette.accent, bold = true).apply {
                 letterSpacing = 0.13f
             },
             matchWrap()
         )
-        heroCard.addView(text("RR3 Tool", 30, UiPalette.text, bold = true), matchWrap(top = 7))
+        heroCard.addView(
+            text("REAL RACING 3", 27, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
+            matchWrap(top = 7)
+        )
+        heroCard.addView(text("Toolkit", 14, UiPalette.textMuted), matchWrap(top = 2))
         heroCard.addView(
             text("A focused workspace for Real Racing 3 assets, vehicle data and depot files.", 13, UiPalette.textMuted),
             matchWrap(top = 5)
@@ -1327,18 +1526,11 @@ class MainActivity : Activity() {
         quickCard.addView(text("QUICK ACCESS", 10, UiPalette.accent, bold = true).apply {
             letterSpacing = 0.12f
         }, matchWrap(bottom = 8))
-        val quickRowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val quickRowTwo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Cars", "Tracks", "Events", "Data", "Workshop").forEachIndexed { index, category ->
-            val button = actionButton(category) { selectCategory(category) }
-            val row = if (index < 2) quickRowOne else quickRowTwo
-            row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-                if (index >= 2) topMargin = dp(6)
-            })
+        homeQuickAccessContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        quickCard.addView(quickRowOne, matchWrap())
-        quickCard.addView(quickRowTwo, matchWrap(top = 6))
+        quickCard.addView(homeQuickAccessContainer, matchWrap())
+        renderHomeQuickAccess()
         val searchCard = card(homePage)
         searchCard.addView(text("GLOBAL SEARCH", 10, UiPalette.accent, bold = true).apply {
             letterSpacing = 0.12f
@@ -1430,7 +1622,7 @@ class MainActivity : Activity() {
                 homeRecentContainer.addView(text("Files and categories you open will appear here.", 12, UiPalette.textSubtle), matchWrap())
             }
         }
-        homeRefreshAction = { renderHomePanels() }
+        homeRefreshAction = { renderHomePanels(); renderHomeQuickAccess() }
 
         val searchableTools = listOf(
             Triple("Cars", "Cars", "Car Editor"),
@@ -1447,6 +1639,7 @@ class MainActivity : Activity() {
             Triple("Data Editor", "Data", "Data Editor"),
             Triple("Depot Browser", "Data", "Index"),
             Triple("Vehicle Lab", "Workshop", "Vehicle Lab"),
+            Triple("UV Export", "Cars", "UV Export"),
             Triple("Livery Studio", "Workshop", "Livery Studio"),
             Triple("Batch Tools", "Workshop", "Batch Tools"),
             Triple("Asset Graph", "Workshop", "Asset Graph"),
@@ -1502,7 +1695,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) = Unit
         })
         val workshopToolNames = listOf(
-            "Vehicle Lab", "Livery Studio", "Batch Tools", "Asset Graph",
+            "Vehicle Lab", "UV Export", "Livery Studio", "Batch Tools", "Asset Graph",
             "Event Explorer", "Binary Lab", "Depot Diagnostics",
             "Modification History", "Projects"
         )
@@ -1544,6 +1737,7 @@ class MainActivity : Activity() {
                 launchRr3OutputPicker()
             }
         )
+        activeWorkshopPages = workshopPages
         workshopToolNames.forEach { name ->
             toolPages.getValue(name).addView(workshopPages.create(name), matchWrap())
         }
@@ -1555,7 +1749,7 @@ class MainActivity : Activity() {
         addCategoryHeader("Workshop", categoryDescriptions["Workshop"], categoryTools["Workshop"].orEmpty())
         addCategoryHeader("Settings", categoryDescriptions["Settings"], categoryTools["Settings"].orEmpty())
         renderHomePanels()
-        selectCategory(preferences.getString("last_category", "Home") ?: "Home")
+        selectCategory(preferences.getString("last_category", "Home") ?: "Home", countUsage = false)
 
         val savedRootGameData = preferences.getString("game_data_root_dir", null)
         if (savedRootGameData.isNullOrBlank()) {
@@ -1583,15 +1777,19 @@ class MainActivity : Activity() {
         setupScroll.addView(setupPage)
         setupScreen.addView(setupScroll, matchWrap())
         setupPage.addView(
-            text("ANDROID EDITION  •  REAL RACING 3", 11, UiPalette.accent).apply {
+            text("ANDROID EDITION", 11, UiPalette.accent).apply {
                 letterSpacing = 0.10f
             },
             matchWrap()
         )
-        setupPage.addView(text("RR3 Tool", 32, UiPalette.text, bold = true), matchWrap(top = 7))
+        setupPage.addView(
+            text("REAL RACING 3", 27, UiPalette.text, bold = true).apply { sofachromeRegular?.let { typeface = it } },
+            matchWrap(top = 7)
+        )
+        setupPage.addView(text("Toolkit", 14, UiPalette.textMuted), matchWrap(top = 2))
         setupPage.addView(
             text(
-                "A quick setup. Root/Shizuku access the installed depot directly; Android Files grants rootless read access without copying the game files.",
+                "A quick setup. Connect Root or Shizuku to access the installed RR3 depot directly.",
                 14, UiPalette.textMuted
             ),
             matchWrap(top = 5, bottom = 20)
@@ -1600,7 +1798,7 @@ class MainActivity : Activity() {
         detectCard.addView(text("STEP 1  ·  DETECT RR3 FILES", 12, UiPalette.accent, bold = true), matchWrap())
         detectCard.addView(
             text(
-                "Choose Root or Shizuku for direct access, or select Android/data (or an RR3 package/files folder) with Android Files. The rootless option keeps a saved document-tree permission and does not copy the depot.",
+                "Detect the installed RR3 depot using Root or Shizuku. Android Files folder selection is not supported.",
                 13, UiPalette.textMuted
             ),
             matchWrap(top = 7)
@@ -1613,15 +1811,10 @@ class MainActivity : Activity() {
             actionButton("Detect installed files with Shizuku") { locateShizukuGameDataFolder() },
             matchWrap(top = 8)
         )
-        detectCard.addView(
-            actionButton("Select RR3 folder with Android Files (no root)") { chooseFolder(requestGameDataTree) },
-            matchWrap(top = 8)
-        )
         val savedDepotDisplay = if (savedRootGameData.isNullOrBlank()) {
             "RR3 depot not detected yet."
         } else if ((preferences.getString("game_data_backend", "root") ?: "root") == "saf") {
-            runCatching { displayFolder(Uri.parse(savedRootGameData)) + " · Android Files (rootless)" }
-                .getOrDefault("Previously selected Android Files folder")
+            "Previously selected folder is no longer supported. Detect the depot with Root or Shizuku."
         } else {
             savedRootGameData
         }
@@ -1657,10 +1850,10 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
         val savedBackend = preferences.getString("game_data_backend", "root") ?: "root"
-        val setupCompleted = preferences.getBoolean("setup_complete", false) &&
-            !savedRootGameData.isNullOrBlank() &&
+        val setupCompleted = !savedRootGameData.isNullOrBlank() &&
             restoreRr3IndexCache(savedRootGameData, savedBackend)
         if (setupCompleted) {
+            preferences.edit().putBoolean("setup_complete", true).apply()
             setupScreen.visibility = View.GONE
             rootScrollView.visibility = View.VISIBLE
             gameFilesStatus.text =
@@ -1673,7 +1866,46 @@ class MainActivity : Activity() {
             rootScrollView.visibility = View.GONE
             setupIndexButton.isEnabled = !savedRootGameData.isNullOrBlank()
         }
+        val eventsLoadingIndicator = text("Loading EVENTS…", 9, UiPalette.textSecondary).apply {
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = rounded(UiPalette.surface, dp(8).toFloat())
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+        }
+        eventsLoadingStatusView = eventsLoadingIndicator
+        appRoot.addView(
+            eventsLoadingIndicator,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply { topMargin = dp(5) }
+        )
+        refreshEventsLoadingStatusUi()
         setContentView(appRoot)
+        // Keep the floating bottom navigation above Android's system navigation
+        // area, and reserve enough scroll space so page controls are never hidden.
+        fun updateBottomNavigationInset(bottomInset: Int) {
+            val safeBottom = maxOf(dp(8), bottomInset)
+            (bottomNavigation.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                params.bottomMargin = safeBottom
+                bottomNavigation.layoutParams = params
+            }
+            rootScrollView.setPadding(0, 0, 0, dp(80) + safeBottom)
+            rootScrollView.clipToPadding = false
+        }
+        updateBottomNavigationInset(0)
+        appRoot.setOnApplyWindowInsetsListener { _, insets ->
+            val bottomInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            updateBottomNavigationInset(bottomInset)
+            insets
+        }
+        appRoot.post { appRoot.requestApplyInsets() }
         // If a depot has already been detected but its index is absent or
         // incomplete, build the full file + Car Editor catalogue on startup.
         if (!setupCompleted && !savedRootGameData.isNullOrBlank()) {
@@ -1899,6 +2131,7 @@ class MainActivity : Activity() {
             fileArray.put(item)
         }
         root.put("files", fileArray)
+            .put("fileCount", files.size)
         val carArray = org.json.JSONArray()
         for (car in cars) {
             carArray.put(
@@ -1911,22 +2144,27 @@ class MainActivity : Activity() {
             )
         }
         root.put("cars", carArray)
-        val temporary = File(filesDir, "rr3_depot_index.json.tmp")
-        temporary.writeText(root.toString(), Charsets.UTF_8)
-        if (rr3IndexCacheFile.exists() && !rr3IndexCacheFile.delete()) {
-            temporary.delete()
-            throw IllegalStateException("Could not replace the previous depot index cache.")
-        }
-        if (!temporary.renameTo(rr3IndexCacheFile)) {
-            temporary.delete()
-            throw IllegalStateException("Could not save the depot index cache.")
+            .put("carCount", cars.size)
+        val atomicFile = AtomicFile(rr3IndexCacheFile)
+        val output = atomicFile.startWrite()
+        try {
+            output.write(root.toString().toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+            atomicFile.finishWrite(output)
+        } catch (error: Throwable) {
+            runCatching { atomicFile.failWrite(output) }
+            throw error
         }
     }
 
     private fun restoreRr3IndexCache(rootPath: String, backend: String): Boolean {
         return try {
-            if (!rr3IndexCacheFile.isFile) return false
-            val cached = JSONObject(rr3IndexCacheFile.readText(Charsets.UTF_8))
+            val backupFile = File(rr3IndexCacheFile.parentFile, rr3IndexCacheFile.name + ".bak")
+            if (!rr3IndexCacheFile.isFile && !backupFile.isFile) return false
+            // AtomicFile.openRead() recovers a valid backup left by an interrupted cache write.
+            val cachedText = AtomicFile(rr3IndexCacheFile).openRead()
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val cached = JSONObject(cachedText)
             if (cached.optInt("schema") != 1 ||
                 cached.optString("rootPath") != rootPath ||
                 cached.optString("backend", "root") != backend
@@ -1940,6 +2178,9 @@ class MainActivity : Activity() {
             }
 
             val fileArray = cached.optJSONArray("files") ?: return false
+            if (fileArray.length() == 0 ||
+                cached.optInt("fileCount", fileArray.length()) != fileArray.length()
+            ) return false
             val restoredFiles = ArrayList<GameDataFile>(fileArray.length())
             for (index in 0 until fileArray.length()) {
                 val item = fileArray.optJSONObject(index) ?: continue
@@ -1959,51 +2200,61 @@ class MainActivity : Activity() {
                         name = name,
                         relativePath = relativePath,
                         uri = documentUri,
-                        sizeBytes = if (isSaf) item.optLong("sizeBytes", -1L) else -1L,
+                        // File size is required by Quick Re-index for every backend.
+                        // Dropping root/Shizuku sizes made every restored file look changed.
+                        sizeBytes = item.optLong("sizeBytes", -1L),
                         rootPath = absolutePath,
                         depotRootPath = if (isSaf) null else rootPath,
                         isShizuku = backend == "shizuku"
                     )
                 )
             }
-            if (restoredFiles.isEmpty()) return false
+            if (restoredFiles.isEmpty() || restoredFiles.size != fileArray.length()) return false
             val cardesc = restoredFiles.firstOrNull {
                 it.relativePath.replace('\\', '/').equals(
                     "vehicles/data/cardesc.list.nct", ignoreCase = true
                 )
-            } ?: return false
+            }
             val carArray = cached.optJSONArray("cars") ?: org.json.JSONArray()
+            val carCountMatches = cached.optInt("carCount", carArray.length()) == carArray.length()
             val restoredCars = ArrayList<Rr3IndexedCar>(carArray.length())
-            for (index in 0 until carArray.length()) {
-                val item = carArray.optJSONObject(index) ?: continue
-                val dataFolder = item.optString("dataFolder").trim()
-                val modelFolder = item.optString("modelFolder").trim()
-                if (dataFolder.isBlank() || modelFolder.isBlank()) continue
-                restoredCars.add(
-                    Rr3IndexedCar(
-                        item.optInt("id"),
-                        dataFolder,
-                        modelFolder,
-                        item.optString("displayName").ifBlank { formatLiveryCarName(modelFolder) },
-                        item.optString("brand").trim().ifBlank {
-                            inferLegacyCarBrand(item.optString("displayName"), modelFolder)
-                        },
-                        cardesc
+            // The depot file listing is the persistent index. The optional vehicle
+            // catalogue is a dependent cache and must not veto restoring the files.
+            if (cardesc != null && carCountMatches) {
+                for (index in 0 until carArray.length()) {
+                    val item = carArray.optJSONObject(index) ?: continue
+                    val dataFolder = item.optString("dataFolder").trim()
+                    val modelFolder = item.optString("modelFolder").trim()
+                    if (dataFolder.isBlank() || modelFolder.isBlank()) continue
+                    restoredCars.add(
+                        Rr3IndexedCar(
+                            item.optInt("id"),
+                            dataFolder,
+                            modelFolder,
+                            item.optString("displayName").ifBlank { formatLiveryCarName(modelFolder) },
+                            item.optString("brand").trim().ifBlank {
+                                inferLegacyCarBrand(item.optString("displayName"), modelFolder)
+                            },
+                            cardesc
+                        )
                     )
-                )
+                }
             }
             indexedGameFiles = restoredFiles
-            // An empty cached catalogue is not a completed Car Editor index.
-            // Force a fresh depot scan so the first launch cannot silently skip cars.
-            if (restoredCars.isEmpty()) return false
             rr3IndexedCars = restoredCars.sortedWith(
                 compareBy<Rr3IndexedCar>({ it.displayName.lowercase(Locale.ROOT) }, { it.id })
             )
-            rr3CarCatalogStatus = cached.optString(
-                "catalogStatus", "Restored the cached RR3 car catalogue."
-            )
+            rr3CarCatalogStatus = if (rr3IndexedCars.isNotEmpty()) {
+                cached.optString("catalogStatus", "Restored the cached RR3 car catalogue.")
+            } else {
+                "Depot file index restored; the optional vehicle catalogue needs a refresh."
+            }
             if (::carEditorStatus.isInitialized) {
-                carEditorStatus.text = "Loaded ${rr3IndexedCars.size} cached cars. ${rr3CarCatalogStatus}"
+                carEditorStatus.text = if (rr3IndexedCars.isNotEmpty()) {
+                    "Loaded ${rr3IndexedCars.size} cached cars. ${rr3CarCatalogStatus}"
+                } else {
+                    rr3CarCatalogStatus
+                }
             }
             true
         } catch (_: Exception) {
@@ -2018,41 +2269,156 @@ class MainActivity : Activity() {
         if (::setupStatus.isInitialized) setupStatus.text = message
     }
 
-    private fun showIndexingOverlay(message: String) {
+    private fun showIndexingOverlay(message: String, expectedFiles: Int = 0) {
         runOnUiThread {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 findViewById<View>(android.R.id.content)?.setRenderEffect(
                     RenderEffect.createBlurEffect(dp(9).toFloat(), dp(9).toFloat(), Shader.TileMode.CLAMP)
                 )
             }
+            indexingUiHandler.removeCallbacksAndMessages(null)
+            indexingExpectedFiles = expectedFiles.coerceAtLeast(0)
+            indexingStartedAtMs = android.os.SystemClock.elapsedRealtime()
             val panel = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(26), dp(24), dp(26), dp(24))
+                setPadding(dp(22), dp(22), dp(22), dp(20))
                 background = rounded(UiPalette.surface, dp(18).toFloat())
             }
-            panel.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(42), dp(42)).apply { gravity = Gravity.CENTER })
-            panel.addView(text("INDEXING RR3", 14, UiPalette.text, bold = true), matchWrap(top = 16, bottom = 6))
-            val statusLabel = text(message, 12, UiPalette.textMuted).apply { gravity = Gravity.CENTER }
+            panel.addView(text("INDEXING FILES", 14, UiPalette.text, bold = true), matchWrap(bottom = 12))
+
+            val progressHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val progressPercent = text(
+                if (indexingExpectedFiles > 0) "0%" else "—",
+                25, UiPalette.text, bold = true
+            )
+            indexingProgressPercent = progressPercent
+            progressHeader.addView(progressPercent, LinearLayout.LayoutParams(0, dp(34), 1f))
+            val progressDetails = text(
+                if (indexingExpectedFiles > 0) "0 / ~${formatIndexCount(indexingExpectedFiles)} files"
+                else "Counting files…",
+                11, UiPalette.textMuted
+            ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+            indexingProgressDetails = progressDetails
+            progressHeader.addView(progressDetails, LinearLayout.LayoutParams(0, dp(34), 2f))
+            panel.addView(progressHeader, matchWrap())
+
+            val progressBar = ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                max = 100
+                progress = 0
+                isIndeterminate = indexingExpectedFiles <= 0
+                if (android.os.Build.VERSION.SDK_INT >= 21) {
+                    progressTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+                    indeterminateTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+                }
+            }
+            indexingProgressBar = progressBar
+            panel.addView(progressBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+            ).apply { topMargin = dp(10) })
+
+            val statusLabel = text(message, 12, UiPalette.textMuted).apply {
+                gravity = Gravity.CENTER
+                maxLines = 2
+            }
             indexingStatusText = statusLabel
-            panel.addView(statusLabel, matchWrap())
+            panel.addView(statusLabel, matchWrap(top = 12))
+            val elapsedText = text("Elapsed 00:00", 11, UiPalette.textMuted).apply {
+                gravity = Gravity.CENTER
+            }
+            indexingElapsedText = elapsedText
+            panel.addView(elapsedText, matchWrap(top = 8))
+
             indexingDialog?.dismiss()
             indexingDialog = AlertDialog.Builder(this).setView(panel).setCancelable(false).create()
             indexingDialog?.show()
             indexingDialog?.window?.setBackgroundDrawableResource(android.R.color.transparent)
-            indexingDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.55f).toInt(), -2)
+            indexingDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.82f).toInt(), -2)
+
+            val ticker = object : Runnable {
+                override fun run() {
+                    val elapsedSeconds = ((android.os.SystemClock.elapsedRealtime() - indexingStartedAtMs) / 1000L)
+                        .coerceAtLeast(0L)
+                    val minutes = elapsedSeconds / 60L
+                    val seconds = elapsedSeconds % 60L
+                    indexingElapsedText?.text = "Elapsed " +
+                        String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+                    if (indexingElapsedText != null) indexingUiHandler.postDelayed(this, 1000L)
+                }
+            }
+            indexingElapsedTicker = ticker
+            indexingUiHandler.post(ticker)
         }
     }
+
+    private fun formatIndexCount(count: Int): String =
+        String.format(Locale.ROOT, "%,d", count)
 
     private fun updateIndexingOverlay(message: String) {
         runOnUiThread { indexingStatusText?.text = message }
     }
 
+    private fun updateIndexingScanProgress(processedFiles: Int) {
+        runOnUiThread {
+            val processed = processedFiles.coerceAtLeast(0)
+            val expected = indexingExpectedFiles
+            if (expected > 0) {
+                val percent = ((processed.toLong() * 72L) / expected.toLong())
+                    .coerceIn(0L, 71L).toInt()
+                indexingProgressBar?.isIndeterminate = false
+                indexingProgressBar?.progress = percent
+                indexingProgressPercent?.text = "$percent%"
+                indexingProgressDetails?.text =
+                    "${formatIndexCount(processed)} / ~${formatIndexCount(expected)} files"
+            } else {
+                indexingProgressBar?.isIndeterminate = true
+                indexingProgressPercent?.text = "—"
+                indexingProgressDetails?.text = "${formatIndexCount(processed)} files discovered"
+            }
+            indexingStatusText?.text = "Scanning depot files…"
+        }
+    }
+
+    private fun updateIndexingStage(message: String, percent: Int, details: String? = null) {
+        runOnUiThread {
+            val value = percent.coerceIn(0, 100)
+            indexingProgressBar?.isIndeterminate = false
+            indexingProgressBar?.progress = value
+            indexingProgressPercent?.text = "$value%"
+            if (details != null) indexingProgressDetails?.text = details
+            indexingStatusText?.text = message
+        }
+    }
+
+    private fun updateIndexingCatalogProgress(message: String) {
+        val match = Regex("batch\\s+(\\d+)\\s*/\\s*(\\d+)", RegexOption.IGNORE_CASE).find(message)
+        val progress = if (match != null) {
+            val current = match.groupValues[1].toIntOrNull() ?: 0
+            val total = match.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+            78 + ((current.toLong() * 16L) / total.toLong()).toInt().coerceIn(0, 16)
+        } else {
+            78
+        }
+        updateIndexingStage(message, progress, "Building the vehicle catalogue…")
+    }
+
     private fun dismissIndexingOverlay() {
         runOnUiThread {
+            indexingElapsedTicker?.let { indexingUiHandler.removeCallbacks(it) }
+            indexingElapsedTicker = null
+            indexingUiHandler.removeCallbacksAndMessages(null)
             indexingDialog?.dismiss()
             indexingDialog = null
             indexingStatusText = null
+            indexingProgressBar = null
+            indexingProgressPercent = null
+            indexingProgressDetails = null
+            indexingElapsedText = null
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 findViewById<View>(android.R.id.content)?.setRenderEffect(null)
             }
@@ -2062,6 +2428,9 @@ class MainActivity : Activity() {
     private fun setIndexButtonsEnabled(enabled: Boolean) {
         if (::indexGameFilesButton.isInitialized) indexGameFilesButton.isEnabled = enabled
         if (::setupIndexButton.isInitialized) setupIndexButton.isEnabled = enabled
+        if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = enabled
+        if (::scanNewFilesButton.isInitialized) scanNewFilesButton.isEnabled = enabled
+        if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = enabled
     }
 
     /** Parses RR3 registries and per-car records during the depot index operation. */
@@ -2209,35 +2578,51 @@ class MainActivity : Activity() {
                 return
             }
         val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        if (backend != "root" && backend != "shizuku") {
+            setGameDataStatus("This app requires Root or Shizuku. Android Files folder access is no longer supported.")
+            setIndexButtonsEnabled(false)
+            return
+        }
         if (backend == "shizuku" && shizukuStorageService == null) {
             ensureShizukuStorageService { indexGameDataFiles() }
             return
         }
         setIndexButtonsEnabled(false)
-        showIndexingOverlay("Scanning depot directory tree…")
+        showIndexingOverlay("Scanning depot directory tree…", indexedGameFiles.size)
         setGameDataStatus("Indexing RR3 depot files and Car Editor records…")
         gameFilesContainer.removeAllViews()
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val files = if (backend == "saf") {
-                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
+                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath)) {
+                        updateIndexingScanProgress(it)
+                    }
                 } else {
-                    val listing = if (backend == "shizuku") {
+                    if (backend == "shizuku") {
                         val service = shizukuStorageService
                             ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
                         val pipe = service.listFiles(rootPath)
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
-                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use {
+                            GameDataBrowser.fromRootListingLines(
+                                rootPath, it.lineSequence(), useShizuku = true,
+                                onFileProcessed = { updateIndexingScanProgress(it) }
+                            )
+                        }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=\$(stat -c %s \"\$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"\$size\" \"\$file\"; done' sh {} +")
+                        rootDepotFiles(rootPath) { updateIndexingScanProgress(it) }
                     }
-                    GameDataBrowser.fromRootListing(
-                        rootPath, listing, useShizuku = backend == "shizuku"
-                    )
                 }
-                updateIndexingOverlay("Indexing Car Editor vehicle files and registries…")
+                updateIndexingStage(
+                    "File scan complete", 75,
+                    "${formatIndexCount(files.size)} files discovered"
+                )
+                updateIndexingStage(
+                    "Building Car Editor vehicle index…", 76,
+                    "${formatIndexCount(files.size)} files scanned"
+                )
                 val catalogue = try {
-                    buildRr3IndexedCarCatalog(files) { updateIndexingOverlay(it) }
+                    buildRr3IndexedCarCatalog(files) { updateIndexingCatalogProgress(it) }
                 } catch (error: OutOfMemoryError) {
                     emptyList<Rr3IndexedCar>() to
                         "The depot file index completed, but Android ran out of memory while caching the car catalogue. Re-index after closing other apps."
@@ -2246,6 +2631,10 @@ class MainActivity : Activity() {
                         "The depot file index completed, but the car catalogue could not be cached: " +
                         (error.message ?: "Unknown catalogue error.")
                 }
+                updateIndexingStage(
+                    "Saving index cache…", 97,
+                    "${formatIndexCount(files.size)} files · ${formatIndexCount(catalogue.first.size)} cars"
+                )
                 val cacheError = try {
                     saveRr3IndexCache(rootPath, backend, files, catalogue.first, catalogue.second)
                     null
@@ -2256,6 +2645,10 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     indexedGameFiles = files
+                    indexedTrackNameCache.clear()
+                    indexedTrackInfoCache.clear()
+                    trackNameLoadsInProgress.clear()
+                    trackMetadataCacheHydrated = false
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     carEditorStatus.text = if (rr3IndexedCars.isEmpty()) {
@@ -2271,7 +2664,11 @@ class MainActivity : Activity() {
                     renderGameFiles()
                     renderLiveryCarChoices()
                                         renderCarEditorIndexedChoices()
-                    dismissIndexingOverlay()
+                    updateIndexingStage(
+                        "Index complete", 100,
+                        "${formatIndexCount(files.size)} files indexed"
+                    )
+                    indexingUiHandler.postDelayed({ dismissIndexingOverlay() }, 400L)
                     setIndexButtonsEnabled(true)
                     preferences.edit().putBoolean("setup_complete", cacheError == null).apply()
                     setupScreen.visibility = if (cacheError == null) View.GONE else View.VISIBLE
@@ -2290,8 +2687,44 @@ class MainActivity : Activity() {
                     setIndexButtonsEnabled(true)
                 }
             }
-        }.start()
+        }
     }
+    /**
+     * Uses Toybox find's native -printf fields for size and path. This avoids
+     * spawning a shell/stat process per file while preserving the complete
+     * metadata listing used for change detection.
+     */
+    /**
+     * Stream Toybox find output straight into the index parser. The previous
+     * implementation first materialised the entire depot listing as one giant
+     * String, then split it into another set of strings. On large depots this
+     * doubled transient memory use and delayed parsing until find had finished.
+     */
+    private fun rootDepotFiles(
+        rootPath: String,
+        onFileProcessed: ((Int) -> Unit)? = null
+    ): List<GameDataFile> {
+        val command = "find ${shellQuote(rootPath)} -type f -printf '%s\\t%p\\n'"
+        val process = ProcessBuilder("su", "-c", command)
+            .redirectErrorStream(true)
+            .start()
+        return try {
+            val files = process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                GameDataBrowser.fromRootListingLines(
+                    rootPath, reader.lineSequence(), onFileProcessed = onFileProcessed
+                )
+            }
+            val exitCode = process.waitFor()
+            if (exitCode != 0) {
+                throw IllegalStateException("Root depot scan failed (exit $exitCode).")
+            }
+            files
+        } catch (error: Exception) {
+            process.destroy()
+            throw error
+        }
+    }
+
     private fun scanNewGameDataFiles() {
         val rootPath = preferences.getString("game_data_root_dir", null)
             ?.takeIf { it.isNotBlank() }
@@ -2309,45 +2742,73 @@ class MainActivity : Activity() {
             ensureShizukuStorageService { scanNewGameDataFiles() }
             return
         }
+        if (quickReindexInProgress) return
+        quickReindexInProgress = true
         scanNewFilesButton.isEnabled = false
-        showIndexingOverlay("Scanning depot directory tree for changes…")
+        if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = false
+        if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = false
+        showIndexingOverlay("Quick Re-index · scanning depot changes…", indexedGameFiles.size)
         settingsIndexStatus.text = "Checking depot paths for additions and removals…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val discovered = if (backend == "saf") {
-                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath))
+                    GameDataBrowser.scan(contentResolver, Uri.parse(rootPath)) {
+                        updateIndexingScanProgress(it)
+                    }
                 } else {
-                    val listing = if (backend == "shizuku") {
+                    if (backend == "shizuku") {
                         val service = shizukuStorageService
                             ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
                         val pipe = service.listFiles(rootPath)
                             ?: throw IllegalStateException("Shizuku could not list the RR3 files.")
-                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        ParcelFileDescriptor.AutoCloseInputStream(pipe).bufferedReader(Charsets.UTF_8).use {
+                            GameDataBrowser.fromRootListingLines(
+                                rootPath, it.lineSequence(), useShizuku = true,
+                                onFileProcessed = { updateIndexingScanProgress(it) }
+                            )
+                        }
                     } else {
-                        runRootCommand("find ${shellQuote(rootPath)} -type f -exec sh -c 'for file do size=\$(stat -c %s \"\$file\" 2>/dev/null) || size=-1; printf \"%s\\t%s\\n\" \"\$size\" \"\$file\"; done' sh {} +")
+                        rootDepotFiles(rootPath) { updateIndexingScanProgress(it) }
                     }
-                    GameDataBrowser.fromRootListing(
-                        rootPath, listing, useShizuku = backend == "shizuku"
-                    )
                 }
                 if (discovered.isEmpty()) {
                     throw IllegalStateException(
                         "The depot scan returned no files. The existing index was kept; check storage permissions and the selected .depot folder."
                     )
                 }
+                updateIndexingStage(
+                    "Comparing the scan with the existing index…", 76,
+                    "${formatIndexCount(discovered.size)} files scanned"
+                )
                 fun normalizedPath(entry: GameDataFile): String =
                     entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
-                val previousByPath = indexedGameFiles.associateBy(::normalizedPath)
-                val discoveredByPath = discovered.associateBy(::normalizedPath)
-                val newFiles = discovered.filter { normalizedPath(it) !in previousByPath }
-                val removedFiles = indexedGameFiles.filter { normalizedPath(it) !in discoveredByPath }
-                val refreshedMetadataCount = indexedGameFiles.count { old ->
-                    val current = discoveredByPath[normalizedPath(old)]
-                    current != null && current.sizeBytes != old.sizeBytes
+
+                // Pre-size the lookup table and avoid building two associateBy()
+                // maps plus a separately sorted copy of the complete depot list.
+                // Large RR3 depots can contain hundreds of thousands of entries.
+                val previousByPath = HashMap<String, GameDataFile>(
+                    (indexedGameFiles.size * 4 / 3) + 1
+                )
+                for (entry in indexedGameFiles) previousByPath[normalizedPath(entry)] = entry
+                val discoveredByPath = HashMap<String, GameDataFile>(
+                    (discovered.size * 4 / 3) + 1
+                )
+                val newFiles = ArrayList<GameDataFile>()
+                var refreshedMetadataCount = 0
+                for (entry in discovered) {
+                    val key = normalizedPath(entry)
+                    discoveredByPath[key] = entry
+                    val previous = previousByPath[key]
+                    if (previous == null) newFiles.add(entry)
+                    else if (previous.sizeBytes != entry.sizeBytes) refreshedMetadataCount++
                 }
-                // Use the newly observed entries, including current SAF document
-                // IDs and Root/Shizuku sizes, as the replacement index.
-                val merged = discovered.sortedBy { normalizedPath(it) }
+                val removedFiles = ArrayList<GameDataFile>()
+                for (entry in indexedGameFiles) {
+                    if (!discoveredByPath.containsKey(normalizedPath(entry))) removedFiles.add(entry)
+                }
+                // Preserve the scanner's traversal order; the UI's search and
+                // folder grouping do not require a global O(n log n) sort.
+                val merged = discovered
                 val modifiedVehicleFiles = indexedGameFiles.any { old ->
                     val key = normalizedPath(old)
                     val current = discoveredByPath[key]
@@ -2356,19 +2817,32 @@ class MainActivity : Activity() {
                 val vehiclePathsChanged = modifiedVehicleFiles || (newFiles + removedFiles).any {
                     normalizedPath(it).startsWith("vehicles/")
                 }
-                updateIndexingOverlay("Updating Car Editor vehicle index…")
-                val catalogue = if (vehiclePathsChanged) {
+                updateIndexingStage(
+                    "Depot comparison complete", 84,
+                    "${formatIndexCount(discovered.size)} files · ${newFiles.size} added · ${removedFiles.size} removed"
+                )
+                updateIndexingStage("Updating Car Editor vehicle index…", 85)
+                val catalogue = if (vehiclePathsChanged || rr3IndexedCars.isEmpty()) {
                     buildRr3IndexedCarCatalog(
                         merged,
                         onlyDataPaths = null,
                         previousCars = emptyList()
-                    ) { updateIndexingOverlay(it) }
+                    ) { updateIndexingCatalogProgress(it) }
                 } else {
+                    updateIndexingStage("Car catalogue unchanged", 94)
                     rr3IndexedCars to rr3CarCatalogStatus
                 }
+                updateIndexingStage(
+                    "Saving index cache…", 97,
+                    "${formatIndexCount(merged.size)} files · ${formatIndexCount(catalogue.first.size)} cars"
+                )
                 saveRr3IndexCache(rootPath, backend, merged, catalogue.first, catalogue.second)
                 runOnUiThread {
                     indexedGameFiles = merged
+                    indexedTrackNameCache.clear()
+                    indexedTrackInfoCache.clear()
+                    trackNameLoadsInProgress.clear()
+                    trackMetadataCacheHydrated = false
                     rr3IndexedCars = catalogue.first
                     rr3CarCatalogStatus = catalogue.second
                     renderGameFiles()
@@ -2381,28 +2855,41 @@ class MainActivity : Activity() {
                         }.toSet()
                     )
                     settingsIndexStatus.text =
-                        "Index refreshed: " + newFiles.size + " added · " + removedFiles.size +
+                        "Quick re-index complete: " + newFiles.size + " added · " + removedFiles.size +
                             " removed · " + refreshedMetadataCount + " size record(s) refreshed. " + catalogue.second
+                    updateIndexingStage(
+                        "Quick Re-index complete", 100,
+                        "${formatIndexCount(merged.size)} files indexed"
+                    )
                     gameFilesStatus.text =
                         "Indexed " + indexedGameFiles.size + " files across the full RR3 .depot. " +
                             newFiles.size + " added, " + removedFiles.size + " removed. " + rr3CarCatalogStatus
-                    dismissIndexingOverlay()
+                    indexingUiHandler.postDelayed({ dismissIndexingOverlay() }, 400L)
                     scanNewFilesButton.isEnabled = true
+                    if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
+                    quickReindexInProgress = false
                 }
             } catch (error: Exception) {
                 runOnUiThread {
                     dismissIndexingOverlay()
                     settingsIndexStatus.text = error.message ?: "Could not scan for new files."
                     scanNewFilesButton.isEnabled = true
+                    if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
+                    quickReindexInProgress = false
                 }
             } catch (error: OutOfMemoryError) {
                 runOnUiThread {
                     dismissIndexingOverlay()
                     settingsIndexStatus.text = "Android ran out of memory while scanning the depot."
                     scanNewFilesButton.isEnabled = true
+                    if (::quickReindexButton.isInitialized) quickReindexButton.isEnabled = true
+                    if (::fullReindexButton.isInitialized) fullReindexButton.isEnabled = true
+                    quickReindexInProgress = false
                 }
             }
-        }.start()
+        }
     }
 
     private fun ensureShizukuStorageService(onReady: () -> Unit) {
@@ -2458,7 +2945,7 @@ class MainActivity : Activity() {
         setGameDataStatus("Checking Shizuku and locating the installed RR3 folder…")
         ensureShizukuStorageService {
             val service = shizukuStorageService ?: return@ensureShizukuStorageService
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val uid = service.getUid()
                     if (uid != 0 && uid != 2000) {
@@ -2484,13 +2971,13 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     runOnUiThread { setGameDataStatus(e.message ?: "Shizuku could not access the RR3 game folder.") }
                 }
-            }.start()
+            }
         }
     }
     private fun locateRootGameDataFolder() {
         locateRootGameDataButton.isEnabled = false
         setGameDataStatus("Requesting root and locating the RR3 .depot folder…")
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val uid = runRootCommand("id -u").substringAfterLast('\n').trim()
                 if (uid != "0") {
@@ -2603,10 +3090,16 @@ class MainActivity : Activity() {
             } finally {
                 runOnUiThread { locateRootGameDataButton.isEnabled = true }
             }
-        }.start()
+        }
     }
     private fun renderGameFiles() {
         if (!::gameFilesContainer.isInitialized) return
+        restoreStagedLiveryChangesIfNeeded()
+        if (::careerIndexedFilesContainer.isInitialized) {
+            renderCareerIndexedChoices()
+            ensureCareerDetailsLoaded()
+        }
+        if (::trackIndexedFilesContainer.isInitialized) renderTrackIndexedChoices()
         gameFilesContainer.removeAllViews()
         if (indexedGameFiles.isEmpty()) {
             gameFilesContainer.addView(text("No indexed files yet.", 12, UiPalette.textSubtle), matchWrap())
@@ -2989,6 +3482,12 @@ class MainActivity : Activity() {
         entry: GameDataFile,
         target: LinearLayout = liverySlotsContainer
     ) {
+        if (stagedLiveryDepotUpdates.isNotEmpty() &&
+            !selectedLiveryEntry?.relativePath.equals(entry.relativePath, ignoreCase = true)
+        ) {
+            liveryStatus.text = "Save or discard the staged livery changes before switching to another car."
+            return
+        }
         val marker = "vehicles/data/liveries/"
         val path = entry.relativePath.replace('\\', '/')
         if (!path.startsWith(marker, ignoreCase = true) ||
@@ -3013,7 +3512,7 @@ class MainActivity : Activity() {
         selectedLiverySourceSize = 0L
         target.removeAllViews()
         liveryStatus.text = "Reading existing livery slots for $carFolder…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val liveryBytes = readGameFile(entry)
                 val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(liveryBytes))
@@ -3043,7 +3542,7 @@ class MainActivity : Activity() {
                     liveryStatus.text = "Android ran out of memory while reading the livery list."
                 }
             }
-        }.start()
+        }
     }
     private fun renderLiverySlots(
         carFolder: String,
@@ -3062,7 +3561,13 @@ class MainActivity : Activity() {
         if (hasUnexportedChanges) {
             target.addView(
                 text(
-                    "Modified in this session · an updated export is ready. The original depot file has not been changed.",
+                    if (selectedLiveryEntry != null && indexedGameFiles.any {
+                            it.relativePath.equals(selectedLiveryEntry?.relativePath, ignoreCase = true)
+                        }) {
+                        "Changes staged in this session · press Save all livery changes to apply them to the depot."
+                    } else {
+                        "Modified in this session · an updated export is ready. The original file has not been changed."
+                    },
                     11,
                     UiPalette.primary
                 ),
@@ -3199,7 +3704,7 @@ class MainActivity : Activity() {
             "Arms asset path"
         )
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Edit livery \${liveryIndex + 1}")
+            .setTitle("Edit livery ${liveryIndex + 1}")
             .setView(ScrollView(this).apply {
                 isFillViewport = true
                 addView(content)
@@ -3273,8 +3778,8 @@ class MainActivity : Activity() {
                 }
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
-                liveryStatus.text = "Updating livery entry \${liveryIndex + 1}…"
-                Thread {
+                liveryStatus.text = "Updating livery entry ${liveryIndex + 1}…"
+                Rr3BackgroundExecutor.execute {
                     try {
                         val updated = NativeBridge.nativeUpdateRr3Livery(
                             source,
@@ -3306,86 +3811,317 @@ class MainActivity : Activity() {
                             liveryStatus.text = "Android ran out of memory while updating the livery entry."
                         }
                     }
-                }.start()
+                }
             }
         }
         dialog.show()
     }
+    private fun currentLiveryDepotIdentity(): String {
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val root = preferences.getString("game_data_root_dir", "") ?: ""
+        return "$backend|$root"
+    }
+
+    private fun liveryStageDirectory(): File = File(filesDir, "rr3_livery_staging")
+
+    private fun liveryStageSha256(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    private fun persistStagedLiveryChanges() {
+        val identity = stagedLiveryDepotIdentity ?: currentLiveryDepotIdentity()
+        val directory = liveryStageDirectory()
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw IllegalStateException("Could not create persistent staged-livery storage.")
+        }
+        val items = org.json.JSONArray()
+        val retainedFiles = linkedSetOf<String>()
+        stagedLiveryDepotUpdates.forEach { (key, pair) ->
+            val (entry, bytes) = pair
+            val originalHash = stagedLiveryOriginalHashes[key]
+                ?: throw IllegalStateException("Missing original-file fingerprint for ${entry.relativePath}.")
+            val token = liveryStageSha256(key.toByteArray(Charsets.UTF_8)).take(16) + "_" + System.nanoTime()
+            val fileName = "stage_$token.bin"
+            val target = File(directory, fileName)
+            val temporary = File(directory, "$fileName.tmp")
+            FileOutputStream(temporary).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            android.system.Os.rename(temporary.absolutePath, target.absolutePath)
+            retainedFiles.add(fileName)
+            items.put(
+                JSONObject()
+                    .put("path", entry.relativePath)
+                    .put("file", fileName)
+                    .put("bytes", bytes.size)
+                    .put("sha256", liveryStageSha256(bytes))
+                    .put("originalSha256", originalHash)
+            )
+        }
+        val manifest = JSONObject()
+            .put("schema", 2)
+            .put("depotIdentity", identity)
+            .put("updatedAt", System.currentTimeMillis())
+            .put("files", items)
+        val temporaryManifest = File(directory, "manifest.json.tmp")
+        val manifestFile = File(directory, "manifest.json")
+        FileOutputStream(temporaryManifest).use { output ->
+            output.write(manifest.toString().toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
+        android.system.Os.rename(temporaryManifest.absolutePath, manifestFile.absolutePath)
+        directory.listFiles()?.filter {
+            it.name.startsWith("stage_") && it.name.endsWith(".bin") && it.name !in retainedFiles
+        }?.forEach { it.delete() }
+    }
+
+    private fun restoreStagedLiveryChangesIfNeeded() {
+        if (restoredLiveryStage || indexedGameFiles.isEmpty() ||
+            !::liverySaveButton.isInitialized || !::liveryDiscardButton.isInitialized ||
+            !::liveryStatus.isInitialized
+        ) return
+        restoredLiveryStage = true
+        val directory = liveryStageDirectory()
+        val manifestFile = File(directory, "manifest.json")
+        if (!manifestFile.isFile) return
+        try {
+            val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
+            if (manifest.optInt("schema") != 2) throw IllegalStateException("Unsupported or older staged-livery session format. Discard it and stage the edits again.")
+            stagedLiveryDepotIdentity = manifest.optString("depotIdentity")
+            val files = manifest.optJSONArray("files") ?: org.json.JSONArray()
+            var restored = 0
+            val missing = mutableListOf<String>()
+            for (index in 0 until files.length()) {
+                val item = files.optJSONObject(index) ?: continue
+                val relativePath = item.optString("path")
+                val entry = indexedGameFiles.firstOrNull { it.relativePath.equals(relativePath, ignoreCase = true) }
+                val stageFile = File(directory, item.optString("file"))
+                if (entry == null || !stageFile.isFile) {
+                    missing += relativePath
+                    continue
+                }
+                val bytes = stageFile.readBytes()
+                if (bytes.size != item.optInt("bytes") || liveryStageSha256(bytes) != item.optString("sha256")) {
+                    throw IllegalStateException("A saved staged file failed its integrity check: $relativePath")
+                }
+                val key = relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                val originalHash = item.optString("originalSha256")
+                if (originalHash.isBlank()) {
+                    liveryStageRestoreIncomplete = true
+                    missing += relativePath + " (no original fingerprint)"
+                    continue
+                }
+                stagedLiveryOriginalHashes[key] = originalHash
+                stagedLiveryDepotUpdates[key] = entry to bytes
+                restored++
+            }
+            if (missing.isNotEmpty()) liveryStageRestoreIncomplete = true
+            if (restored > 0 || liveryStageRestoreIncomplete) {
+                liverySaveButton.isEnabled = restored > 0 && !liveryStageRestoreIncomplete
+                liveryDiscardButton.isEnabled = true
+                val depotChanged = stagedLiveryDepotIdentity != currentLiveryDepotIdentity()
+                liveryStatus.text = buildString {
+                    append("Restored ").append(restored).append(" staged livery file(s) from the previous app session.")
+                    if (depotChanged) append(" The selected depot differs from the one these edits belong to; saving is blocked until you select the original depot.")
+                    if (liveryStageRestoreIncomplete) append(" At least one saved entry is missing or incomplete; discard this session and restage rather than committing a partial set.")
+                    if (missing.isNotEmpty()) append(" Missing indexed file(s): ").append(missing.joinToString())
+                }
+            }
+        } catch (error: Exception) {
+            liveryStageRestoreIncomplete = true
+            liverySaveButton.isEnabled = false
+            liveryDiscardButton.isEnabled = true
+            liveryStatus.text = "Saved livery session needs attention: " + (error.message ?: "integrity check failed") +
+                " You can discard the saved session."
+        }
+    }
+
+    private fun clearPersistedLiveryChanges() {
+        liveryStageDirectory().deleteRecursively()
+        stagedLiveryDepotIdentity = null
+        stagedLiveryOriginalHashes.clear()
+        liveryStageRestoreIncomplete = false
+        restoredLiveryStage = true
+    }
+
+    private fun stageLiveryDepotUpdate(entry: GameDataFile, bytes: ByteArray) {
+        val identity = currentLiveryDepotIdentity()
+        if (stagedLiveryDepotIdentity != null && stagedLiveryDepotIdentity != identity) {
+            throw IllegalStateException("Staged livery edits belong to a different RR3 depot. Select that depot or discard the previous session first.")
+        }
+        stagedLiveryDepotIdentity = identity
+        val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        if (key !in stagedLiveryOriginalHashes) {
+            stagedLiveryOriginalHashes[key] = liveryStageSha256(readGameFile(entry))
+        }
+        stagedLiveryDepotUpdates[key] = entry to bytes.copyOf()
+        persistStagedLiveryChanges()
+    }
+
+    private fun stageLiveryAssetListUpdate(
+        assetListEntry: GameDataFile,
+        assetPath: String,
+        updatedAsset: ByteArray
+    ) {
+        val key = assetListEntry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        val currentAssetList = stagedLiveryDepotUpdates[key]?.second ?: readGameFile(assetListEntry)
+        val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
+            currentAssetList, assetPath, updatedAsset
+        ) ?: throw IllegalStateException("Could not update the staged depot asset-list cache.")
+        stageLiveryDepotUpdate(assetListEntry, updatedAssetList)
+    }
+
+    private fun saveStagedLiveryChanges() {
+        if (stagedLiveryDepotUpdates.isEmpty()) {
+            liveryStatus.text = "There are no staged livery changes to save."
+            return
+        }
+        if (stagedLiveryDepotIdentity != null && stagedLiveryDepotIdentity != currentLiveryDepotIdentity()) {
+            liveryStatus.text = "These staged edits belong to a different RR3 depot. Re-select that depot or discard the saved session."
+            return
+        }
+        if (liveryStageRestoreIncomplete) {
+            liveryStatus.text = "This restored session is incomplete. Discard it and restage the livery edits before saving."
+            return
+        }
+        val updates = stagedLiveryDepotUpdates.values.map { it.first to it.second.copyOf() }
+        liverySaveButton.isEnabled = false
+        liveryDiscardButton.isEnabled = false
+        liveryStatus.text = "Saving " + updates.size + " staged depot file(s) and verifying each write…"
+        Rr3BackgroundExecutor.execute {
+            try {
+                for ((entry, _) in updates) {
+                    val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                    val expected = stagedLiveryOriginalHashes[key]
+                        ?: throw IllegalStateException("The original fingerprint is missing for ${entry.relativePath}.")
+                    val current = liveryStageSha256(readGameFile(entry))
+                    if (current != expected) {
+                        throw IllegalStateException(
+                            "${entry.relativePath} changed outside RR3 Tool after you started editing. Reload it and reapply your changes; the newer file was not overwritten."
+                        )
+                    }
+                }
+                writeIndexedDepotFilesAtomically(
+                    updates, "Livery Editor",
+                    listOf("livery entries", "preview textures", "asset cache")
+                )
+                runOnUiThread {
+                    stagedLiveryDepotUpdates.clear()
+                    clearPersistedLiveryChanges()
+                    selectedLiveryOriginalBytes = selectedLiveryBytes?.copyOf()
+                    liverySaveButton.isEnabled = false
+                    liveryDiscardButton.isEnabled = false
+                    liveryStatus.text =
+                        "Saved and verified " + updates.size + " depot file(s). All staged livery changes are now installed."
+                    selectedLiveryArray?.let { array ->
+                        renderLiverySlots(
+                            selectedLiveryCarFolder, array,
+                            if (selectedLiveryEntry != null) liverySlotsContainer else liveryManualSlotsContainer,
+                            allowAdd = array.length() > 0
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    liverySaveButton.isEnabled = true
+                    liveryDiscardButton.isEnabled = true
+                    liveryStatus.text = error.message ?: "Could not save the staged livery changes."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    liverySaveButton.isEnabled = true
+                    liveryDiscardButton.isEnabled = true
+                    liveryStatus.text = "Android ran out of memory while saving. The staged changes are retained."
+                }
+            }
+        }
+    }
+
+    private fun discardStagedLiveryChanges() {
+        if (stagedLiveryDepotUpdates.isEmpty()) {
+            clearPersistedLiveryChanges()
+            liverySaveButton.isEnabled = false
+            liveryDiscardButton.isEnabled = false
+            liveryStatus.text = "Discarded the saved staged-livery session. The depot was not modified."
+            return
+        }
+        stagedLiveryDepotUpdates.clear()
+        clearPersistedLiveryChanges()
+        val original = selectedLiveryOriginalBytes
+        if (original != null) {
+            selectedLiveryBytes = original.copyOf()
+            runCatching {
+                val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(original))
+                val array = payload.optJSONArray("liveries")
+                if (payload.optBoolean("ok") && array != null) {
+                    selectedLiveryPayload = payload
+                    selectedLiveryArray = array
+                    renderLiverySlots(
+                        selectedLiveryCarFolder, array,
+                        if (selectedLiveryEntry != null) liverySlotsContainer else liveryManualSlotsContainer,
+                        allowAdd = array.length() > 0
+                    )
+                }
+            }
+        }
+        liverySaveButton.isEnabled = false
+        liveryDiscardButton.isEnabled = false
+        liveryStatus.text = "Discarded all staged livery changes. The depot files were not modified."
+    }
+
     private fun publishUpdatedLiveryList(
         entry: GameDataFile,
         carFolder: String,
         updatedBytes: ByteArray,
         target: LinearLayout
     ) {
-        val indexed = indexedGameFiles.any {
+        val indexedEntry = indexedGameFiles.firstOrNull {
             it.relativePath.equals(entry.relativePath, ignoreCase = true)
-        }
-        val outputFile = if (indexed) {
-            val assetListEntry = indexedGameFiles.firstOrNull {
-                it.relativePath.substringAfterLast('/').equals(
-                    "asset_list_base.txtCache.txt",
-                    ignoreCase = true
-                )
-            } ?: throw IllegalStateException(
-                "asset_list_base.txtCache.txt was not indexed. Re-index the depot before editing a livery."
-            )
-            val assetList = readGameFile(assetListEntry)
-            val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
-                assetList,
-                entry.relativePath,
-                updatedBytes
-            ) ?: throw IllegalStateException("Could not update the depot asset-list cache.")
-            val zip = newCacheFile("rr3-livery-entry-update", ".zip")
-            try {
-                ZipOutputStream(FileOutputStream(zip).buffered()).use { output ->
-                    output.putNextEntry(ZipEntry(entry.relativePath))
-                    output.write(updatedBytes)
-                    output.closeEntry()
-                    output.putNextEntry(ZipEntry(assetListEntry.relativePath))
-                    output.write(updatedAssetList)
-                    output.closeEntry()
-                }
-                zip
-            } catch (e: Exception) {
-                zip.delete()
-                throw e
-            }
-        } else {
-            val file = newCacheFile("rr3-manual-livery-update", ".bin.nct")
-            FileOutputStream(file).use { it.write(updatedBytes) }
-            file
         }
         val payload = JSONObject(NativeBridge.nativeInspectRr3Liveries(updatedBytes))
         if (!payload.optBoolean("ok")) {
-            outputFile.delete()
             throw IllegalStateException(payload.optString("error", "The updated livery list could not be read back."))
         }
         val array = payload.optJSONArray("liveries")
             ?: throw IllegalStateException("The updated livery list has no entries.")
+        var outputFile: File? = null
+        if (indexedEntry != null) {
+            val assetListEntry = indexedFileByLeaf("asset_list_base.txtCache.txt")
+                ?: throw IllegalStateException(
+                    "asset_list_base.txtCache.txt was not indexed. Re-index the depot before editing a livery."
+                )
+            stageLiveryDepotUpdate(indexedEntry, updatedBytes)
+            stageLiveryAssetListUpdate(assetListEntry, entry.relativePath, updatedBytes)
+        } else {
+            val file = newCacheFile("rr3-manual-livery-update", ".bin.nct")
+            FileOutputStream(file).use { it.write(updatedBytes); it.fd.sync() }
+            outputFile = file
+        }
         runOnUiThread {
             selectedLiveryBytes = updatedBytes
             selectedLiveryArray = array
             selectedLiveryPayload = payload
             selectedLiverySourceSize = updatedBytes.size.toLong()
+            if (indexedEntry != null) {
+                selectedLiveryEntry = indexedEntry
+                liveryStatus.text =
+                    "Livery entry changes staged. You can edit more slots or replace preview images before saving."
+                liverySaveButton.isEnabled = true
+                liveryDiscardButton.isEnabled = true
+            } else {
+                liveryStatus.text = "Updated " + entry.name + ". The edited file is ready to export; the original remains unchanged."
+                pendingTransformedData = null
+                pendingTransformedFile?.delete()
+                pendingTransformedFile = outputFile
+                pendingTransformedSize = outputFile?.length() ?: 0L
+                pendingTransformedName = entry.name
+                pendingOutputForDataEditor = false
+                pendingOutputForBrowser = true
+                pendingOutputForCarEditor = false
+                launchRr3OutputPicker()
+            }
             renderLiverySlots(carFolder, array, target, allowAdd = array.length() > 0)
-            liveryStatus.text = if (indexed) {
-                "Updated \${entry.name}. Export the ZIP and apply it to a backup of the depot."
-            } else {
-                "Updated \${entry.name}. Export the edited .bin.nct file and replace the original manually."
-            }
-            pendingTransformedData = null
-            pendingTransformedFile?.delete()
-            pendingTransformedFile = outputFile
-            pendingTransformedSize = outputFile.length()
-            pendingTransformedName = if (indexed) {
-                "RR3-\${carFolder}-livery-list-update.zip"
-            } else {
-                entry.name
-            }
-            pendingOutputForDataEditor = false
-            pendingOutputForBrowser = true
-            pendingOutputForCarEditor = false
-            launchRr3OutputPicker()
         }
     }
     private fun chooseLiverySwatchImage(liveryIndex: Int, target: LinearLayout) {
@@ -3431,7 +4167,7 @@ class MainActivity : Activity() {
         }
         pendingLiverySwatchEdit = null
         liveryStatus.text = "Locating the preview texture and rebuilding the image…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var zip: File? = null
             try {
                 if (indexedGameFiles.none {
@@ -3468,7 +4204,8 @@ class MainActivity : Activity() {
                             "More than one texture matches '${pending.swatchPath}'. Set a unique preview image reference in Edit entry."
                         }
                     )
-                val original = readGameFile(textureEntry)
+                val textureKey = textureEntry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                val original = stagedLiveryDepotUpdates[textureKey]?.second ?: readGameFile(textureEntry)
                 val input = contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open the selected image.")
                 val picture = input.use { it.readBytes() }
@@ -3487,33 +4224,16 @@ class MainActivity : Activity() {
                 } ?: throw IllegalStateException(
                     "asset_list_base.txtCache.txt was not indexed. Re-index the depot before replacing a swatch."
                 )
-                val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
-                    readGameFile(assetListEntry),
-                    textureEntry.relativePath,
-                    updatedTexture
-                ) ?: throw IllegalStateException("Could not update the depot asset-list cache.")
-                zip = newCacheFile("rr3-livery-swatch-update", ".zip")
-                ZipOutputStream(FileOutputStream(zip!!).buffered()).use { output ->
-                    output.putNextEntry(ZipEntry(textureEntry.relativePath))
-                    output.write(updatedTexture)
-                    output.closeEntry()
-                    output.putNextEntry(ZipEntry(assetListEntry.relativePath))
-                    output.write(updatedAssetList)
-                    output.closeEntry()
-                }
-                val ready = zip ?: throw IllegalStateException("The preview-image ZIP was not created.")
+                stageLiveryDepotUpdate(textureEntry, updatedTexture)
+                stageLiveryAssetListUpdate(
+                    assetListEntry, textureEntry.relativePath, updatedTexture
+                )
                 runOnUiThread {
-                    pendingTransformedData = null
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = ready
-                    pendingTransformedSize = ready.length()
-                    pendingTransformedName = "RR3-${pending.carFolder}-livery-swatch-update.zip"
-                    pendingOutputForDataEditor = false
-                    pendingOutputForBrowser = true
-                    pendingOutputForCarEditor = false
+                    liverySaveButton.isEnabled = true
+                    liveryDiscardButton.isEnabled = true
                     liveryStatus.text =
-                        "Built replacement preview image for slot ${pending.liveryIndex + 1} (${textureEntry.relativePath}). Export the ZIP and apply it to a backup of the depot."
-                    launchRr3OutputPicker()
+                        "Preview image staged for slot " + (pending.liveryIndex + 1) +
+                            " (" + textureEntry.relativePath + "). You can make further changes before saving."
                 }
             } catch (e: Exception) {
                 zip?.delete()
@@ -3526,7 +4246,7 @@ class MainActivity : Activity() {
                     liveryStatus.text = "Android ran out of memory while replacing the preview image."
                 }
             }
-        }.start()
+        }
     }
     private fun indexedFileByLeaf(leafName: String): GameDataFile? =
         indexedGameFiles.firstOrNull {
@@ -3554,7 +4274,7 @@ class MainActivity : Activity() {
         }
         liveryPaintStatus.text = "Reading paint categories and English label strings…"
         liveryPaintContainer.removeAllViews()
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val result = JSONObject(
                     NativeBridge.nativeInspectRr3PaintLabels(
@@ -3585,7 +4305,7 @@ class MainActivity : Activity() {
                     liveryPaintStatus.text = "Android ran out of memory while reading the paint label files."
                 }
             }
-        }.start()
+        }
     }
     private fun renderLiveryPaintLabels(payload: JSONObject) {
         liveryPaintContainer.removeAllViews()
@@ -3790,7 +4510,7 @@ class MainActivity : Activity() {
             return
         }
         liveryPaintStatus.text = "Updating the selected paint label text…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var zip: File? = null
             try {
                 val result = JSONObject(
@@ -3871,9 +4591,13 @@ class MainActivity : Activity() {
                     liveryPaintStatus.text = "Android ran out of memory while updating paint labels."
                 }
             }
-        }.start()
+        }
     }
     private fun chooseManualLiveryFile() {
+        if (stagedLiveryDepotUpdates.isNotEmpty()) {
+            liveryStatus.text = "Save or discard the staged indexed livery changes before loading a custom file."
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -3887,7 +4611,7 @@ class MainActivity : Activity() {
         selectedLiveryPayload = null
         selectedLiverySourceName = ""
         selectedLiverySourceSize = 0L
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 if (!name.endsWith(".bin.nct", ignoreCase = true)) {
@@ -3960,7 +4684,7 @@ class MainActivity : Activity() {
                     liveryManualStatus.text = "Android ran out of memory while reading the selected file."
                 }
             }
-        }.start()
+        }
     }
     private fun prepareAddLiverySlot(statusView: TextView) {
         fun report(message: String) {
@@ -3993,7 +4717,7 @@ class MainActivity : Activity() {
         // can change cars while the asset scan is running.
         liveryAddPreflightRunning = true
         report("Preparing texture assets for $carFolder…")
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val carAssets = scanLiveryCarAssets(entry, carFolder)
                 val assetList = indexedGameFiles.firstOrNull {
@@ -4022,7 +4746,7 @@ class MainActivity : Activity() {
                     report("Android ran out of memory while preparing the livery assets.")
                 }
             }
-        }.start()
+        }
     }
     private fun showAddLiverySlotDialog(
         liveryEntry: GameDataFile,
@@ -4063,6 +4787,20 @@ class MainActivity : Activity() {
         val nameInput = editBox("Livery display name", "", numeric = false)
         content.addView(text("Display name", 12, UiPalette.text, bold = true), matchWrap(bottom = 5))
         content.addView(nameInput, matchWrap(bottom = 10))
+        fun addReferenceField(label: String, hint: String): EditText {
+            content.addView(text(label, 12, UiPalette.text, bold = true), matchWrap(bottom = 4))
+            return editBox(hint, "", numeric = false).also {
+                content.addView(it, matchWrap(bottom = 8))
+            }
+        }
+        val swatchInput = addReferenceField("Preview image reference", "Leave blank to use the template path")
+        val logoInput = addReferenceField("Logo asset reference", "Leave blank to use the template path")
+        val armsInput = addReferenceField("Arms texture reference", "Leave blank to use the template path")
+        val driverInput = addReferenceField("Driver suit texture path", "Leave blank to use the template path")
+        content.addView(
+            text("These references are applied together with the display name and colour before the livery package is built.", 11, UiPalette.textSecondary),
+            matchWrap(bottom = 10)
+        )
         content.addView(text("Button colour · RGB (0–255)", 12, UiPalette.text, bold = true), matchWrap(bottom = 5))
         val rgbRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4082,7 +4820,10 @@ class MainActivity : Activity() {
         ), matchWrap(top = 10))
         val dialog = AlertDialog.Builder(this)
             .setTitle("Add livery slot")
-            .setView(content)
+            .setView(ScrollView(this).apply {
+                isFillViewport = true
+                addView(content)
+            })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Build ZIP", null)
             .create()
@@ -4107,6 +4848,31 @@ class MainActivity : Activity() {
                     liveryStatus.text = "The selected template livery is invalid."
                     return@setOnClickListener
                 }
+                val references = listOf(
+                    "Preview image" to swatchInput.text.toString().trim().ifBlank { selected.optString("swatch") },
+                    "Logo" to logoInput.text.toString().trim().ifBlank { selected.optString("logo") },
+                    "Arms texture" to armsInput.text.toString().trim().ifBlank { selected.optString("arms") },
+                    "Driver suit" to driverInput.text.toString().trim().ifBlank { selected.optString("driver") }
+                )
+                val tooLong = references.filter { it.second.toByteArray(Charsets.UTF_8).size > 1024 }
+                if (tooLong.isNotEmpty()) {
+                    liveryStatus.text = "Each asset reference must be at most 1024 UTF-8 bytes: " +
+                        tooLong.joinToString { it.first } + "."
+                    return@setOnClickListener
+                }
+                val unsafe = references.filter { (_, reference) ->
+                    reference.startsWith("/") || reference.contains("..") ||
+                        reference.replace('\\', '/').split('/').any { it == "." }
+                }
+                if (unsafe.isNotEmpty()) {
+                    liveryStatus.text = "Asset references must be safe relative depot paths: " +
+                        unsafe.joinToString { it.first } + "."
+                    return@setOnClickListener
+                }
+                val swatchReference = references[0].second
+                val logoReference = references[1].second
+                val armsReference = references[2].second
+                val driverReference = references[3].second
                 val textureOverride = selected.optString("texture")
                 val requestedStem = textureOverride.substringAfterLast('/').substringBefore('.')
                 val donorAsset = carAssets.firstOrNull {
@@ -4135,7 +4901,7 @@ class MainActivity : Activity() {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
                 liveryStatus.text = "Repainting the donor texture and building the new livery slot…"
-                Thread {
+                Rr3BackgroundExecutor.execute {
                     val workDir = File(cacheDir, "rr3-livery-${System.currentTimeMillis()}")
                     val sourceDir = File(workDir, "source")
                     val outputDir = File(workDir, "output")
@@ -4176,6 +4942,57 @@ class MainActivity : Activity() {
                         if (outputFiles.length() < 2) {
                             throw IllegalStateException("The livery writer did not return the expected livery and texture files.")
                         }
+                        val generatedLiveryFile = outputDir.walkTopDown().firstOrNull {
+                            it.isFile && it.name.equals("$carFolder.liveries.bin.nct", ignoreCase = true)
+                        } ?: throw IllegalStateException("The livery writer did not return the updated per-car livery list.")
+                        val generatedAssetList = outputDir.walkTopDown().firstOrNull {
+                            it.isFile && it.name.equals("asset_list_base.txtCache.txt", ignoreCase = true)
+                        } ?: throw IllegalStateException("The livery writer did not return the refreshed asset-list cache.")
+                        val generatedLiveryBytes = generatedLiveryFile.readBytes()
+                        val generatedPayload = JSONObject(NativeBridge.nativeInspectRr3Liveries(generatedLiveryBytes))
+                        if (!generatedPayload.optBoolean("ok")) {
+                            throw IllegalStateException(generatedPayload.optString("error", "Could not inspect the generated livery list."))
+                        }
+                        val generatedEntries = generatedPayload.optJSONArray("liveries")
+                            ?: throw IllegalStateException("The generated livery list contains no entries.")
+                        val newLiveryIndex = generatedEntries.length() - 1
+                        val newLiveryEntry = generatedEntries.optJSONObject(newLiveryIndex)
+                            ?: throw IllegalStateException("The newly generated livery entry is missing.")
+                        val meshes = ArrayList<Int>()
+                        val materials = ArrayList<Int>()
+                        val materialArray = newLiveryEntry.optJSONArray("materials") ?: org.json.JSONArray()
+                        for (i in 0 until materialArray.length()) {
+                            val material = materialArray.optJSONObject(i) ?: continue
+                            val mesh = material.optInt("mesh", -1)
+                            val materialId = material.optInt("material", -1)
+                            if (mesh >= 0 && materialId >= 0) {
+                                meshes.add(mesh)
+                                materials.add(materialId)
+                            }
+                        }
+                        val updatedLiveryBytes = NativeBridge.nativeUpdateRr3Livery(
+                            generatedLiveryBytes,
+                            newLiveryIndex,
+                            liveryName,
+                            swatchReference,
+                            logoReference,
+                            armsReference,
+                            driverReference,
+                            newLiveryEntry.optInt("flag", 1),
+                            red,
+                            green,
+                            blue,
+                            meshes.toIntArray(),
+                            materials.toIntArray()
+                        ) ?: throw IllegalStateException("Could not apply the additional livery metadata.")
+                        FileOutputStream(generatedLiveryFile).use { it.write(updatedLiveryBytes); it.fd.sync() }
+                        val liveryRelativePath = generatedLiveryFile.relativeTo(outputDir).invariantSeparatorsPath
+                        val updatedAssetList = NativeBridge.nativeUpdateRr3AssetList(
+                            generatedAssetList.readBytes(),
+                            liveryRelativePath,
+                            updatedLiveryBytes
+                        ) ?: throw IllegalStateException("Could not refresh the asset-list cache after applying livery metadata.")
+                        FileOutputStream(generatedAssetList).use { it.write(updatedAssetList); it.fd.sync() }
                         val preparedZip = newCacheFile("rr3-livery-update", ".zip")
                         zipFile = preparedZip
                         ZipOutputStream(FileOutputStream(preparedZip).buffered()).use { zip ->
@@ -4221,7 +5038,7 @@ class MainActivity : Activity() {
                     } finally {
                         workDir.deleteRecursively()
                     }
-                }.start()
+                }
             }
         }
         dialog.show()
@@ -4233,9 +5050,8 @@ class MainActivity : Activity() {
         val isWrapped = lower.endsWith(".z") || lower.endsWith(".bin")
         if (isWrapped) actions.add("Unwrap RR3 container and export")
         if (lower == "camtweaks.dat") actions.add("Edit camera tweaks")
-        if (lower == "events.dat.nct" || lower == "events.dat") actions.add("Inspect RR3 career data")
         if (entry.relativePath.replace('\\', '/').lowercase().startsWith("tracks/data/") && lower.endsWith(".bin.nct")) actions.add("Inspect RR3 track data")
-        if (lower.matches(Regex("""\d+_.+\.bin\.nct"""))) actions.add("Open in RR3 car editor")
+        if (lower.matches(Regex("""\d+_.+\.bin\.nct"""))) actions.add("Open in Car Editor")
         if (lower == "events.dat" || lower.endsWith(".bin") || effectiveName.endsWith(".nct") ||
             effectiveName.endsWith(".gui") || effectiveName.endsWith(".xml")) {
             actions.add("Decode / encode RR3 data")
@@ -4243,7 +5059,7 @@ class MainActivity : Activity() {
         val extension = lower.removeSuffix(".z").removeSuffix(".bin")
             .substringAfterLast('.', "").lowercase()
         if (extension in setOf("sounddef", "evt", "tbl", "table", "txt")) {
-            actions.add("Open in RR3 text data editor")
+            actions.add("Open in Text Editor")
         }
         if (extension == "wem" || extension == "gnsu") {
             actions.add("Convert audio to WAV")
@@ -4262,10 +5078,9 @@ class MainActivity : Activity() {
                     "Unwrap RR3 container and export" -> exportGameFile(entry, unwrapOnly = true)
                     "Decode / encode RR3 data" -> decodeGameDataFile(entry)
                     "Edit camera tweaks" -> openCamTweaksGameFile(entry)
-                    "Inspect RR3 career data" -> inspectCareerGameFile(entry)
                     "Inspect RR3 track data" -> inspectTrackGameFile(entry)
-                    "Open in RR3 car editor" -> inspectCarGameFile(entry)
-                    "Open in RR3 text data editor" -> editGameDataFile(entry)
+                    "Open in Car Editor" -> inspectCarGameFile(entry)
+                    "Open in Text Editor" -> editGameDataFile(entry)
                     "Convert audio to WAV" -> convertGameAudio(entry)
                     "Extract Wwise audio bank" -> extractGameAudioBank(entry)
                     "Edit car points" -> editGamePoints(entry)
@@ -4300,6 +5115,488 @@ class MainActivity : Activity() {
             ?: throw IllegalStateException("Could not open ${entry.relativePath}.")
         return input.use { it.readBytes() }
     }
+    /**
+     * Writes indexed depot files as one guarded edit. Earlier files are restored
+     * in reverse order if a later write or verification fails.
+     */
+    @Synchronized
+    private fun writeIndexedDepotFilesAtomically(
+        updates: List<Pair<GameDataFile, ByteArray>>,
+        editorName: String,
+        changedFields: List<String> = emptyList(),
+        expectedOriginalHashes: Map<String, String> = emptyMap()
+    ): List<String> {
+        require(updates.isNotEmpty()) { "There are no depot files to save." }
+        val normalized = updates.map {
+            it.first.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+        }
+        require(normalized.toSet().size == normalized.size) { "The save contains duplicate depot paths." }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?: throw IllegalStateException("The RR3 depot location is no longer configured. Re-index the depot.")
+        val originals = updates.map { (entry, _) -> entry to readGameFile(entry) }
+        for ((entry, original) in originals) {
+            val key = entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+            val expected = expectedOriginalHashes[key] ?: continue
+            if (!Rr3EditorLogic.fingerprintMatches(expected, original)) {
+                throw IllegalStateException(
+                    "${entry.relativePath} changed outside RR3 Tool after it was opened. " +
+                        "The newer depot file was not overwritten. Re-open it and reapply your edits."
+                )
+            }
+        }
+
+        fun writeAndVerify(entry: GameDataFile, bytes: ByteArray) {
+            when (backend) {
+                "saf" -> GameDataBrowser.writeFile(
+                    contentResolver, Uri.parse(depotPath), entry.relativePath, bytes
+                )
+                "shizuku" -> {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val failure = AtomicReference<Exception?>(null)
+                    val writer = Thread {
+                        try {
+                            service.writeFile(depotPath, entry.relativePath, pipe[0], false)
+                        } catch (error: Exception) {
+                            failure.set(error)
+                            runCatching { pipe[0].close() }
+                        }
+                    }
+                    writer.start()
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                            output.write(bytes)
+                            output.flush()
+                        }
+                    } catch (error: Exception) {
+                        runCatching { pipe[1].close() }
+                        throw error
+                    }
+                    writer.join()
+                    failure.get()?.let {
+                        throw IllegalStateException(it.message ?: "Shizuku could not write the depot file.", it)
+                    }
+                }
+                else -> {
+                    val rootPath = entry.rootPath
+                        ?: throw IllegalStateException("The indexed root path for ${entry.relativePath} is missing. Re-index the depot.")
+                    val staged = newCacheFile("rr3-edit-write", ".bin")
+                    try {
+                        FileOutputStream(staged).use { output ->
+                            output.write(bytes)
+                            output.flush()
+                            output.fd.sync()
+                        }
+                        copyToRootPath(staged, rootPath)
+                    } finally {
+                        staged.delete()
+                    }
+                }
+            }
+            if (!readGameFile(entry).contentEquals(bytes)) {
+                throw IllegalStateException("Read-back verification failed for ${entry.relativePath}.")
+            }
+        }
+
+        val written = ArrayList<Pair<GameDataFile, ByteArray>>()
+        try {
+            for ((entry, bytes) in updates) {
+                val original = originals.first { it.first === entry }.second
+                written.add(entry to original)
+                writeAndVerify(entry, bytes)
+            }
+        } catch (writeError: Exception) {
+            val rollbackErrors = ArrayList<String>()
+            for ((entry, original) in written.asReversed()) {
+                try {
+                    writeAndVerify(entry, original)
+                } catch (rollbackError: Exception) {
+                    rollbackErrors.add(entry.relativePath + ": " + (rollbackError.message ?: "rollback failed"))
+                }
+            }
+            if (rollbackErrors.isNotEmpty()) {
+                throw IllegalStateException(
+                    (writeError.message ?: "The depot write failed.") +
+                        " WARNING: rollback was incomplete: " + rollbackErrors.joinToString("; ")
+                )
+            }
+            throw IllegalStateException(
+                (writeError.message ?: "The depot write failed.") + " All earlier writes were restored."
+            )
+        }
+
+        for ((index, pair) in updates.withIndex()) {
+            runCatching {
+                Rr3WorkshopStore.recordRevision(
+                    this, editorName, pair.first.relativePath,
+                    originals[index].second, pair.second,
+                    changedFields.ifEmpty { listOf("edited depot file") }
+                )
+            }
+        }
+        val replacements = updates.associate {
+            it.first.relativePath.lowercase(Locale.ROOT) to it.second.size.toLong()
+        }
+        indexedGameFiles = indexedGameFiles.map { entry ->
+            val nextSize = replacements[entry.relativePath.lowercase(Locale.ROOT)] ?: return@map entry
+            entry.copy(sizeBytes = nextSize)
+        }
+        runCatching { saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus) }
+        return updates.map { it.first.relativePath }
+    }
+
+    @Synchronized
+    private fun writeIndexedDepotFileFromCache(
+        entry: GameDataFile,
+        stagedFile: File,
+        editorName: String,
+        changedFields: List<String> = emptyList()
+    ) {
+        require(stagedFile.isFile) { "The staged output file is missing." }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?: throw IllegalStateException("The RR3 depot location is no longer configured. Re-index the depot.")
+        val originalFile = newCacheFile("rr3-edit-original")
+        val verificationFile = newCacheFile("rr3-edit-verify")
+        try {
+            copyGameFileToFile(entry, originalFile)
+            fun writeAndVerify(source: File) {
+                when (backend) {
+                    "saf" -> GameDataBrowser.writeFileFromFile(
+                        contentResolver, Uri.parse(depotPath), entry.relativePath, source
+                    )
+                    "shizuku" -> {
+                        val service = shizukuStorageService
+                            ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                        val pipe = ParcelFileDescriptor.createPipe()
+                        val failure = AtomicReference<Exception?>(null)
+                        val writer = Thread {
+                            try {
+                                service.writeFile(depotPath, entry.relativePath, pipe[0], false)
+                            } catch (error: Exception) {
+                                failure.set(error)
+                                runCatching { pipe[0].close() }
+                            }
+                        }
+                        writer.start()
+                        try {
+                            ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { destination ->
+                                FileInputStream(source).use { input -> input.copyTo(destination, 512 * 1024) }
+                                destination.flush()
+                            }
+                        } catch (error: Exception) {
+                            runCatching { pipe[1].close() }
+                            throw error
+                        }
+                        writer.join()
+                        failure.get()?.let {
+                            throw IllegalStateException(it.message ?: "Shizuku could not write the depot file.", it)
+                        }
+                    }
+                    else -> {
+                        val rootPath = entry.rootPath
+                            ?: throw IllegalStateException("The indexed root path for ${entry.relativePath} is missing. Re-index the depot.")
+                        copyToRootPath(source, rootPath)
+                    }
+                }
+                copyGameFileToFile(entry, verificationFile)
+                if (!filesAreEqual(source, verificationFile)) {
+                    throw IllegalStateException("Read-back verification failed for ${entry.relativePath}.")
+                }
+            }
+            try {
+                writeAndVerify(stagedFile)
+            } catch (writeError: Exception) {
+                try {
+                    writeAndVerify(originalFile)
+                } catch (rollbackError: Exception) {
+                    throw IllegalStateException(
+                        (writeError.message ?: "The depot write failed.") +
+                            " WARNING: the original file could not be restored: " +
+                            (rollbackError.message ?: "rollback failed")
+                    )
+                }
+                throw IllegalStateException(
+                    (writeError.message ?: "The depot write failed.") + " The original file was restored."
+                )
+            }
+            if (originalFile.length() <= 12L * 1024L * 1024L &&
+                stagedFile.length() <= 12L * 1024L * 1024L
+            ) {
+                runCatching {
+                    Rr3WorkshopStore.recordRevision(
+                        this, editorName, entry.relativePath,
+                        originalFile.readBytes(), stagedFile.readBytes(),
+                        changedFields.ifEmpty { listOf("edited depot file") }
+                    )
+                }
+            }
+            indexedGameFiles = indexedGameFiles.map {
+                if (it.relativePath.equals(entry.relativePath, ignoreCase = true)) {
+                    it.copy(sizeBytes = stagedFile.length())
+                } else it
+            }
+            saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus)
+        } finally {
+            originalFile.delete()
+            verificationFile.delete()
+        }
+    }
+
+    private fun nativeWorkspaceFingerprints(
+        workspaceDir: File,
+        assetPaths: Array<String>
+    ): Map<String, String> {
+        return assetPaths.mapNotNull { rawPath ->
+            val relativePath = rawPath.replace('\\', '/').trimStart('/')
+            if (!Rr3EditorLogic.isSafeDepotRelativePath(relativePath)) return@mapNotNull null
+            val stagedFile = File(workspaceDir, relativePath)
+            if (!stagedFile.isFile) return@mapNotNull null
+            relativePath.lowercase(Locale.ROOT) to sha256File(stagedFile)
+        }.toMap()
+    }
+
+    @Synchronized
+    private fun writeDepotPackageFromDirectory(
+        outputDirectory: File,
+        editorName: String,
+        expectedOriginalHashes: Map<String, String> = emptyMap()
+    ): List<String> {
+        require(outputDirectory.isDirectory) { "The staged package directory is missing." }
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        val depotPath = preferences.getString("game_data_root_dir", null)
+            ?: throw IllegalStateException("The RR3 depot location is no longer configured. Re-index the depot.")
+        val files = outputDirectory.walkTopDown().filter { it.isFile }.toList()
+            .sortedBy { it.relativeTo(outputDirectory).invariantSeparatorsPath.lowercase(Locale.ROOT) }
+        require(files.isNotEmpty()) { "The staged package contains no files." }
+        require(files.size <= 10_000) { "The staged package contains too many files." }
+
+        data class PackageItem(
+            val source: File,
+            val relativePath: String,
+            val existing: GameDataFile?,
+            val backup: File?
+        )
+
+        val normalizedPaths = HashSet<String>()
+        val items = ArrayList<PackageItem>(files.size)
+        for (source in files) {
+            val relativePath = source.relativeTo(outputDirectory).invariantSeparatorsPath
+            val segments = relativePath.split('/')
+            require(relativePath.isNotBlank() && !relativePath.startsWith("/") &&
+                '\\' !in relativePath &&
+                segments.all { it.isNotBlank() && it != "." && it != ".." }) {
+                "The package contains an unsafe depot path: $relativePath"
+            }
+            val normalized = relativePath.lowercase(Locale.ROOT)
+            require(normalizedPaths.add(normalized)) { "The package contains duplicate path: $relativePath" }
+            val existing = indexedGameFiles.firstOrNull {
+                it.relativePath.equals(relativePath, ignoreCase = true)
+            }
+            val expectedHash = expectedOriginalHashes[normalized]
+            if (expectedHash != null && existing == null) {
+                items.forEach { it.backup?.delete() }
+                throw IllegalStateException(
+                    "$relativePath existed when this package was prepared but is missing from the live depot index. " +
+                        "Re-index the depot and rebuild the package rather than installing against a stale copy."
+                )
+            }
+            val backup = if (existing != null) newCacheFile("rr3-package-backup") else null
+            if (existing != null) {
+                try {
+                    copyGameFileToFile(existing, backup!!)
+                    if (expectedHash != null && !expectedHash.equals(sha256File(backup), ignoreCase = true)) {
+                        throw IllegalStateException(
+                            "${existing.relativePath} changed while the package was being prepared. " +
+                                "The newer depot file was not overwritten; rebuild the package and retry."
+                        )
+                    }
+                } catch (error: Exception) {
+                    backup?.delete()
+                    items.forEach { it.backup?.delete() }
+                    throw IllegalStateException(
+                        error.message ?: "Could not create or verify a rollback copy of ${existing.relativePath}."
+                    )
+                }
+            }
+            items.add(PackageItem(source, relativePath, existing, backup))
+        }
+
+        val written = ArrayList<PackageItem>()
+        val resolvedEntries = LinkedHashMap<String, GameDataFile>()
+
+        fun entryFor(item: PackageItem, safUri: Uri? = null): GameDataFile {
+            val existing = item.existing
+            if (existing != null) {
+                return existing.copy(
+                    uri = safUri ?: existing.uri,
+                    sizeBytes = item.source.length()
+                )
+            }
+            val absolutePath = if (backend == "saf") null else {
+                val root = File(depotPath).canonicalFile
+                val target = File(root, item.relativePath).canonicalFile
+                val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                if (!target.path.startsWith(prefix)) {
+                    throw SecurityException("The package path escaped the selected depot: ${item.relativePath}")
+                }
+                target.path
+            }
+            return GameDataFile(
+                name = item.relativePath.substringAfterLast('/'),
+                relativePath = item.relativePath,
+                uri = safUri,
+                sizeBytes = item.source.length(),
+                rootPath = absolutePath,
+                depotRootPath = if (backend == "saf") null else depotPath,
+                isShizuku = backend == "shizuku"
+            )
+        }
+
+        fun writeAndVerify(item: PackageItem): GameDataFile {
+            var safUri: Uri? = null
+            when (backend) {
+                "saf" -> {
+                    safUri = GameDataBrowser.writeFileFromFile(
+                        contentResolver, Uri.parse(depotPath), item.relativePath, item.source,
+                        createOnly = item.existing == null
+                    )
+                }
+                "shizuku" -> {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku disconnected. Start it again and retry.")
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val failure = AtomicReference<Exception?>(null)
+                    val writer = Thread {
+                        try {
+                            service.writeFile(depotPath, item.relativePath, pipe[0], item.existing == null)
+                        } catch (error: Exception) {
+                            failure.set(error)
+                            runCatching { pipe[0].close() }
+                        }
+                    }
+                    writer.start()
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { destination ->
+                            FileInputStream(item.source).use { input -> input.copyTo(destination, 512 * 1024) }
+                            destination.flush()
+                        }
+                    } catch (error: Exception) {
+                        runCatching { pipe[1].close() }
+                        throw error
+                    }
+                    writer.join()
+                    failure.get()?.let {
+                        throw IllegalStateException(it.message ?: "Shizuku could not write ${item.relativePath}.", it)
+                    }
+                }
+                else -> {
+                    val root = File(depotPath).canonicalFile
+                    val target = File(root, item.relativePath).canonicalFile
+                    val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                    if (!target.path.startsWith(prefix)) {
+                        throw SecurityException("The package path escaped the selected depot: ${item.relativePath}")
+                    }
+                    if (item.existing == null && target.exists()) {
+                        throw IllegalStateException("An unindexed file already exists at ${item.relativePath}. Re-index the depot before installing.")
+                    }
+                    val parent = target.parentFile
+                        ?: throw IllegalStateException("The package path has no parent directory.")
+                    runRootCommand("mkdir -p -- ${shellQuote(parent.path)}")
+                    copyToRootPath(item.source, target.path)
+                }
+            }
+            val targetEntry = entryFor(item, safUri)
+            val verification = newCacheFile("rr3-package-verify")
+            try {
+                copyGameFileToFile(targetEntry, verification)
+                if (!filesAreEqual(item.source, verification)) {
+                    throw IllegalStateException("Read-back verification failed for ${item.relativePath}.")
+                }
+            } finally {
+                verification.delete()
+            }
+            return targetEntry
+        }
+
+        try {
+            for (item in items) {
+                written.add(item)
+                resolvedEntries[item.relativePath.lowercase(Locale.ROOT)] = writeAndVerify(item)
+            }
+        } catch (writeError: Exception) {
+            val rollbackErrors = ArrayList<String>()
+            for (item in written.asReversed()) {
+                try {
+                    if (item.existing != null && item.backup != null) {
+                        writeAndVerify(item.copy(source = item.backup))
+                    } else {
+                        when (backend) {
+                            "saf" -> {
+                                if (!GameDataBrowser.deleteFile(
+                                        contentResolver, Uri.parse(depotPath), item.relativePath
+                                    )
+                                ) throw IllegalStateException("Could not remove the newly created SAF document.")
+                            }
+                            "shizuku" -> {
+                                val service = shizukuStorageService
+                                    ?: throw IllegalStateException("Shizuku disconnected during rollback.")
+                                service.deleteFile(depotPath, item.relativePath)
+                            }
+                            else -> {
+                                val root = File(depotPath).canonicalFile
+                                val target = File(root, item.relativePath).canonicalFile
+                                val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                                if (!target.path.startsWith(prefix)) throw SecurityException("Rollback path escaped depot.")
+                                runRootCommand("rm -f -- ${shellQuote(target.path)}")
+                            }
+                        }
+                    }
+                } catch (rollbackError: Exception) {
+                    rollbackErrors.add(item.relativePath + ": " + (rollbackError.message ?: "rollback failed"))
+                }
+            }
+            items.forEach { it.backup?.delete() }
+            if (rollbackErrors.isNotEmpty()) {
+                throw IllegalStateException(
+                    (writeError.message ?: "The package installation failed.") +
+                        " WARNING: rollback was incomplete: " + rollbackErrors.joinToString("; ")
+                )
+            }
+            throw IllegalStateException(
+                (writeError.message ?: "The package installation failed.") +
+                    " All earlier package changes were restored."
+            )
+        }
+
+        val updated = indexedGameFiles.map { entry ->
+            resolvedEntries[entry.relativePath.lowercase(Locale.ROOT)] ?: entry
+        }
+        val additions = resolvedEntries.filterKeys { key ->
+            indexedGameFiles.none { it.relativePath.equals(key, ignoreCase = true) }
+        }.values
+        indexedGameFiles = updated + additions
+        for (item in items) {
+            val existing = item.existing ?: continue
+            val backup = item.backup ?: continue
+            if (backup.length() <= 12L * 1024L * 1024L &&
+                item.source.length() <= 12L * 1024L * 1024L
+            ) {
+                runCatching {
+                    Rr3WorkshopStore.recordRevision(
+                        this, editorName, item.relativePath,
+                        backup.readBytes(), item.source.readBytes(), listOf("package update")
+                    )
+                }
+            }
+        }
+        runCatching { saveRr3IndexCache(depotPath, backend, indexedGameFiles, rr3IndexedCars, rr3CarCatalogStatus) }
+        items.forEach { it.backup?.delete() }
+        return items.map { it.relativePath }
+    }
+
     private fun unwrappedGameFile(
         entry: GameDataFile,
         source: ByteArray,
@@ -4324,7 +5621,7 @@ class MainActivity : Activity() {
     }
     private fun exportGameFile(entry: GameDataFile, unwrapOnly: Boolean) {
         gameFilesStatus.text = "Reading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, bytes) = if (unwrapOnly) {
@@ -4348,7 +5645,7 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "Could not read the selected RR3 file."
                 }
             }
-        }.start()
+        }
     }
     private fun decodeGameDataFile(entry: GameDataFile) {
         gameFilesStatus.text = "Decoding ${entry.relativePath}…"
@@ -4356,7 +5653,7 @@ class MainActivity : Activity() {
         if (entry.name.equals("events.dat", ignoreCase = true) ||
             entry.name.equals("events.dat.nct", ignoreCase = true)
         ) {
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val sourceFile = newCacheFile("rr3-events-source")
                 val outputFile = newCacheFile("rr3-events-plain", ".dat")
                 try {
@@ -4387,11 +5684,11 @@ class MainActivity : Activity() {
                 } finally {
                     sourceFile.delete()
                 }
-            }.start()
+            }
             return
         }
         if (fileExtension == "nct") {
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val outputFile = newCacheFile("rr3-decoded")
                 try {
                     val size = transformGameFileToCache(entry, outputFile)
@@ -4414,10 +5711,10 @@ class MainActivity : Activity() {
                     outputFile.delete()
                     runOnUiThread { gameFilesStatus.text = "Android ran out of memory while decoding this file." }
                 }
-            }.start()
+            }
             return
         }
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, unpacked) = unwrappedGameFile(entry, source)
@@ -4457,11 +5754,11 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { gameFilesStatus.text = "Android ran out of memory while decoding this file. Close other apps and retry." }
             }
-        }.start()
+        }
     }
     private fun decodeGameTextFile(entry: GameDataFile) {
         gameFilesStatus.text = "Reading RR3 game text…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, unpacked) = unwrappedGameFile(entry, source)
@@ -4483,11 +5780,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { gameFilesStatus.text = e.message ?: "RR3 game-text decoding failed." }
             }
-        }.start()
+        }
     }
     private fun convertGameAudio(entry: GameDataFile) {
         gameFilesStatus.text = "Converting RR3 audio to WAV…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (name, unpacked) = unwrappedGameFile(entry, source)
@@ -4509,11 +5806,11 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "RR3 audio conversion failed."
                 }
             }
-        }.start()
+        }
     }
     private fun extractGameAudioBank(entry: GameDataFile) {
         gameFilesStatus.text = "Extracting Wwise audio bank…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var archiveFile: File? = null
             try {
                 val source = readGameFile(entry)
@@ -4623,11 +5920,11 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "Wwise audio-bank extraction failed."
                 }
             }
-        }.start()
+        }
     }
     private fun editGamePoints(entry: GameDataFile) {
         gameFilesStatus.text = "Reading car points…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val source = readGameFile(entry)
                 val (innerName, pointsBytes) = unwrappedGameFile(entry, source)
@@ -4669,7 +5966,7 @@ class MainActivity : Activity() {
                     gameFilesStatus.text = e.message ?: "Could not open the car points file."
                 }
             }
-        }.start()
+        }
     }
     private fun showRr3PointsEditor(
         entry: GameDataFile,
@@ -5093,11 +6390,59 @@ class MainActivity : Activity() {
     private fun editGameDataFile(entry: GameDataFile) {
         closeDataEditorAction?.invoke()
         gameFilesStatus.text = "Opening " + entry.relativePath + "…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var textFile: File? = null
             var textPager: DiskBackedTextDocument? = null
             var handedToEditor = false
             try {
+                val indexedName = entry.name.lowercase(Locale.ROOT)
+                if (indexedName == "events.dat" || indexedName == "events.dat.nct") {
+                    val sourceFile = newCacheFile("rr3-career-index-source")
+                    val plainCareerFile = newCacheFile("rr3-career-index-plain")
+                    val careerTextFile = newCacheFile("rr3-career-index-edit", ".txt")
+                    var pager: CareerTextPager? = null
+                    var handedToEditor = false
+                    try {
+                        copyGameFileToFile(entry, sourceFile)
+                        decodeCareerFile(sourceFile, entry.name, plainCareerFile)
+                        val summary = JSONObject(
+                            NativeBridge.nativeExportRr3CareerText(
+                                plainCareerFile.absolutePath, careerTextFile.absolutePath
+                            )
+                        )
+                        if (!summary.optBoolean("ok")) {
+                            throw IllegalStateException(
+                                summary.optString("error", "Could not create the editable career text.")
+                            )
+                        }
+                        val careerPager = CareerTextPager(careerTextFile)
+                        pager = careerPager
+                        val firstPage = careerPager.readNextPage()
+                            ?: throw IllegalStateException("The editable career text file contains no records.")
+                        handedToEditor = true
+                        runOnUiThread {
+                            gameFilesStatus.text = "Opened ${entry.relativePath} in the career editor."
+                            dataEditorStatus.text =
+                                "Loaded ${entry.name} as editable career data · " +
+                                    summary.optInt("series") + " series · " +
+                                    summary.optInt("tiers") + " tiers · " +
+                                    summary.optInt("events") + " events."
+                            selectTabFromView("Data Editor")
+                            showCareerEditableEditor(
+                                entry.name, plainCareerFile, careerTextFile,
+                                careerPager, firstPage, summary, sourceEntry = entry
+                            )
+                        }
+                    } finally {
+                        sourceFile.delete()
+                        if (!handedToEditor) {
+                            pager?.close()
+                            plainCareerFile.delete()
+                            careerTextFile.delete()
+                        }
+                    }
+                    return@execute
+                }
                 // Plain UTF-8 .txt assets can be copied directly to disk. Avoid
                 // readGameFile() + another full ByteArray just to create the
                 // paging source. Wrapped .txt.z/.txt.bin assets still use the
@@ -5129,10 +6474,11 @@ class MainActivity : Activity() {
                         selectTabFromView("Data Editor")
                         showSectionedTextFileEditor(
                             name, textFile!!, pager, firstPage,
-                            encodeGameText = needsGameTextEncoding
+                            encodeGameText = needsGameTextEncoding,
+                            sourceEntry = entry
                         )
                     }
-                    return@Thread
+                    return@execute
                 }
                 val source = readGameFile(entry)
                 val (name, bytes) = unwrappedGameFile(entry, source)
@@ -5160,10 +6506,11 @@ class MainActivity : Activity() {
                         selectTabFromView("Data Editor")
                         showSectionedTextFileEditor(
                             name, textFile!!, pager, firstPage,
-                            encodeGameText = needsGameTextEncoding
+                            encodeGameText = needsGameTextEncoding,
+                            sourceEntry = entry
                         )
                     }
-                    return@Thread
+                    return@execute
                 }
                 val prepared = prepareBinaryDataEditorFile(name, bytes)
                 runOnUiThread {
@@ -5176,7 +6523,8 @@ class MainActivity : Activity() {
                         prepared.original,
                         prepared.editableText,
                         dataFormatName = prepared.formatName,
-                        reencodeNct = prepared.reencodeNct
+                        reencodeNct = prepared.reencodeNct,
+                        sourceEntry = entry
                     )
                 }
             } catch (e: Exception) {
@@ -5194,7 +6542,7 @@ class MainActivity : Activity() {
                     textFile?.delete()
                 }
             }
-        }.start()
+        }
     }
     private fun String.removeSuffixIgnoreCaseLocal(suffix: String): String =
         if (endsWith(suffix, ignoreCase = true)) dropLast(suffix.length) else this
@@ -5218,32 +6566,32 @@ class MainActivity : Activity() {
 
     private fun openCamTweaksGameFile(entry: GameDataFile) {
         carEditorStatus.text = "Loading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = readGameFile(entry)
-                runOnUiThread { renderCamTweaksEditor(entry.name, bytes) }
+                runOnUiThread { renderCamTweaksEditor(entry.name, bytes, sourceEntry = entry) }
             } catch (error: Exception) {
                 runOnUiThread { carEditorStatus.text = error.message ?: "Could not read camTweaks.dat." }
             }
-        }.start()
+        }
     }
 
     private fun openCamTweaksFile(uri: Uri) {
         carEditorStatus.text = "Reading camera tweak data…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 val input = contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open the selected camera tweak file.")
                 val bytes = input.use { it.readBytes() }
-                runOnUiThread { renderCamTweaksEditor(name, bytes) }
+                runOnUiThread { renderCamTweaksEditor(name, bytes, sourceEntry = null) }
             } catch (error: Exception) {
                 runOnUiThread { carEditorStatus.text = error.message ?: "Could not open camTweaks.dat." }
             }
-        }.start()
+        }
     }
 
-    private fun renderCamTweaksEditor(name: String, bytes: ByteArray) {
+    private fun renderCamTweaksEditor(name: String, bytes: ByteArray, sourceEntry: GameDataFile? = null) {
         try {
             val decoded = CamTweaksV5.parse(bytes)
             carEditorStatus.text = "Loaded $name · ${decoded.modes.size} camera modes · ${decoded.transforms.size} car transforms"
@@ -5251,13 +6599,14 @@ class MainActivity : Activity() {
             currentCamTweaksWorking = bytes.copyOf()
             currentCamTweaksDecoded = decoded
             currentCamTweaksName = name
+            currentCamTweaksEntry = sourceEntry
             selectedCamTweaksTransformOffset = null
             camTweaksInputs.clear()
             camTweaksStatus = text("", 10, UiPalette.textMuted)
             camTweaksFieldsContainer = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            camTweaksSaveButton = compactActionButton("Export mode edits") {
+            camTweaksSaveButton = compactActionButton(if (sourceEntry != null) "Save changes to depot" else "Export mode edits") {
                 saveCamTweaksFile()
             }
 
@@ -5722,6 +7071,39 @@ class MainActivity : Activity() {
             }
             buffer.putFloat(offset, value)
         }
+        val indexedSource = currentCamTweaksEntry
+        if (indexedSource != null) {
+            camTweaksSaveButton.isEnabled = false
+            camTweaksStatus.text = "Saving camTweaks.dat to the indexed RR3 depot…"
+            Rr3BackgroundExecutor.execute {
+                try {
+                    writeIndexedDepotFilesAtomically(
+                        listOf(indexedSource to edited),
+                        "Camera Tweaks",
+                        camTweaksInputs.keys.map { "offset:$it" },
+                        currentCamTweaksOriginal?.let {
+                            mapOf(
+                                indexedSource.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) to
+                                    Rr3EditorLogic.sha256(it)
+                            )
+                        } ?: emptyMap()
+                    )
+                    runOnUiThread {
+                        currentCamTweaksOriginal = edited.copyOf()
+                        currentCamTweaksWorking = edited.copyOf()
+                        camTweaksSaveButton.isEnabled = true
+                        camTweaksStatus.text =
+                            "Saved and verified ${indexedSource.relativePath} directly in the RR3 depot. Car transforms and trailing bytes were retained."
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread {
+                        camTweaksSaveButton.isEnabled = true
+                        camTweaksStatus.text = error.message ?: "Could not save camTweaks.dat to the depot."
+                    }
+                }
+            }
+            return
+        }
         runCatching {
             Rr3WorkshopStore.recordRevision(
                 this, "Camera Tweaks", currentCamTweaksName,
@@ -5747,9 +7129,542 @@ class MainActivity : Activity() {
         }
         startActivityForResult(intent, requestTrackInspectorInput)
     }
+    private fun renderCareerIndexedChoices() {
+        if (!::careerIndexedFilesContainer.isInitialized) return
+        careerIndexedFilesContainer.removeAllViews()
+        val entries = indexedGameFiles.filter {
+            it.name.equals("events.dat", ignoreCase = true) ||
+                it.name.equals("events.dat.nct", ignoreCase = true)
+        }.sortedBy { it.relativePath.lowercase(Locale.ROOT) }
+        val listExpanded = preferences.getBoolean("career_indexed_files_expanded", true)
+        careerIndexedFilesContainer.addView(
+            sectionToggleRow("INDEXED CAREER FILES", "${entries.size}", listExpanded) {
+                preferences.edit().putBoolean("career_indexed_files_expanded", !listExpanded).apply()
+                renderCareerIndexedChoices()
+            },
+            matchWrap(bottom = 3)
+        )
+        if (!listExpanded) return
+        if (entries.isEmpty()) {
+            careerIndexedFilesContainer.addView(
+                text("No indexed events.dat file was found. Load a custom career file or re-index the depot.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+        for (entry in entries) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                background = rounded(UiPalette.surface, dp(10).toFloat())
+            }
+            careerIndexedFilesContainer.addView(item, matchWrap(bottom = 6))
+            item.addView(text(entry.name, 12, UiPalette.text, bold = true), matchWrap())
+            item.addView(text(entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(
+                actionButton("Edit") {
+                    preferences.edit().putBoolean("career_indexed_files_expanded", false).apply()
+                    renderCareerIndexedChoices()
+                    editGameDataFile(entry)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            item.addView(actions, matchWrap(top = 7))
+        }
+    }
+
+
+    private fun logRr3(component: String, message: String, error: Throwable? = null) {
+        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT).format(Date())
+        val line = buildString {
+            append(timestamp).append(" [").append(component).append("] ").append(message)
+            if (error != null) append(" | ").append(error.javaClass.simpleName).append(": ")
+                .append(error.message ?: "(no message)")
+            append('\n')
+        }
+        val snapshot: ByteArray
+        val relativePath: String
+        synchronized(rr3LogLock) {
+            rr3LogBuffer.append(line)
+            if (rr3LogBuffer.length > 256 * 1024) {
+                rr3LogBuffer.delete(0, rr3LogBuffer.length - 256 * 1024)
+            }
+            if (rr3LogRelativePath == null) {
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
+                rr3LogRelativePath = ".rr3tool/logs/rr3tool-$stamp.log"
+            }
+            relativePath = rr3LogRelativePath!!
+            snapshot = rr3LogBuffer.toString().toByteArray(Charsets.UTF_8)
+        }
+        val depotPath = preferences.getString("game_data_root_dir", null) ?: return
+        val backend = preferences.getString("game_data_backend", "root") ?: "root"
+        runCatching {
+            rr3LogExecutor.execute {
+                runCatching { persistRr3LogSnapshot(depotPath, backend, relativePath, snapshot) }
+                    .onFailure { android.util.Log.w("RR3ToolDiagnostics", "Could not write diagnostics into the RR3 game folder", it) }
+            }
+        }.onFailure { android.util.Log.w("RR3ToolDiagnostics", "Diagnostics queue unavailable", it) }
+    }
+
+    private fun persistRr3LogSnapshot(
+        depotPath: String,
+        backend: String,
+        relativePath: String,
+        snapshot: ByteArray
+    ) {
+        val staged = newCacheFile("rr3-diagnostics", ".log")
+        try {
+            staged.writeBytes(snapshot)
+            when (backend) {
+                "saf" -> GameDataBrowser.writeFileFromFile(
+                    contentResolver, Uri.parse(depotPath), relativePath, staged, createOnly = false
+                )
+                "shizuku" -> {
+                    val service = shizukuStorageService
+                        ?: throw IllegalStateException("Shizuku is not connected; the diagnostics log could not be written.")
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    val failure = AtomicReference<Exception?>(null)
+                    val writer = Thread {
+                        try {
+                            service.writeFile(depotPath, relativePath, pipe[0], false)
+                        } catch (exception: Exception) {
+                            failure.set(exception)
+                            runCatching { pipe[0].close() }
+                        }
+                    }
+                    writer.start()
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { destination ->
+                            FileInputStream(staged).use { it.copyTo(destination, 64 * 1024) }
+                            destination.flush()
+                        }
+                    } catch (exception: Exception) {
+                        runCatching { pipe[1].close() }
+                        throw exception
+                    }
+                    writer.join()
+                    failure.get()?.let { throw it }
+                }
+                else -> {
+                    val root = File(depotPath).canonicalFile
+                    val target = File(root, relativePath).canonicalFile
+                    val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+                    if (!target.path.startsWith(prefix)) {
+                        throw SecurityException("Diagnostics path escaped the configured RR3 depot.")
+                    }
+                    val parent = target.parentFile ?: throw IllegalStateException("Diagnostics folder has no parent.")
+                    runRootCommand("mkdir -p -- ${shellQuote(parent.path)}")
+                    copyToRootPath(staged, target.path)
+                }
+            }
+        } finally {
+            staged.delete()
+        }
+    }
+
+    private fun hydrateTrackMetadataCache(entries: List<GameDataFile>) {
+        if (trackMetadataCacheHydrated) return
+        trackMetadataCacheHydrated = true
+        val stored = preferences.getString("rr3_track_metadata_cache_v1", null) ?: return
+        val cache = runCatching { JSONObject(stored) }.getOrNull() ?: return
+        if (cache.optString("_depot") != preferences.getString("game_data_root_dir", null).orEmpty()) return
+        for (entry in entries) {
+            if (entry.sizeBytes < 0L) continue
+            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            val cached = cache.optJSONObject(key) ?: continue
+            if (cached.optLong("sizeBytes", Long.MIN_VALUE) != entry.sizeBytes) continue
+            val info = cached.optJSONObject("info") ?: continue
+            indexedTrackInfoCache[key] = JSONObject(info.toString())
+            if (info.optBoolean("ok")) {
+                info.optString("name").takeIf { it.isNotBlank() }?.let { indexedTrackNameCache[key] = it }
+            }
+        }
+    }
+
+    private fun persistTrackMetadataCache(entries: List<GameDataFile>) {
+        val sizes = entries.associate {
+            it.relativePath.replace('\\', '/').lowercase(Locale.ROOT) to it.sizeBytes
+        }
+        val output = JSONObject().put("_depot", preferences.getString("game_data_root_dir", null).orEmpty())
+        indexedTrackInfoCache.entries.toList().takeLast(700).forEach { (key, info) ->
+            val size = sizes[key] ?: return@forEach
+            if (size < 0L) return@forEach
+            output.put(key, JSONObject().put("sizeBytes", size).put("info", info))
+        }
+        preferences.edit().putString("rr3_track_metadata_cache_v1", output.toString()).apply()
+    }
+
+    private fun renderTrackIndexedChoices() {
+        if (!::trackIndexedFilesContainer.isInitialized) return
+        trackIndexedFilesContainer.removeAllViews()
+        val allEntries = indexedGameFiles.filter { entry ->
+            val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            (path.startsWith("tracks/data/") || path.startsWith("track/data/")) && path.endsWith(".bin.nct")
+        }
+        hydrateTrackMetadataCache(allEntries)
+        val pending = allEntries.filter { entry ->
+            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            key !in indexedTrackInfoCache && trackNameLoadsInProgress.add(key)
+        }
+        if (pending.isNotEmpty()) {
+            logRr3("tracks", "Started resolving ${pending.size} uncached track records")
+            Thread({
+                val startedAt = System.nanoTime()
+                val pool = Executors.newFixedThreadPool(minOf(4, pending.size))
+                try {
+                    val tasks = pending.map { entry ->
+                        pool.submit(java.util.concurrent.Callable {
+                            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                            val fileStarted = System.nanoTime()
+                            val info = runCatching {
+                                JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
+                            }.getOrElse { error ->
+                                logRr3("tracks", "Failed to inspect ${entry.relativePath}", error)
+                                JSONObject().put("ok", false)
+                            }
+                            Triple(key, info, (System.nanoTime() - fileStarted) / 1_000_000L)
+                        })
+                    }
+                    val inspected = tasks.mapNotNull { task ->
+                        runCatching { task.get() }.getOrNull()
+                    }
+                    runOnUiThread {
+                        pending.forEach { entry ->
+                            trackNameLoadsInProgress.remove(entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT))
+                        }
+                        inspected.forEach { (key, info, _) ->
+                            indexedTrackInfoCache[key] = info
+                            if (info.optBoolean("ok")) {
+                                info.optString("name").takeIf { it.isNotBlank() }?.let { indexedTrackNameCache[key] = it }
+                            }
+                        }
+                        persistTrackMetadataCache(allEntries)
+                        logRr3("tracks", "Resolved ${inspected.count { it.second.optBoolean("ok") }} of ${pending.size} records in ${(System.nanoTime() - startedAt) / 1_000_000L} ms using up to four workers")
+                        renderTrackIndexedChoices()
+                    }
+                } finally {
+                    pool.shutdown()
+                }
+            }, "rr3-track-metadata").start()
+        }
+        val query = if (::trackIndexedSearch.isInitialized) trackIndexedSearch.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty() else ""
+        data class TrackRecord(
+            val entry: GameDataFile, val baseName: String, val time: String,
+            val layout: String, val displayName: String, val sortTime: Int
+        )
+        val records = allEntries.map { entry ->
+            val key = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            val info = indexedTrackInfoCache[key]?.takeIf { it.optBoolean("ok") }
+            val rawName = info?.optString("name").orEmpty().ifBlank { indexedTrackNameCache[key].orEmpty() }
+            val folder = info?.optString("folder").orEmpty()
+            val time = info?.optString("time").orEmpty().trim()
+            val layout = info?.optString("layout").orEmpty().trim()
+            val base = Rr3EditorLogic.trackBaseName(rawName, folder, time)
+                .ifBlank { entry.name.substringBeforeLast('.').replace('_', ' ') }
+            TrackRecord(entry, base, time, layout, rawName.ifBlank { base }, Rr3EditorLogic.trackTimeSortOrder(time))
+        }
+        val filtered = records.filter { item ->
+            Rr3EditorLogic.matchesTextQuery(
+                listOf(item.baseName, item.displayName, item.time, item.layout, item.entry.name, item.entry.relativePath), query
+            )
+        }
+        val listExpanded = preferences.getBoolean("track_indexed_files_expanded", true)
+        trackIndexedFilesContainer.addView(
+            sectionToggleRow(
+                "INDEXED TRACKS",
+                "${filtered.size}" + if (query.isNotEmpty()) " / ${allEntries.size}" else "",
+                listExpanded
+            ) {
+                preferences.edit().putBoolean("track_indexed_files_expanded", !listExpanded).apply()
+                renderTrackIndexedChoices()
+            },
+            matchWrap(bottom = 3)
+        )
+        if (!listExpanded) return
+        if (allEntries.isEmpty()) {
+            trackIndexedFilesContainer.addView(text("No indexed track data files were found. Load a custom track file or re-index the depot.", 11, UiPalette.textSubtle), matchWrap())
+            return
+        }
+        if (pending.isNotEmpty()) {
+            trackIndexedFilesContainer.addView(text("Resolving in-game track names and variants…", 11, UiPalette.textSubtle), matchWrap(bottom = 6))
+        }
+        if (filtered.isEmpty()) {
+            trackIndexedFilesContainer.addView(text("No tracks match this search.", 11, UiPalette.textSubtle), matchWrap())
+            return
+        }
+        fun renderTrackItem(item: TrackRecord, includeLayout: Boolean) {
+            val title = Rr3EditorLogic.formatTrackVariantName(item.baseName, item.time, item.layout, includeLayout)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = rounded(UiPalette.surface, dp(9).toFloat())
+            }
+            trackIndexedFilesContainer.addView(row, matchWrap(bottom = 5))
+            row.addView(text(title, 12, UiPalette.text, bold = true), matchWrap())
+            row.addView(text(item.entry.relativePath, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            row.addView(compactActionButton("Inspect track") { inspectTrackGameFile(item.entry) }, matchWrap(top = 5))
+        }
+        filtered.groupBy { it.baseName.lowercase(Locale.ROOT) }.toSortedMap().values.forEach { group ->
+            val sorted = group.sortedWith(
+                compareBy<TrackRecord>({ it.sortTime }, { it.time.lowercase(Locale.ROOT) },
+                    { it.layout.lowercase(Locale.ROOT) }, { it.entry.relativePath.lowercase(Locale.ROOT) })
+            )
+            if (sorted.size == 1) {
+                renderTrackItem(sorted.first(), includeLayout = false)
+            } else {
+                val baseName = sorted.first().baseName
+                val preferenceKey = "track_group_expanded_${baseName.lowercase(Locale.ROOT).hashCode()}"
+                val expanded = preferences.getBoolean(preferenceKey, false)
+                trackIndexedFilesContainer.addView(
+                    sectionToggleRow(baseName, "${sorted.size} variants", expanded) {
+                        preferences.edit().putBoolean(preferenceKey, !expanded).apply()
+                        renderTrackIndexedChoices()
+                    },
+                    matchWrap(top = 4, bottom = 3)
+                )
+                if (expanded) sorted.forEach { item ->
+                    val sameTimeCount = sorted.count { it.time.equals(item.time, true) }
+                    renderTrackItem(item, includeLayout = sameTimeCount > 1)
+                }
+            }
+        }
+    }
+
+    private fun stageNativeAssetWorkspace(
+        prefix: String, includeCareer: Boolean, includeTrackData: Boolean,
+        extraPaths: Set<String> = emptySet()
+    ): Pair<File, Array<String>> {
+        val entries = indexedGameFiles.toList()
+        fun path(entry: GameDataFile) = entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+        val paths = entries.map { it.relativePath.replace('\\', '/').trimStart('/') }.distinct().toTypedArray()
+        val selected = entries.filter { entry ->
+            val p = path(entry)
+            val root = !p.contains('/')
+            (p == "gametext.txt") ||
+                (root && p.startsWith("text_") && p.endsWith(".txt")) ||
+                p == "asset_list_base.txtcache.txt" ||
+                ((includeCareer || includeTrackData) && p.endsWith("data/events.dat.nct")) ||
+                (includeTrackData && p.startsWith("tracks/data/") && p.endsWith(".bin.nct")) ||
+                extraPaths.any { it.equals(entry.relativePath.replace('\\', '/'), true) }
+        }
+        val required = mutableListOf("gametext.txt", "text_en.txt", "asset_list_base.txtcache.txt")
+        if (includeCareer || includeTrackData) required += "data/events.dat.nct"
+        required.forEach { wanted ->
+            if (selected.none { path(it) == wanted }) throw IllegalStateException("The indexed depot is missing $wanted. Re-index first.")
+        }
+        if (includeTrackData && selected.none { path(it).endsWith("data/ttk.dat.nct") })
+            throw IllegalStateException("The indexed depot is missing tracks/data/ttk.dat.nct. Re-index before adding tracks.")
+        if (extraPaths.any { wanted -> selected.none { it.relativePath.equals(wanted, true) } })
+            throw IllegalStateException("The selected indexed track file is no longer available. Re-index.")
+        val root = newCacheFile(prefix)
+        root.deleteRecursively()
+        if (!root.mkdirs()) throw IllegalStateException("Could not create a temporary RR3 native workspace.")
+        try {
+            selected.forEach { copyGameFileToFile(it, File(root, it.relativePath.replace('/', File.separatorChar))) }
+        } catch (error: Exception) { root.deleteRecursively(); throw error }
+        return root to paths
+    }
+
+    private fun showTrackRenameDialog(entry: GameDataFile, payload: JSONObject) {
+        val oldName = payload.optString("name")
+        val input = editBox("In-game track name", oldName, numeric = false)
+        val dialog = AlertDialog.Builder(this).setTitle("Edit in-game track name")
+            .setMessage("This updates the track record and its linked RR3 English game-text entry. The track ID and layout stay unchanged.")
+            .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = input.text.toString().trim()
+                if (name.isBlank()) { trackInspectorStatus.text = "Enter the name that should appear in the game."; return@setOnClickListener }
+                if (name == oldName) { dialog.dismiss(); return@setOnClickListener }
+                dialog.dismiss(); renameIndexedTrack(entry, name)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun renameIndexedTrack(entry: GameDataFile, newName: String) {
+        trackInspectorStatus.text = "Preparing track name and localized game-text files…"
+        Rr3BackgroundExecutor.execute {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-track-rename-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-track-rename-assets", false, false,
+                    setOf(entry.relativePath.replace('\\', '/')))
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
+                val result = JSONObject(NativeBridge.nativeRenameRr3TrackPackage(
+                    workspaceDir.absolutePath, staged.second, entry.relativePath.replace('\\', '/'),
+                    newName, output.absolutePath))
+                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not rename the track."))
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(output, "Track Name Editor", expected)
+                runOnUiThread {
+                    indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)] = newName
+                    trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
+                    indexedGameFiles.firstOrNull { it.relativePath.equals(entry.relativePath, true) }?.let { inspectTrackGameFile(it) }
+                }
+            } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not rename the track." } }
+            finally { workspace?.deleteRecursively(); output.deleteRecursively() }
+        }
+    }
+
+    private fun <T> showSearchableChoiceDialog(
+        title: String,
+        queryHint: String,
+        choices: List<T>,
+        displayLabel: (T) -> String,
+        searchFields: (T) -> List<String>,
+        onSelected: (T) -> Unit
+    ) {
+        if (choices.isEmpty()) return
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        val search = editBox(queryHint, "", numeric = false)
+        val list = ListView(this)
+        body.addView(search, matchWrap(bottom = 7))
+        body.addView(list, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(380)
+        ))
+        var filtered = choices
+        val adapter = ArrayAdapter(
+            this, android.R.layout.simple_list_item_1,
+            filtered.map(displayLabel).toMutableList()
+        )
+        list.adapter = adapter
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setView(body).setNegativeButton("Cancel", null).create()
+        list.setOnItemClickListener { _, _, position, _ ->
+            val selected = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            onSelected(selected)
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                filtered = choices.filter {
+                    Rr3EditorLogic.matchesTextQuery(searchFields(it), s?.toString().orEmpty())
+                }
+                adapter.clear()
+                adapter.addAll(filtered.map(displayLabel))
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    private fun showAddTrackDialog() {
+        val files = indexedGameFiles.filter {
+            val p = it.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+            p.startsWith("tracks/data/") && p.endsWith(".bin.nct") && !p.endsWith("ttk.dat.nct")
+        }
+        if (files.isEmpty()) { trackInspectorStatus.text = "No indexed track records were found. Index the RR3 depot first."; return }
+        trackInspectorStatus.text = "Reading donor track names…"
+        Rr3BackgroundExecutor.execute {
+            data class Donor(val entry: GameDataFile, val data: JSONObject)
+            val donors = files.mapNotNull { entry ->
+                runCatching {
+                    val data = JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(entry)))
+                    if (data.optBoolean("ok") && data.optString("id").isNotBlank()) Donor(entry, data) else null
+                }.getOrNull()
+            }.distinctBy { it.data.optString("id") }.sortedBy { it.data.optString("name").lowercase(Locale.ROOT) }
+            runOnUiThread {
+                if (donors.isEmpty()) { trackInspectorStatus.text = "No supported track donor records could be read."; return@runOnUiThread }
+                var chosen: Donor? = null
+                val donorLabel = text("No donor selected", 11, UiPalette.textMuted)
+                val name = editBox("New in-game track name", "", numeric = false)
+                val location = editBox("Location (optional)", "", numeric = false)
+                val country = editBox("Country (optional)", "", numeric = false)
+                val time = editBox("Time of day (optional)", "", numeric = false)
+                val body = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(4))
+                    addView(text("Choose a donor. RR3 reuses its track model/layout while creating a new track ID and localized name.", 12, UiPalette.textMuted), matchWrap(bottom = 8))
+                    addView(actionButton("Choose donor track") {
+                        showSearchableChoiceDialog(
+                            "Choose donor track",
+                            "Search in-game name, ID, folder or file",
+                            donors,
+                            { "${it.data.optString("name")} · ID ${it.data.optString("id")}" },
+                            {
+                                listOf(
+                                    it.data.optString("name"), it.data.optString("id"),
+                                    it.data.optString("folder"), it.entry.relativePath
+                                )
+                            }
+                        ) { selected ->
+                            chosen = selected
+                            donorLabel.text = "${selected.data.optString("name")} · ID ${selected.data.optString("id")}"
+                            if (location.text.isNullOrBlank()) location.setText(selected.data.optString("folder"))
+                            if (country.text.isNullOrBlank()) country.setText(selected.data.optString("country"))
+                            if (time.text.isNullOrBlank()) time.setText(selected.data.optString("time"))
+                        }
+                    }, matchWrap(bottom = 4))
+                    addView(donorLabel, matchWrap(bottom = 8)); addView(name, matchWrap(bottom = 7))
+                    addView(location, matchWrap(bottom = 7)); addView(country, matchWrap(bottom = 7)); addView(time, matchWrap())
+                }
+                val dialog = AlertDialog.Builder(this@MainActivity).setTitle("Add a track")
+                    .setView(ScrollView(this@MainActivity).apply { addView(body) })
+                    .setNegativeButton("Cancel", null).setPositiveButton("Create track", null).create()
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val donor = chosen
+                        val title = name.text.toString().trim()
+                        if (donor == null) { trackInspectorStatus.text = "Choose a donor track first."; return@setOnClickListener }
+                        if (title.isBlank()) { trackInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
+                        dialog.dismiss()
+                        buildAndInstallTrack(donor.entry, donor.data.optString("name"), title,
+                            location.text.toString().trim(), country.text.toString().trim(), time.text.toString().trim())
+                    }
+                }
+                dialog.show()
+            }
+        }
+    }
+
+    private fun buildAndInstallTrack(
+        donor: GameDataFile, donorName: String, newName: String,
+        location: String, country: String, timeLabel: String
+    ) {
+        trackInspectorStatus.text = "Building the new track record, career references and localized name…"
+        Rr3BackgroundExecutor.execute {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-track-add-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-track-add-assets", true, true)
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
+                val result = JSONObject(NativeBridge.nativeBuildRr3TrackPackage(
+                    workspaceDir.absolutePath, staged.second, donorName, newName, location, country, timeLabel, output.absolutePath))
+                if (!result.optBoolean("ok")) throw IllegalStateException(result.optString("error", "Could not create the RR3 track."))
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(output, "Track Creator", expected)
+                runOnUiThread {
+                    trackInspectorStatus.text = result.optString("report") + "\nVerified ${written.size} depot file(s)."
+                    renderTrackIndexedChoices()
+                    val created = written.firstOrNull {
+                        it.startsWith("Tracks/data/", true) && it.endsWith(".bin.nct", true) && !it.endsWith("ttk.dat.nct", true)
+                    }?.let { path -> indexedGameFiles.firstOrNull { it.relativePath.equals(path, true) } }
+                    if (created != null) inspectTrackGameFile(created)
+                }
+            } catch (e: Exception) { runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not create the RR3 track." } }
+            finally { workspace?.deleteRecursively(); output.deleteRecursively() }
+        }
+    }
+
     private fun inspectTrackGameFile(entry: GameDataFile) {
+        preferences.edit().putBoolean("track_indexed_files_expanded", false).apply()
+        renderTrackIndexedChoices()
         trackInspectorStatus.text = "Reading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = readGameFile(entry)
                 val payload = JSONObject(NativeBridge.nativeInspectRr3Track(bytes))
@@ -5757,7 +7672,9 @@ class MainActivity : Activity() {
                     throw IllegalStateException(payload.optString("error", "Could not parse this track file."))
                 }
                 runOnUiThread {
-                    renderTrackDetails(entry.name, bytes.size, payload)
+                    val displayName = payload.optString("name")
+                    if (displayName.isNotBlank()) indexedTrackNameCache[entry.relativePath.lowercase(Locale.ROOT)] = displayName
+                    renderTrackDetails(entry.name, bytes.size, payload, entry)
                     trackInspectorStatus.text = "Inspected ${entry.relativePath} (${bytes.size} bytes)."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "track")
                     selectTabFromView("Track Inspector")
@@ -5766,11 +7683,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not inspect this track file." }
             }
-        }.start()
+        }
     }
     private fun openTrackInspectorFile(uri: Uri) {
         trackInspectorStatus.text = "Reading track data file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 recordRecentFile(name, uri.toString(), "track")
@@ -5785,17 +7702,23 @@ class MainActivity : Activity() {
                     throw IllegalStateException(payload.optString("error", "Could not parse this track file."))
                 }
                 runOnUiThread {
-                    renderTrackDetails(name, bytes.size, payload)
+                    renderTrackDetails(name, bytes.size, payload, null)
                     trackInspectorStatus.text = "Inspected $name (${bytes.size} bytes)."
                     openToolFullScreen("Track Inspector · $name", trackInspectorStatus, trackDetailsContainer)
                 }
             } catch (e: Exception) {
                 runOnUiThread { trackInspectorStatus.text = e.message ?: "Could not inspect this track file." }
             }
-        }.start()
+        }
     }
-    private fun renderTrackDetails(name: String, size: Int, payload: JSONObject) {
+    private fun renderTrackDetails(name: String, size: Int, payload: JSONObject, sourceEntry: GameDataFile? = null) {
         trackDetailsContainer.removeAllViews()
+        if (sourceEntry != null) {
+            trackDetailsContainer.addView(
+                actionButton("Rename in-game track name") { showTrackRenameDialog(sourceEntry, payload) },
+                matchWrap(bottom = 9)
+            )
+        }
         val trackIdPresent = payload.has("id") && !payload.isNull("id")
         val trackId = payload.optString("id", "")
         if (trackIdPresent) {
@@ -5856,7 +7779,40 @@ class MainActivity : Activity() {
             )
             return
         }
-        val groups = rr3IndexedCars.groupBy { it.brand.ifBlank { "Other" } }
+        val query = if (::carEditorVehicleSearch.isInitialized) {
+            carEditorVehicleSearch.text?.toString()?.trim().orEmpty()
+        } else ""
+        val visibleCars = rr3IndexedCars.filter { car ->
+            Rr3EditorLogic.matchesVehicleQuery(
+                VehicleDonorSortKey(
+                    car, car.brand, car.displayName,
+                    car.modelFolder + " " + car.dataFolder + " " + car.id
+                ),
+                query
+            )
+        }
+        val listExpanded = preferences.getBoolean("car_editor_vehicle_list_expanded", true)
+        carEditorIndexedCarsContainer.addView(
+            sectionToggleRow(
+                "ALL VEHICLES",
+                if (query.isNotBlank()) "${visibleCars.size} / ${rr3IndexedCars.size}" else "${visibleCars.size} cars",
+                listExpanded
+            ) {
+                preferences.edit().putBoolean("car_editor_vehicle_list_expanded", !listExpanded).apply()
+                renderCarEditorIndexedChoices()
+            },
+            matchWrap(bottom = 3)
+        )
+        if (!listExpanded) return
+        if (visibleCars.isEmpty()) {
+            carEditorIndexedCarsContainer.addView(
+                text("No cars match this search. Clear the filter to see the complete catalogue.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+
+        val groups = visibleCars.groupBy { it.brand.ifBlank { "Other" } }
             .toSortedMap(compareBy<String> { it.lowercase(Locale.ROOT) })
         for ((brand, cars) in groups) {
             val expanded = brand in expandedCarEditorBrands
@@ -5898,7 +7854,11 @@ class MainActivity : Activity() {
                     if (entry != null) {
                         isClickable = true
                         isFocusable = true
-                        setOnClickListener { inspectCarGameFile(entry) }
+                        setOnClickListener {
+                            preferences.edit().putBoolean("car_editor_vehicle_list_expanded", false).apply()
+                            renderCarEditorIndexedChoices()
+                            inspectCarGameFile(entry)
+                        }
                     }
                 }
                 row.addView(details, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -5951,7 +7911,7 @@ class MainActivity : Activity() {
             "asset_list_base.txtCache.txt"
         )
         carEditorStatus.text = "Preparing safe removal of " + car.displayName + "…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 fun normalPath(entry: GameDataFile) =
                     entry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
@@ -6005,7 +7965,7 @@ class MainActivity : Activity() {
                             val pipe = ParcelFileDescriptor.createPipe()
                             val failure = AtomicReference<Exception?>(null)
                             val writer = Thread {
-                                try { service.writeFile(depotPath, entry.relativePath, pipe[0]) }
+                                try { service.writeFile(depotPath, entry.relativePath, pipe[0], false) }
                                 catch (error: Exception) {
                                     failure.set(error)
                                     runCatching { pipe[0].close() }
@@ -6116,7 +8076,7 @@ class MainActivity : Activity() {
                         (error.message ?: "unknown error")
                 }
             }
-        }.start()
+        }
     }
 
 
@@ -6136,13 +8096,89 @@ class MainActivity : Activity() {
     }
 
     private fun showNewCarCreatorDialog() {
-        val candidates = indexedGameFiles.filter {
+        val candidateFiles = indexedGameFiles.filter {
             it.relativePath.replace('\\', '/').lowercase().matches(Regex("""vehicles/data/\d+_.+\.bin\.nct"""))
         }
-        if (candidates.isEmpty()) {
+        val mappedCandidates = candidateFiles.mapNotNull { entry ->
+            val leaf = entry.relativePath.substringAfterLast('/')
+            val donorId = leaf.substringBefore('_').toIntOrNull() ?: return@mapNotNull null
+            val donorDataFolder = leaf.substringAfter('_').substringBefore(".bin.nct")
+            val catalogueCar = rr3IndexedCars.firstOrNull {
+                it.id == donorId && it.dataFolder.equals(donorDataFolder, ignoreCase = true)
+            } ?: return@mapNotNull null
+            entry to catalogueCar
+        }
+        val sortedCandidates = Rr3EditorLogic.sortVehicleDonors(
+            mappedCandidates.map { (entry, car) ->
+                VehicleDonorSortKey(entry to car, car.brand, car.displayName, entry.relativePath)
+            }
+        ).map { it.value }
+        if (sortedCandidates.isEmpty()) {
             carEditorStatus.text = "Index the RR3 .depot folder first. The new-car creator needs the vehicle registry and donor assets."
             return
         }
+        fun showDonorPicker(
+            title: String,
+            onSelected: (Pair<GameDataFile, Rr3IndexedCar>) -> Unit
+        ) {
+            val body = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+            }
+            val search = editBox("Filter brand, year, vehicle or folder", "", numeric = false)
+            val list = ListView(this)
+            body.addView(search, matchWrap(bottom = 7))
+            body.addView(list, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(380)
+            ))
+            fun labelOf(choice: Pair<GameDataFile, Rr3IndexedCar>): String {
+                val car = choice.second
+                val year = Rr3EditorLogic.vehicleYear(car.displayName)?.toString() ?: "Year unknown"
+                return listOf(car.brand.ifBlank { "Other" }, year, car.displayName, car.modelFolder)
+                    .filter { it.isNotBlank() }.joinToString("  ·  ")
+            }
+            var filtered = sortedCandidates
+            val adapter = ArrayAdapter(
+                this, android.R.layout.simple_list_item_1,
+                filtered.map(::labelOf).toMutableList()
+            )
+            list.adapter = adapter
+            val dialog = AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(body)
+                .setNegativeButton("Cancel", null)
+                .create()
+            list.setOnItemClickListener { _, _, position, _ ->
+                val choice = filtered.getOrNull(position) ?: return@setOnItemClickListener
+                dialog.dismiss()
+                onSelected(choice)
+            }
+            search.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    val term = s?.toString().orEmpty()
+                    filtered = sortedCandidates.filter { choice ->
+                        Rr3EditorLogic.matchesVehicleQuery(
+                            VehicleDonorSortKey(
+                                choice, choice.second.brand, choice.second.displayName,
+                                choice.first.relativePath + " " + choice.second.modelFolder
+                            ),
+                            term
+                        )
+                    }
+                    adapter.clear()
+                    adapter.addAll(filtered.map(::labelOf))
+                    adapter.notifyDataSetChanged()
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            dialog.show()
+            dialog.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         var donorEntry: GameDataFile? = null
         var donorModelFolder: String? = null
         val folderInput = EditText(this).apply { setSingleLine(true); setText("2026_new_car"); hint = "2026_make_model" }
@@ -6155,36 +8191,31 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(8), dp(18), dp(4))
             addView(text("A donor supplies the base data, vehicle assets, liveries and supporting records. The new car receives its own registry entry.", 12, 0xFF9BAFC5.toInt()), matchWrap(bottom = 10))
             addView(actionButton("Choose donor vehicle") {
-                AlertDialog.Builder(this@MainActivity).setTitle("Choose donor vehicle")
-                    .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
-                        val selected = candidates[which]
-                        val donorId = selected.name.substringBefore('_').toIntOrNull()
-                        val donorDataFolder = selected.name.substringAfter('_').substringBefore(".bin.nct")
-                        val catalogueCar = rr3IndexedCars.firstOrNull {
-                            it.id == donorId && it.dataFolder.equals(donorDataFolder, ignoreCase = true)
+                showDonorPicker("Choose donor vehicle") { choice ->
+                    val selected = choice.first
+                    val catalogueCar = choice.second
+                    if (catalogueCar.modelFolder.isBlank()) {
+                        donorEntry = null
+                        donorModelFolder = null
+                        donorLabel.text = "Could not map this donor to its vehicle model folder"
+                        carEditorStatus.text = "The selected donor has no model-folder mapping in the RR3 car catalogue. Re-index the depot and choose another donor."
+                    } else {
+                        donorEntry = selected
+                        donorModelFolder = catalogueCar.modelFolder
+                        donorLabel.text = selected.relativePath + "\nAsset folder: vehicles/${catalogueCar.modelFolder}/"
+                        val guessedFolder = catalogueCar.modelFolder
+                        if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
+                        Rr3BackgroundExecutor.execute {
+                            val donorKey = runCatching { readCarIdentity(selected).second }.getOrDefault("")
+                            runOnUiThread {
+                                makeInput.setText(catalogueCar.brand.takeIf {
+                                    it.isNotBlank() && !it.equals("Other", true)
+                                } ?: "")
+                                makeKeyInput.setText(donorKey)
+                            }
                         }
-                        if (catalogueCar == null || catalogueCar.modelFolder.isBlank()) {
-                            donorEntry = null
-                            donorModelFolder = null
-                            donorLabel.text = "Could not map this donor to its vehicle model folder"
-                            carEditorStatus.text = "The selected donor has no model-folder mapping in the RR3 car catalogue. Re-index the depot and choose another donor."
-                        } else {
-                            donorEntry = selected
-                            donorModelFolder = catalogueCar.modelFolder
-                            donorLabel.text = selected.relativePath + "\nAsset folder: vehicles/${catalogueCar.modelFolder}/"
-                            val guessedFolder = catalogueCar.modelFolder
-                            if (folderInput.text.toString() == "2026_new_car") folderInput.setText("2026_${guessedFolder}_new")
-                            Thread {
-                                try {
-                                    val identity = readCarIdentity(selected)
-                                    runOnUiThread {
-                                        if (makeInput.text.isNullOrBlank()) makeInput.setText(identity.first)
-                                        if (makeKeyInput.text.isNullOrBlank()) makeKeyInput.setText(identity.second)
-                                    }
-                                } catch (_: Exception) {}
-                            }.start()
-                        }
-                    }.setNegativeButton("Cancel", null).show()
+                    }
+                }
             }, matchWrap(bottom = 5))
             addView(donorLabel, matchWrap(bottom = 10))
             addView(text("New vehicle folder", 11, 0xFF8FA4BA.toInt(), bold = true), matchWrap(bottom = 3))
@@ -6197,17 +8228,22 @@ class MainActivity : Activity() {
                 makeInput.requestFocus()
             }, matchWrap(bottom = 5))
             addView(actionButton("Select an existing brand") {
-                AlertDialog.Builder(this@MainActivity).setTitle("Choose a vehicle whose brand to reuse")
-                    .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
-                        Thread {
-                            try {
-                                val identity = readCarIdentity(candidates[which])
-                                runOnUiThread { makeInput.setText(identity.first); makeKeyInput.setText(identity.second) }
-                            } catch (e: Exception) {
-                                runOnUiThread { carEditorStatus.text = e.message ?: "Could not read the selected brand." }
+                showDonorPicker("Choose a vehicle whose brand to reuse") { choice ->
+                    Rr3BackgroundExecutor.execute {
+                        try {
+                            val donorBrand = choice.second.brand
+                            val donorKey = runCatching { readCarIdentity(choice.first).second }.getOrDefault("")
+                            runOnUiThread {
+                                makeInput.setText(donorBrand.takeIf {
+                                    it.isNotBlank() && !it.equals("Other", true)
+                                } ?: "")
+                                makeKeyInput.setText(donorKey)
                             }
-                        }.start()
-                    }.setNegativeButton("Cancel", null).show()
+                        } catch (e: Exception) {
+                            runOnUiThread { carEditorStatus.text = e.message ?: "Could not read the selected brand." }
+                        }
+                    }
+                }
             }, matchWrap(bottom = 5))
             addView(text("Manufacturer key (optional for an existing brand)", 11, 0xFF8FA4BA.toInt()), matchWrap(bottom = 3))
             addView(makeKeyInput, matchWrap(bottom = 9))
@@ -6398,7 +8434,7 @@ class MainActivity : Activity() {
 
     private fun importNewCarModel(uri: Uri, requestCode: Int) {
         val draft = pendingNewCarDraft ?: return
-        Thread {
+        Rr3BackgroundExecutor.execute {
             var staged: File? = null
             try {
                 val name = displayName(uri)
@@ -6425,7 +8461,7 @@ class MainActivity : Activity() {
                     showNewCarModelOptions()
                 }
             }
-        }.start()
+        }
     }
 
     private fun createNewCarPackage(
@@ -6439,7 +8475,7 @@ class MainActivity : Activity() {
         interiorModel: File?
     ) {
         carEditorStatus.text = "Preparing the complete RR3 asset index…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val assetRoot = newCacheFile("rr3-newcar-assets")
             val outputRoot = newCacheFile("rr3-newcar-output")
             val zipFile = newCacheFile("rr3-newcar-package", ".zip")
@@ -6515,7 +8551,7 @@ class MainActivity : Activity() {
                 exteriorModel?.delete()
                 interiorModel?.delete()
             }
-        }.start()
+        }
     }
 
     private fun chooseCarEditorFile() {
@@ -6536,7 +8572,7 @@ class MainActivity : Activity() {
     }
     private fun inspectCarGameFile(entry: GameDataFile) {
         carEditorStatus.text = "Reading ${entry.relativePath}…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val bytes = readGameFile(entry)
                 val payload = JSONObject(NativeBridge.nativeInspectRr3Car(bytes))
@@ -6545,6 +8581,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     currentCarOriginal = bytes
+                    currentCarEntry = entry
                     currentCarName = entry.name
                     renderCarFields(payload)
                     carEditorStatus.text = "Loaded ${entry.relativePath} (${bytes.size} bytes) · No unsaved changes."
@@ -6557,50 +8594,1373 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { carEditorStatus.text = "Android ran out of memory while reading this car file." }
             }
-        }.start()
+        }
     }
-    private fun inspectCareerGameFile(entry: GameDataFile) {
-        careerInspectorStatus.text = "Streaming and inspecting ${entry.relativePath}…"
-        Thread {
+    private fun readRr3EnglishTextLookup(): Map<String, String> {
+        // These are parallel tables. When duplicate leaf names exist, pair
+        // them from the same depot directory instead of taking unrelated files.
+        fun leaf(entry: GameDataFile): String =
+            entry.relativePath.replace('\\', '/').substringAfterLast('/')
+
+        fun parent(entry: GameDataFile): String =
+            entry.relativePath.replace('\\', '/').substringBeforeLast('/', "")
+
+        val keyCandidates = indexedGameFiles.filter { leaf(it).equals("gametext.txt", ignoreCase = true) }
+        val englishCandidates = indexedGameFiles.filter { leaf(it).equals("text_en.txt", ignoreCase = true) }
+        var keyEntry: GameDataFile? = null
+        var englishEntry: GameDataFile? = null
+        for (candidate in keyCandidates) {
+            val matchingEnglish = englishCandidates.firstOrNull { parent(it) == parent(candidate) }
+            if (matchingEnglish != null) {
+                keyEntry = candidate
+                englishEntry = matchingEnglish
+                break
+            }
+        }
+        if (keyEntry == null || englishEntry == null) {
+            // A single unambiguous pair is still usable if the depot stores
+            // the two files in different directories.
+            if (keyCandidates.size != 1 || englishCandidates.size != 1) return emptyMap()
+            keyEntry = keyCandidates.single()
+            englishEntry = englishCandidates.single()
+        }
+
+        fun lines(entry: GameDataFile): List<String> {
+            val source = readGameFile(entry)
+            val decoded = if (NativeBridge.nativeRr3TextIsPlain(source)) source else
+                NativeBridge.nativeTransformRr3Text(source)
+                    ?: throw IllegalStateException("Could not decode ${entry.name} to resolve in-game names.")
+            return String(decoded, Charsets.UTF_8).split(Regex("\\r\\n|\\n|\\r"))
+        }
+        val keys = lines(keyEntry)
+        val values = lines(englishEntry)
+        return Rr3Localization.buildEnglishLookup(keys, values)
+    }
+
+    private fun careerEventTypeLabel(type: Int): String = when (type) {
+        0 -> "Elimination"
+        1 -> "Head-to-head"
+        2 -> "Cup"
+        4 -> "Endurance"
+        7 -> "Speed record"
+        9 -> "Autocross"
+        10 -> "Speed snap"
+        11 -> "Drag race"
+        12 -> "Hunter"
+        13 -> "Time trial"
+        else -> "Event type $type"
+    }
+
+    private fun showAddCareerEventDialog(
+        seriesId: Int, tierId: Int, eventId: Int = -1,
+        initialType: Int? = null, initialTrack: String? = null,
+        initialLaps: Int = 0, initialFame: Int = -1, initialReward: Int = -1
+    ) {
+        val entry = currentCareerEntry ?: run {
+            careerInspectorStatus.text = "The indexed events.dat file is not available for editing."
+            return
+        }
+        if (careerTrackNames.isEmpty() || careerAvailableEventTypes.isEmpty()) {
+            careerInspectorStatus.text = "No track or event templates are available in the loaded career database."
+            return
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val destination = selectedCareerDestinationLabel.takeIf {
+            selectedCareerDestinationIds == (seriesId to tierId) && it.isNotBlank()
+        }
+        if (destination != null) {
+            body.addView(text("CAREER DESTINATION", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            body.addView(text(destination, 13, UiPalette.text, bold = true), matchWrap(bottom = 10))
+        } else {
+            body.addView(
+                text("Destination · Series $seriesId  ›  Tier $tierId", 12, UiPalette.textSecondary),
+                matchWrap(bottom = 10)
+            )
+        }
+        val typeSpinner = Spinner(this)
+        val typeAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            careerAvailableEventTypes.map { "${careerEventTypeLabel(it)} · $it" }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        typeSpinner.adapter = typeAdapter
+        if (initialType != null) typeSpinner.setSelection(careerAvailableEventTypes.indexOf(initialType).coerceAtLeast(0))
+        body.addView(text("EVENT TYPE", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        body.addView(typeSpinner, matchWrap(bottom = 10))
+
+        val trackSpinner = Spinner(this)
+        val trackAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            careerTrackNames
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        trackSpinner.adapter = trackAdapter
+        if (initialTrack != null) trackSpinner.setSelection(careerTrackNames.indexOf(initialTrack).coerceAtLeast(0))
+        body.addView(text("TRACK", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        body.addView(trackSpinner, matchWrap(bottom = 10))
+
+        body.addView(
+            text("Optional event values. Enter 0 for laps or -1 for fame/reward to keep the selected type's template value.", 11, UiPalette.textSubtle),
+            matchWrap(bottom = 8)
+        )
+        body.addView(text("LAPS", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        val lapsInput = editBox("0 = keep template", initialLaps.toString(), numeric = true)
+        body.addView(lapsInput, matchWrap(bottom = 8))
+        body.addView(text("FAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        val fameInput = editBox("-1 = keep template", initialFame.toString(), numeric = true)
+        body.addView(fameInput, matchWrap(bottom = 8))
+        body.addView(text("REWARD", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+        val rewardInput = editBox("-1 = keep template", initialReward.toString(), numeric = true)
+        body.addView(rewardInput, matchWrap(bottom = 8))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (eventId >= 0) "Modify event $eventId" else "Add event to tier $tierId")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(if (eventId >= 0) "Save changes" else "Add event", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val type = careerAvailableEventTypes.getOrNull(typeSpinner.selectedItemPosition)
+                val track = careerTrackNames.getOrNull(trackSpinner.selectedItemPosition)
+                val laps = lapsInput.text.toString().trim().toIntOrNull()
+                val fame = fameInput.text.toString().trim().toIntOrNull()
+                val reward = rewardInput.text.toString().trim().toIntOrNull()
+                when {
+                    type == null -> careerInspectorStatus.text = "Choose an event type."
+                    track.isNullOrBlank() -> careerInspectorStatus.text = "Choose a track."
+                    laps == null || laps < 0 -> careerInspectorStatus.text = "Laps must be zero or a positive whole number."
+                    fame == null || fame < -1 -> careerInspectorStatus.text = "Fame must be -1 or a non-negative whole number."
+                    reward == null || reward < -1 -> careerInspectorStatus.text = "Reward must be -1 or a non-negative whole number."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerEventPackage(
+                            entry, seriesId, tierId, eventId = eventId,
+                            eventType = type, track = track,
+                            laps = laps, fame = fame, reward = reward
+                        )
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmRemoveCareerEvent(seriesId: Int, tierId: Int, eventId: Int, track: String) {
+        val entry = currentCareerEntry ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Remove this event?")
+            .setMessage(
+                "Remove event $eventId (${track.ifBlank { "unknown track" }}) from tier $tierId? " +
+                    "Only this event record will be removed. The series and its other events will remain."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Confirm event deletion")
+                    .setMessage("This permanently removes this event record from the rebuilt events.dat. This cannot be undone from the editor. Continue?")
+                    .setNegativeButton("Keep event", null)
+                    .setPositiveButton("Delete permanently") { _, _ ->
+                        runCareerEventPackage(
+                            entry, seriesId, tierId, eventId = eventId,
+                            eventType = 0, track = "", laps = 0, fame = -1, reward = -1
+                        )
+                    }
+                    .show()
+            }
+            .show()
+    }
+
+    private fun showModifyCareerEventDialog(seriesId: Int, tierId: Int, event: JSONObject) {
+        showAddCareerEventDialog(
+            seriesId = seriesId,
+            tierId = tierId,
+            eventId = event.optInt("id", -1),
+            initialType = event.optInt("type"),
+            initialTrack = event.optString("track"),
+            initialLaps = event.optInt("laps"),
+            initialFame = event.optInt("fame", -1),
+            initialReward = event.optInt("reward", -1)
+        )
+    }
+
+    private fun showCareerPackageProgress(message: String) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        content.addView(ProgressBar(this).apply { isIndeterminate = true }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        content.addView(
+            text(message, 12, UiPalette.text, bold = false),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(14)
+            }
+        )
+        careerPackageProgressDialog?.dismiss()
+        careerPackageProgressDialog = AlertDialog.Builder(this)
+            .setTitle("Updating career")
+            .setView(content)
+            .setCancelable(false)
+            .create()
+            .also {
+                it.setCanceledOnTouchOutside(false)
+                it.show()
+            }
+    }
+
+    private fun hideCareerPackageProgress() {
+        careerPackageProgressDialog?.dismiss()
+        careerPackageProgressDialog = null
+    }
+
+    private fun refreshLoadingProgressUi() {
+        val message = sharedLoadingProgressTasks.values.lastOrNull()
+        val dedicatedProgressVisible =
+            careerPackageProgressDialog?.isShowing == true || indexingDialog?.isShowing == true
+        if (message == null || dedicatedProgressVisible) {
+            sharedLoadingProgressDialog?.dismiss()
+            sharedLoadingProgressDialog = null
+            sharedLoadingProgressLabel = null
+            return
+        }
+        if (sharedLoadingProgressDialog == null) {
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(15), dp(20), dp(17))
+            }
+            sharedLoadingProgressLabel = text(message, 12, UiPalette.text, bold = false)
+            content.addView(sharedLoadingProgressLabel, matchWrap(bottom = 10))
+            content.addView(
+                ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    isIndeterminate = true
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(7))
+            )
+            sharedLoadingProgressDialog = AlertDialog.Builder(this)
+                .setTitle("Working")
+                .setView(content)
+                .setCancelable(false)
+                .create()
+                .also {
+                    it.setCanceledOnTouchOutside(false)
+                    it.show()
+                }
+        } else {
+            sharedLoadingProgressLabel?.text = message
+        }
+    }
+
+    private fun beginLoadingProgress(message: String): Long {
+        val token = ++sharedLoadingProgressNextToken
+        sharedLoadingProgressTasks[token] = message
+        refreshLoadingProgressUi()
+        return token
+    }
+
+    private fun endLoadingProgress(token: Long) {
+        runOnUiThread {
+            sharedLoadingProgressTasks.remove(token)
+            refreshLoadingProgressUi()
+        }
+    }
+
+    private fun updateBackgroundTaskProgress(taskId: Long, started: Boolean) {
+        runOnUiThread {
+            val token = -taskId
+            if (started) sharedLoadingProgressTasks[token] = "Processing RR3 data…"
+            else sharedLoadingProgressTasks.remove(token)
+            refreshLoadingProgressUi()
+        }
+    }
+
+    private fun refreshEventsLoadingStatusUi() {
+        val view = eventsLoadingStatusView ?: return
+        val message = eventsLoadingStatusTasks.values.lastOrNull()
+        view.text = message.orEmpty()
+        view.visibility = if (message == null) View.GONE else View.VISIBLE
+    }
+
+    private fun beginEventsLoadingStatus(message: String): Long {
+        val token = ++eventsLoadingStatusNextToken
+        runOnUiThread {
+            eventsLoadingStatusTasks[token] = message
+            refreshEventsLoadingStatusUi()
+        }
+        return token
+    }
+
+    private fun endEventsLoadingStatus(token: Long) {
+        runOnUiThread {
+            eventsLoadingStatusTasks.remove(token)
+            refreshEventsLoadingStatusUi()
+        }
+    }
+
+    private fun runCareerPackageOperation(
+        entry: GameDataFile,
+        packageLabel: String,
+        progressMessage: String,
+        operation: (String, Array<String>, String) -> String,
+        afterBuild: (JSONObject) -> Unit = {},
+        afterRefresh: () -> Unit = {}
+    ) {
+        if (careerPackageWriteInProgress) {
+            careerInspectorStatus.text = "Another Career edit is already being applied. Wait for it to finish."
+            return
+        }
+        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+        if (!path.endsWith("data/events.dat.nct")) {
+            careerInspectorStatus.text = "Career editing requires the indexed data/events.dat.nct file."
+            return
+        }
+        careerPackageWriteInProgress = true
+        careerPackageRefreshPending = false
+        afterCareerPackageRefresh = null
+        showCareerPackageProgress(progressMessage)
+        careerInspectorStatus.text = progressMessage
+        logRr3("events", "$packageLabel · ${entry.relativePath}")
+        Rr3BackgroundExecutor.execute {
+            var workspace: File? = null
+            val output = newCacheFile("rr3-career-package-output")
+            try {
+                val staged = stageNativeAssetWorkspace("rr3-career-package-assets", true, false)
+                val workspaceDir = staged.first
+                workspace = workspaceDir
+                output.mkdirs()
+                val result = JSONObject(
+                    operation(workspaceDir.absolutePath, staged.second, output.absolutePath)
+                )
+                if (!result.optBoolean("ok")) {
+                    throw IllegalStateException(result.optString("error", "The career edit failed."))
+                }
+                val expected = nativeWorkspaceFingerprints(workspaceDir, staged.second)
+                val written = writeDepotPackageFromDirectory(output, packageLabel, expected)
+                val report = result.optString("report").ifBlank { "Career data updated." }
+                logRr3("events", "$report · verified ${written.size} depot file(s)")
+                careerPackageRefreshPending = true
+                runOnUiThread {
+                    afterBuild(result)
+                    afterCareerPackageRefresh = afterRefresh
+                    careerInspectorStatus.text = "$report\nVerified ${written.size} depot file(s). Reloading the selected Career page…"
+                    val refreshedEntry = indexedGameFiles.firstOrNull {
+                        it.relativePath.equals(entry.relativePath, true)
+                    }
+                    if (refreshedEntry != null) {
+                        inspectCareerGameFile(refreshedEntry, forceReload = true)
+                    } else {
+                        afterCareerPackageRefresh = null
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                        careerInspectorStatus.text = "$report\nVerified ${written.size} depot file(s). Re-index the depot to reload Career data."
+                    }
+                }
+            } catch (error: Exception) {
+                logRr3("events", "$packageLabel failed", error)
+                runOnUiThread {
+                    careerPackageRefreshPending = false
+                    careerPackageWriteInProgress = false
+                    hideCareerPackageProgress()
+                    careerInspectorStatus.text = error.message ?: "Could not update career data."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    careerPackageRefreshPending = false
+                    careerPackageWriteInProgress = false
+                    hideCareerPackageProgress()
+                    careerInspectorStatus.text =
+                        "Android ran out of memory while preparing this Career edit. No depot files were deliberately modified."
+                }
+            } finally {
+                workspace?.deleteRecursively()
+                output.deleteRecursively()
+                runOnUiThread {
+                    if (!careerPackageRefreshPending) {
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runCareerEventPackage(
+        entry: GameDataFile,
+        seriesId: Int,
+        tierId: Int,
+        eventId: Int,
+        eventType: Int,
+        track: String,
+        laps: Int,
+        fame: Int,
+        reward: Int
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Event Editor",
+            if (eventId >= 0 && track.isBlank()) "Removing event $eventId and verifying events.dat…"
+            else if (eventId >= 0) "Updating event $eventId and verifying events.dat…"
+            else "Adding event to tier $tierId and verifying events.dat…",
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerEventPackage(
+                    root, assets, seriesId, tierId, eventId, eventType,
+                    track, laps, fame, reward, output
+                )
+            }
+        )
+    }
+
+    private fun showCareerAllowedCarsDialog(
+        seriesId: Int,
+        tierId: Int,
+        allowedCars: org.json.JSONArray?
+    ) {
+        val entry = currentCareerEntry ?: return
+        data class CarChoice(val id: Int, val label: String)
+        val existingIds = (0 until (allowedCars?.length() ?: 0))
+            .mapNotNull { allowedCars?.optInt(it) }
+            .filter { it >= 0 }
+            .toSet()
+        if (rr3IndexedCars.isEmpty() && existingIds.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Allowed cars")
+                .setMessage("Index the car data first so available vehicle IDs can be selected.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val knownCars = rr3IndexedCars.distinctBy { it.id }.sortedWith(
+            compareBy<Rr3IndexedCar>({ it.brand.lowercase(Locale.ROOT) },
+                { it.displayName.lowercase(Locale.ROOT) }, { it.id })
+        )
+        val knownIds = knownCars.mapTo(mutableSetOf()) { it.id }
+        val choices = knownCars.map { car ->
+            CarChoice(car.id, (car.displayName.ifBlank { car.modelFolder } + " · #" + car.id))
+        } + existingIds.filterNot { it in knownIds }.sorted().map { id ->
+            CarChoice(id, "Unknown car · #$id")
+        }
+        val checked = BooleanArray(choices.size) { choices[it].id in existingIds }
+        AlertDialog.Builder(this)
+            .setTitle("Allowed cars · Tier $tierId")
+            .setMultiChoiceItems(choices.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
+                if (which in checked.indices) checked[which] = isChecked
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save list") { _, _ ->
+                val ids = choices.filterIndexed { index, _ -> checked[index] }
+                    .map { it.id }.distinct()
+                runCareerTierPackage(entry, seriesId, tierId, -1, "set_cars", ids.joinToString(","))
+            }
+            .show()
+    }
+    private fun runCareerTierPackage(
+        entry: GameDataFile,
+        seriesId: Int,
+        tierId: Int,
+        templateTierId: Int,
+        operation: String,
+        name: String = "",
+        display: String = "",
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Tier Editor",
+            when (operation) {
+                "add" -> "Creating the tier from its template and verifying events.dat…"
+                "rename" -> "Updating tier labels and verifying the language tables…"
+                "set_cars" -> "Updating the allowed-car list and verifying events.dat…"
+                else -> "Removing the tier and verifying the remaining tier references…"
+            },
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerTierPackage(
+                    root, assets, seriesId, tierId, templateTierId,
+                    operation, name, display, output
+                )
+            },
+            afterBuild
+        )
+    }
+
+    private fun careerMenuOverrideKey(superGroupIndex: Int, nodePath: String, field: String): String =
+        "career_menu_override_${superGroupIndex}_${nodePath.replace('/', '_')}_$field"
+
+    private fun clearCareerMenuOverrides(superGroupIndex: Int, nodePath: String) {
+        val keyPrefix = "career_menu_override_${superGroupIndex}_${nodePath.replace('/', '_')}"
+        val editor = preferences.edit()
+        preferences.all.keys
+            .filter { it == "${keyPrefix}_name" || it == "${keyPrefix}_flavour" ||
+                it.startsWith("${keyPrefix}_") }
+            .forEach(editor::remove)
+        editor.apply()
+    }
+
+    private fun runCareerMenuNodePackage(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        operation: String,
+        name: String = "",
+        flavour: String = "",
+        templateNodePath: String = "",
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Menu Editor",
+            when (operation) {
+                "add_class" -> "Adding the class selection and updating its language keys…"
+                "add_variant" -> "Adding the season/variant and preserving the hub structure…"
+                "remove_class", "remove_variant" -> "Removing the menu selection and verifying linked records…"
+                else -> "Updating the menu selection and language keys…"
+            },
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerMenuNodePackage(
+                    root, assets, superGroupIndex, nodePath, templateNodePath, operation,
+                    name, flavour, output
+                )
+            },
+            afterBuild
+        )
+    }
+
+
+    private data class CareerHubGroupOption(
+        val index: Int,
+        val label: String,
+        val sampleSeriesIds: Set<Int>
+    )
+
+    private fun careerHubGroupOptions(
+        classNode: JSONObject?,
+        seriesById: Map<Int, JSONObject>
+    ): List<CareerHubGroupOption> {
+        if (classNode == null) return emptyList()
+        val samples = Array(3) { linkedSetOf<Int>() }
+        var foundHub = false
+
+        fun visit(node: JSONObject) {
+            val hub = node.optJSONObject("hub")
+            if (hub != null) {
+                foundHub = true
+                val lists = hub.optJSONArray("seriesLists")
+                for (groupIndex in 0 until minOf(3, lists?.length() ?: 0)) {
+                    val ids = lists?.optJSONArray(groupIndex) ?: continue
+                    for (itemIndex in 0 until ids.length()) {
+                        val id = ids.optInt(itemIndex, -1)
+                        if (id >= 0) samples[groupIndex].add(id)
+                    }
+                }
+            }
+            val children = node.optJSONArray("children")
+            for (index in 0 until (children?.length() ?: 0)) {
+                children?.optJSONObject(index)?.let(::visit)
+            }
+        }
+        visit(classNode)
+        if (!foundHub) return emptyList()
+
+        return (0..2).map { groupIndex ->
+            val ids = samples[groupIndex]
+            val examples = ids.mapNotNull(seriesById::get)
+            val keys = examples.joinToString(" ") {
+                it.optString("titleKey") + " " + it.optString("displayTitle") + " " +
+                    it.optString("titleText")
+            }.uppercase(Locale.ROOT)
+            val hasType = examples.map { it.optInt("type", -1) }.toSet()
+            val descriptor = when {
+                keys.contains("INVITATIONAL") || 8 in hasType -> "Invitational"
+                keys.contains("RD_F1") || keys.contains("QUEST_F1") ||
+                    keys.contains("RACE DAY") || 4 in hasType -> "Race Day / Grand Prix"
+                ids.isNotEmpty() -> "Additional"
+                groupIndex == 0 -> "Invitational"
+                groupIndex == 1 -> "Race Day / Grand Prix"
+                else -> "Other / special"
+            }
+            CareerHubGroupOption(groupIndex, "Group ${groupIndex + 1} · $descriptor", ids.toSet())
+        }
+    }
+
+    private fun inferCareerHubGroupIndex(
+        templateId: Int,
+        groupOptions: List<CareerHubGroupOption>,
+        seriesById: Map<Int, JSONObject>
+    ): Int {
+        groupOptions.firstOrNull { templateId in it.sampleSeriesIds }?.let { return it.index }
+        val template = seriesById[templateId] ?: return 0
+        val key = (template.optString("titleKey") + " " +
+            template.optString("displayTitle") + " " + template.optString("titleText"))
+            .uppercase(Locale.ROOT)
+        return when {
+            key.contains("INVITATIONAL") || template.optInt("type", -1) == 8 -> 0
+            key.contains("RD_F1") || key.contains("QUEST_F1") ||
+                key.contains("RACE DAY") || template.optInt("type", -1) == 4 -> 1
+            else -> 0
+        }
+    }
+
+    private fun runCareerHubFieldPackage(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        section: Int,
+        fieldIndex: Int,
+        value: String,
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Hub Editor",
+            "Updating the selected season hub field and verifying events.dat and language tables…",
+            { root, assets, output ->
+                NativeBridge.nativeEditRr3CareerHubFieldPackage(
+                    root, assets, superGroupIndex, nodePath, section, fieldIndex, value, output
+                )
+            },
+            afterBuild
+        )
+    }
+
+    private fun showCareerHubFieldsDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        hub: JSONObject
+    ) {
+        data class HubField(
+            val section: Int,
+            val index: Int,
+            val label: String,
+            val value: String,
+            val editable: Boolean,
+            val clearable: Boolean
+        )
+        val fields = mutableListOf<HubField>()
+        val headerLabels = listOf(
+            "Hub screen name",
+            "Season card title",
+            "Season card description",
+            "Season card image",
+            "Season screen name"
+        )
+        val headerStrings = hub.optJSONArray("headerStrings")
+        val footerStrings = hub.optJSONArray("footerStrings")
+        fun hasSeasonFields(fields: org.json.JSONArray?): Boolean =
+            listOf(1, 2, 4).any { index -> !fields?.optString(index).isNullOrBlank() }
+        val legacySeasonFieldsInFooter =
+            !hasSeasonFields(headerStrings) && hasSeasonFields(footerStrings)
+        val legacyFooterLabels = listOf(
+            "Legacy season feature ID",
+            "Season card title",
+            "Season card description",
+            "Season card image",
+            "Season screen name"
+        )
+        fun collect(section: Int, rawName: String, textName: String, count: Int) {
+            val raw = hub.optJSONArray(rawName)
+            val resolved = hub.optJSONArray(textName)
+            for (index in 0 until count) {
+                val key = raw?.optString(index).orEmpty()
+                val value = resolved?.optString(index).orEmpty().ifBlank { key }
+                // Hub arrays also contain image paths, feature identifiers and
+                // fixed layout slots. Only actual GAMETEXT references are safe
+                // to edit; an empty slot is not automatically a text field.
+                val editable = key.startsWith("GAMETEXT_", ignoreCase = true)
+                if (section == 2 && index == 0) continue
+                val label = when (section) {
+                    0 -> headerLabels.getOrElse(index) { "Header slot " + (index + 1) }
+                    2 -> listOf(
+                        "", "Parent card title", "Parent card title (one line)",
+                        "Parent card description", "Parent card locked message (owned)",
+                        "Parent card locked message (unowned)"
+                    ).getOrElse(index) { "Parent card slot " + (index + 1) }
+                    else -> if (legacySeasonFieldsInFooter && index < legacyFooterLabels.size) {
+                        legacyFooterLabels[index]
+                    } else {
+                        "Footer text slot " + (index + 1)
+                    }
+                }
+                val clearable = editable && (
+                    section == 1 || (section == 2 && index >= 4) ||
+                        (section == 3 && index % 2 == 1)
+                    )
+                fields += HubField(section, index, label, value, editable, clearable)
+            }
+        }
+        collect(0, "headerStrings", "headerTexts", 5)
+        collect(1, "footerStrings", "footerTexts", 14)
+        collect(2, "parentCardStrings", "parentCardTexts", 6)
+
+        // Series cards carry their own title/description keys inside the hub.
+        // They were visible in the inspector but missing from the edit list.
+        val hubCards = hub.optJSONArray("cards")
+        for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
+            val card = hubCards?.optJSONObject(cardIndex) ?: continue
+            val seriesId = card.optInt("seriesId", -1)
+            val titleKey = card.optString("titleKey")
+            val descriptionKey = card.optString("descriptionKey")
+            val titleEditable = titleKey.isBlank() || titleKey.startsWith("GAMETEXT_", ignoreCase = true)
+            val descriptionEditable = descriptionKey.isBlank() || descriptionKey.startsWith("GAMETEXT_", ignoreCase = true)
+            fields += HubField(
+                3, cardIndex * 2,
+                "Series card ${cardIndex + 1} title · ID $seriesId",
+                card.optString("titleText"), titleEditable, false
+            )
+            fields += HubField(
+                3, cardIndex * 2 + 1,
+                "Series card ${cardIndex + 1} description · ID $seriesId",
+                card.optString("descriptionText"), descriptionEditable, true
+            )
+        }
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            addView(
+                text(
+                    "RR3 stores these in fixed positions. Text-key fields can be edited; image paths, feature IDs and empty layout slots stay read-only.",
+                    11, UiPalette.textSecondary
+                ),
+                matchWrap(bottom = 9)
+            )
+        }
+        lateinit var dialog: AlertDialog
+        var seriesCardSectionShown = false
+        fields.forEach { field ->
+            if (field.section == 3 && !seriesCardSectionShown) {
+                seriesCardSectionShown = true
+                body.addView(
+                    text("INDIVIDUAL SERIES CARDS", 10, UiPalette.textSecondary, bold = true),
+                    matchWrap(top = 10, bottom = 4)
+                )
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(5), 0, dp(5))
+            }
+            val detail = field.value.ifBlank {
+                if (field.editable) "Empty text" else "Reserved / empty slot"
+            }
+            val description = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            description.addView(
+                text(field.label, 11, UiPalette.text, bold = true),
+                matchWrap()
+            )
+            description.addView(
+                text(detail, 10, UiPalette.textSecondary).apply {
+                    maxLines = 3
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+                matchWrap(top = 2)
+            )
+            row.addView(
+                description,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            if (field.editable) {
+                row.addView(
+                    compactActionButton("Edit") {
+                        dialog.dismiss()
+                        showCareerHubFieldEditDialog(
+                            entry, superGroupIndex, nodePath,
+                            field.section, field.index, field.label, field.value
+                        )
+                    },
+                    LinearLayout.LayoutParams(dp(58), dp(34)).apply { marginStart = dp(6) }
+                )
+                if (field.clearable) {
+                    row.addView(
+                        compactActionButton("Clear") {
+                            AlertDialog.Builder(this)
+                                .setTitle("Clear " + field.label + "?")
+                                .setMessage("This removes only the selected optional text reference.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Clear") { _, _ ->
+                                    dialog.dismiss()
+                                    runCareerHubFieldPackage(
+                                        entry, superGroupIndex, nodePath,
+                                        field.section, field.index, ""
+                                    )
+                                }
+                                .show()
+                        },
+                        LinearLayout.LayoutParams(dp(62), dp(34)).apply { marginStart = dp(4) }
+                    )
+                }
+            } else {
+                row.addView(
+                    text("Read-only", 9, UiPalette.textSubtle),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { marginStart = dp(6) }
+                )
+            }
+            body.addView(row, matchWrap())
+            body.addView(
+                View(this).apply { setBackgroundColor(UiPalette.outline) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+            )
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Season hub fields")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun showCareerHubFieldEditDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        section: Int,
+        fieldIndex: Int,
+        label: String,
+        initialValue: String
+    ) {
+        val input = editBox(label, initialValue, numeric = false)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (initialValue.isBlank()) "Add " + label else "Edit " + label)
+            .setMessage(
+                when {
+                    section == 0 -> "Required hub header text. This field cannot be cleared."
+                    section == 2 && fieldIndex <= 3 -> "Required parent-card text. This field cannot be cleared."
+                    section == 2 -> "Optional parent-card lock text. Leave it blank to clear this slot."
+                    section == 3 && fieldIndex % 2 == 0 -> "Required series-card title. This field cannot be cleared."
+                    section == 3 -> "Series-card description. Leave it blank to remove the description."
+                    else -> "Optional hub footer text. Leave it blank to clear this slot."
+                }
+            )
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save field", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().trim()
+                when {
+                    (section == 0 || (section == 2 && fieldIndex <= 3) ||
+                        (section == 3 && fieldIndex % 2 == 0)) && value.isBlank() ->
+                        careerInspectorStatus.text = "Required hub, parent-card and series-card titles cannot be cleared."
+                    value.length > 256 ->
+                        careerInspectorStatus.text = "Hub text must be 256 characters or fewer."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerHubFieldPackage(
+                            entry, superGroupIndex, nodePath, section, fieldIndex, value
+                        )
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun runCareerSeriesLinkPackage(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        seriesId: Int,
+        hubListIndex: Int = -1,
+        cardTemplateSeriesId: Int = -1,
+        replaceHubContent: Boolean = false,
+        afterBuild: (JSONObject) -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            "Career Menu Editor",
+            if (replaceHubContent)
+                "Creating a single-card season hub and verifying events.dat…"
+            else
+                "Linking series " + seriesId + " to the selected class/season group and verifying events.dat…",
+            { root, assets, output ->
+                NativeBridge.nativeLinkRr3CareerSeriesMenuPackage(
+                    root, assets, superGroupIndex, nodePath, seriesId, hubListIndex,
+                    cardTemplateSeriesId, replaceHubContent, output
+                )
+            },
+            afterBuild
+        )
+    }
+
+    private fun runCareerDeleteSeriesPackage(entry: GameDataFile, seriesId: Int) {
+        runCareerPackageOperation(
+            entry,
+            "Career Series Deletion",
+            "Removing the series, its tiers and all menu references, then verifying events.dat…",
+            { root, assets, output ->
+                NativeBridge.nativeDeleteRr3CareerSeriesPackage(root, assets, seriesId, output)
+            },
+            {
+                selectedCareerSeriesId = -1
+                selectedCareerTierId = -1
+                selectedCareerDestinationIds = null
+                selectedCareerDestinationLabel = ""
+            }
+        )
+    }
+
+    private fun runCareerSeriesPackage(
+        entry: GameDataFile,
+        seriesId: Int,
+        templateId: Int,
+        title: String,
+        description: String,
+        hideFromMenu: Boolean = false,
+        afterBuild: (JSONObject) -> Unit = {},
+        afterRefresh: () -> Unit = {}
+    ) {
+        runCareerPackageOperation(
+            entry,
+            if (hideFromMenu) "Career Menu Editor" else "Career Name Editor",
+            if (hideFromMenu) "Removing the series from menu pages and verifying events.dat…"
+            else "Updating the series and localized names, then verifying the package…",
+            { root, assets, output ->
+                if (hideFromMenu) {
+                    NativeBridge.nativeHideRr3SeriesPackage(root, assets, seriesId, output)
+                } else {
+                    NativeBridge.nativeBuildRr3SeriesPackage(
+                        root, assets, seriesId, templateId, title, description, output
+                    )
+                }
+            },
+            afterBuild,
+            afterRefresh
+        )
+    }
+
+    private fun showNewCareerSeriesDialog(
+        series: List<JSONObject>,
+        superGroupIndex: Int,
+        nodePath: String,
+        groupOptions: List<CareerHubGroupOption> = emptyList()
+    ) {
+        val entry = currentCareerEntry ?: return
+        val options = series
+        if (options.isEmpty()) {
+            careerInspectorStatus.text = "No existing series are available to use as an event template."
+            return
+        }
+        var selectedTemplate: Int? = null
+        val templateLabel = text("No template selected", 11, UiPalette.textMuted)
+        val groupSpinner = Spinner(this).apply {
+            background = rounded(UiPalette.surfaceRaised, dp(11).toFloat()).apply {
+                setStroke(dp(1), UiPalette.outline)
+            }
+            minimumHeight = dp(46)
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_item,
+                groupOptions.map { it.label }
+            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
+        val title = editBox("Name shown in RR3", "", numeric = false)
+        val description = editBox("Description shown in RR3", "", numeric = false)
+        val onlySelectedCard = CheckBox(this).apply {
+            text = "Only keep this new series card in the hub"
+            isChecked = true
+            setTextColor(UiPalette.text)
+            buttonTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+            addView(text("A new series copies the event structure of an existing series. Choose which group in this season hub should contain it.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
+            addView(actionButton("Choose event template") {
+                showSearchableChoiceDialog(
+                    "Choose template series",
+                    "Search series name, description or ID",
+                    options,
+                    {
+                        "${it.optString("displayTitle").ifBlank { it.optString("titleText") }} · ID ${it.optInt("id")}"
+                    },
+                    {
+                        listOf(
+                            it.optString("titleText"), it.optString("titleKey"),
+                            it.optString("descriptionText"), it.optString("descriptionKey"),
+                            it.optInt("id").toString()
+                        )
+                    }
+                ) { selected ->
+                    selectedTemplate = selected.optInt("id")
+                    templateLabel.text = selected.optString("displayTitle")
+                        .ifBlank { selected.optString("titleText") } + " · ID " + selectedTemplate
+                    val inferred = inferCareerHubGroupIndex(
+                        selectedTemplate ?: -1, groupOptions,
+                        options.associateBy { it.optInt("id", -1) }
+                    )
+                    val position = groupOptions.indexOfFirst { it.index == inferred }
+                    if (position >= 0) groupSpinner.setSelection(position)
+                }
+            }, matchWrap(bottom = 4))
+            addView(templateLabel, matchWrap(bottom = 9))
+            if (groupOptions.isNotEmpty()) {
+                addView(text("GROUP", 10, UiPalette.textMuted, bold = true), matchWrap(bottom = 4))
+                addView(groupSpinner, matchWrap(bottom = 5))
+                addView(onlySelectedCard, matchWrap(bottom = 3))
+                addView(
+                    text(
+                        "When enabled, all existing series-card entries are removed from this hub and only the new series remains in the selected group. Underlying series records are not deleted.",
+                        11, UiPalette.textMuted
+                    ),
+                    matchWrap(bottom = 9)
+                )
+            }
+            addView(title, matchWrap(bottom = 8))
+            addView(description, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Add a Career series")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null).setPositiveButton("Create series", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val template = selectedTemplate
+                val name = title.text.toString().trim()
+                val desc = description.text.toString().trim()
+                if (template == null) { careerInspectorStatus.text = "Choose an event template first."; return@setOnClickListener }
+                if (name.isBlank()) { careerInspectorStatus.text = "Enter the name that should appear in RR3."; return@setOnClickListener }
+                val selectedHubList = groupOptions.getOrNull(groupSpinner.selectedItemPosition)?.index ?: -1
+                val keepOnlySelectedCard = groupOptions.isNotEmpty() && onlySelectedCard.isChecked
+                dialog.dismiss()
+                var createdSeriesId = -1
+                runCareerSeriesPackage(
+                    entry, -1, template, name, desc,
+                    afterBuild = { result ->
+                        createdSeriesId = result.optInt("id", -1)
+                        if (createdSeriesId >= 0) {
+                            selectedCareerSeriesId = createdSeriesId
+                            selectedCareerTierId = -1
+                            selectedCareerDestinationIds = null
+                            selectedCareerDestinationLabel = ""
+                        }
+                    },
+                    afterRefresh = {
+                        if (createdSeriesId >= 0) {
+                            runCareerSeriesLinkPackage(
+                                entry, superGroupIndex, nodePath, createdSeriesId,
+                                selectedHubList, cardTemplateSeriesId = template,
+                                replaceHubContent = keepOnlySelectedCard
+                            ) {
+                                selectedCareerSeriesId = createdSeriesId
+                                selectedCareerTierId = -1
+                                selectedCareerDestinationIds = null
+                                selectedCareerDestinationLabel = ""
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showRenameCareerSeriesDialog(item: JSONObject) {
+        val entry = currentCareerEntry ?: return
+        val title = editBox("Name shown in RR3", item.optString("titleText").ifBlank { item.optString("displayTitle") }, numeric = false)
+        val description = editBox("Description shown in RR3", item.optString("descriptionText").ifBlank { item.optString("displayDescription") }, numeric = false)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+            addView(text("These are the resolved English display strings referenced by this series. The series ID, tiers and event structure remain unchanged.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
+            addView(title, matchWrap(bottom = 8))
+            addView(description, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Rename Career series")
+            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Save names", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = title.text.toString().trim()
+                val desc = description.text.toString().trim()
+                if (name.isBlank() && desc.isBlank()) { careerInspectorStatus.text = "Enter a series title or description."; return@setOnClickListener }
+                dialog.dismiss()
+                val id = item.optInt("id")
+                runCareerSeriesPackage(entry, id, id, name, desc)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmHideCareerSeries(item: JSONObject) {
+        val entry = currentCareerEntry ?: return
+        val id = item.optInt("id")
+        val display = item.optString("displayTitle").ifBlank { item.optString("titleText") }
+        AlertDialog.Builder(this)
+            .setTitle("Hide $display from the game menu?")
+            .setMessage("This hides the series from standard Career menu pages. The underlying series, tier and event records remain in events.dat so their IDs and other game references stay valid; no records are deleted.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove from menu") { _, _ ->
+                runCareerSeriesPackage(entry, id, id, "", "", hideFromMenu = true)
+            }
+            .show()
+    }
+
+    private fun confirmDeleteCareerSeries(item: JSONObject) {
+        val entry = currentCareerEntry ?: return
+        val id = item.optInt("id", -1)
+        if (id < 0) return
+        val title = item.optString("displayTitle").ifBlank {
+            item.optString("titleText").ifBlank { "series " + id }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Delete " + title + "?")
+            .setMessage(
+                "This permanently deletes the series record, all of its tier/event records, and every class/season menu link to it. " +
+                    "The game-text entries are left harmlessly unused. This cannot be undone from the editor."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete series") { _, _ ->
+                runCareerDeleteSeriesPackage(entry, id)
+            }
+            .show()
+    }
+
+    private fun careerAutoLoadKey(entry: GameDataFile): String =
+        (preferences.getString("game_data_root_dir", "") ?: "") + "|" + entry.relativePath
+
+    private fun ensureCareerDetailsLoaded() {
+        if (!::careerDetailsContainer.isInitialized) return
+        if (indexedGameFiles.isEmpty()) {
+            currentCareerEntry = null
+            loadedCareerAutoLoadKey = null
+            loadingCareerIndexPath = null
+            careerDetailsContainer.removeAllViews()
+            if (::careerPathSelectorContainer.isInitialized) {
+                careerPathSelectorContainer.removeAllViews()
+                careerPathSelectorContainer.addView(
+                    text("Waiting for the depot index…", 11, UiPalette.textSubtle), matchWrap()
+                )
+            }
+            careerInspectorStatus.text = "Career data will load automatically when the depot index is ready."
+            return
+        }
+        val entry = indexedGameFiles.firstOrNull { candidate ->
+            candidate.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
+        }
+        if (entry == null) {
+            currentCareerEntry = null
+            loadedCareerAutoLoadKey = null
+            loadingCareerIndexPath = null
+            careerDetailsContainer.removeAllViews()
+            if (::careerPathSelectorContainer.isInitialized) {
+                careerPathSelectorContainer.removeAllViews()
+                careerPathSelectorContainer.addView(
+                    text("No indexed data/events.dat.nct file was found. Index the RR3 depot or import the career file below.", 11, UiPalette.textSubtle),
+                    matchWrap()
+                )
+            }
+            careerInspectorStatus.text = "No indexed data/events.dat.nct file was found."
+            return
+        }
+        val key = careerAutoLoadKey(entry)
+        if (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath) return
+        inspectCareerGameFile(entry, forceReload = false)
+    }
+
+    private fun inspectCareerGameFile(entry: GameDataFile, forceReload: Boolean = false) {
+        val key = careerAutoLoadKey(entry)
+        if (!forceReload && (loadedCareerAutoLoadKey == key || loadingCareerIndexPath == entry.relativePath)) return
+        // Career database files live in persistent app storage; do not delete them when switching views.
+        currentCareerPlainFile = null
+        loadingCareerIndexPath = entry.relativePath
+        careerInspectorStatus.text = "Loading ${entry.relativePath}…"
+        val loadingToken = if (careerPackageWriteInProgress) null
+            else beginEventsLoadingStatus("Loading EVENTS…")
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
-                val size = if (entry.name.equals("events.dat", ignoreCase = true) ||
-                    entry.name.equals("events.dat.nct", ignoreCase = true)
-                ) {
+                val cacheDirectory = File(filesDir, "career_events_cache").apply { mkdirs() }
+                val sourceModified = entry.rootPath?.let { runCatching { File(it).lastModified() }.getOrDefault(0L) } ?: 0L
+                val cacheKey = ("career-inspector-hub-fields-v2|" + key + "|" + entry.sizeBytes + "|" + sourceModified).hashCode().toUInt().toString(16)
+                val persistentPlain = File(cacheDirectory, "$cacheKey.dat")
+                val persistentPayload = File(cacheDirectory, "$cacheKey.json")
+                val cacheHit = !forceReload && persistentPlain.isFile &&
+                    persistentPlain.length() > 0L && persistentPayload.isFile
+                val payload: JSONObject
+                val size: Long
+                if (cacheHit) {
+                    size = persistentPlain.length()
+                    payload = JSONObject(persistentPayload.readText(Charsets.UTF_8))
+                    if (!payload.optBoolean("ok") || (payload.optJSONArray("menu")?.length() ?: 0) == 0) {
+                        throw IllegalStateException("The saved career cache is incomplete. Reload the career database to rebuild it.")
+                    }
+                } else {
                     val sourceFile = newCacheFile("rr3-career-inspect-source")
                     try {
                         copyGameFileToFile(entry, sourceFile)
                         decodeCareerFile(sourceFile, entry.name, plainFile)
-                        plainFile.length()
+                        size = plainFile.length()
+                        // The byte-array inspector includes the actual in-game menu tree.
+                        // The file-path inspector currently omits that hierarchy.
+                        payload = JSONObject(NativeBridge.nativeInspectRr3Career(sourceFile.readBytes()))
+                        if (!payload.optBoolean("ok")) {
+                            throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
+                        }
+                        plainFile.copyTo(persistentPlain, overwrite = true)
                     } finally {
                         sourceFile.delete()
                     }
-                } else {
-                    transformGameFileToCache(entry, plainFile)
                 }
-                val payload = JSONObject(NativeBridge.nativeInspectRr3CareerFile(plainFile.absolutePath))
-                if (!payload.optBoolean("ok")) {
-                    throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
+                currentCareerPlainFile = persistentPlain
+                val names = runCatching { readRr3EnglishTextLookup() }.getOrDefault(emptyMap())
+                val seriesItems = payload.optJSONArray("series")
+                for (index in 0 until (seriesItems?.length() ?: 0)) {
+                    val item = seriesItems?.optJSONObject(index) ?: continue
+                    val resolvedTitle = Rr3Localization.resolve(item.optString("titleKey"), names)
+                    val resolvedDescription = Rr3Localization.resolve(item.optString("descriptionKey"), names)
+                    item.put("titleText", resolvedTitle.orEmpty())
+                    item.put("descriptionText", resolvedDescription.orEmpty())
+                    item.put("displayTitle", resolvedTitle ?: Rr3Localization.fallbackName(item.optString("titleKey")))
+                    item.put("displayDescription", resolvedDescription ?: item.optString("descriptionKey").takeIf { it.isNotBlank() }?.let { Rr3Localization.fallbackName(it) }.orEmpty())
+                    item.put("titleResolved", resolvedTitle != null)
+                    item.put("descriptionResolved", resolvedDescription != null)
+                }
+                val tierItems = payload.optJSONArray("tiers")
+                for (index in 0 until (tierItems?.length() ?: 0)) {
+                    val item = tierItems?.optJSONObject(index) ?: continue
+                    val nameKey = item.optString("nameKey")
+                    val displayKey = item.optString("displayKey")
+                    val resolvedName = Rr3Localization.resolve(nameKey, names)
+                    val resolvedDisplay = Rr3Localization.resolve(displayKey, names)
+                    item.put("nameText", resolvedName.orEmpty())
+                    item.put("displayText", resolvedDisplay.orEmpty())
+                    item.put("displayName", resolvedName ?: nameKey.takeIf { it.isNotBlank() }?.let { Rr3Localization.fallbackName(it) }.orEmpty())
+                    item.put("displayTitle", resolvedDisplay ?: displayKey.takeIf { it.isNotBlank() }?.let { Rr3Localization.fallbackName(it) }.orEmpty())
+                    item.put("nameResolved", resolvedName != null)
+                    item.put("displayResolved", resolvedDisplay != null)
+                }
+                val menuItems = payload.optJSONArray("menu")
+                fun resolveMenuNode(node: JSONObject, superGroupIndex: Int, nodePath: String) {
+                    val nameKey = node.optString("nameKey")
+                    val flavourKey = node.optString("flavourKey")
+                    val resolvedName = Rr3Localization.resolve(nameKey, names)
+                    val resolvedFlavour = Rr3Localization.resolve(flavourKey, names)
+                    val savedName = preferences.getString(
+                        careerMenuOverrideKey(superGroupIndex, nodePath, "name"), null
+                    )
+                    val savedFlavour = preferences.getString(
+                        careerMenuOverrideKey(superGroupIndex, nodePath, "flavour"), null
+                    )
+                    node.put("nameText", savedName ?: resolvedName ?: Rr3Localization.fallbackName(nameKey))
+                    node.put("flavourText", savedFlavour ?: resolvedFlavour.orEmpty())
+                    val hub = node.optJSONObject("hub")
+                    if (hub != null) {
+                        fun resolveHubFields(sourceName: String, targetName: String) {
+                            val source = hub.optJSONArray(sourceName)
+                            val resolved = org.json.JSONArray()
+                            for (fieldIndex in 0 until (source?.length() ?: 0)) {
+                                val key = source?.optString(fieldIndex).orEmpty()
+                                val text = Rr3Localization.resolve(key, names)
+                                    ?: if (key.startsWith("GAMETEXT_")) Rr3Localization.fallbackName(key) else key
+                                resolved.put(text)
+                            }
+                            hub.put(targetName, resolved)
+                        }
+                        node.optJSONArray("parentCardStrings")?.let {
+                            hub.put("parentCardStrings", it)
+                        }
+                        resolveHubFields("headerStrings", "headerTexts")
+                        resolveHubFields("footerStrings", "footerTexts")
+                        resolveHubFields("parentCardStrings", "parentCardTexts")
+                    }
+                    val hubCards = hub?.optJSONArray("cards")
+                    for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
+                        val card = hubCards?.optJSONObject(cardIndex) ?: continue
+                        val titleKey = card.optString("titleKey")
+                        val descriptionKey = card.optString("descriptionKey")
+                        card.put("titleText", Rr3Localization.resolve(titleKey, names)
+                            ?: Rr3Localization.fallbackName(titleKey))
+                        card.put("descriptionText", Rr3Localization.resolve(descriptionKey, names).orEmpty())
+                    }
+                    val children = node.optJSONArray("children")
+                    for (childIndex in 0 until (children?.length() ?: 0)) {
+                        children?.optJSONObject(childIndex)?.let {
+                            resolveMenuNode(it, superGroupIndex, "$nodePath/$childIndex")
+                        }
+                    }
+                }
+                for (menuIndex in 0 until (menuItems?.length() ?: 0)) {
+                    val group = menuItems?.optJSONObject(menuIndex) ?: continue
+                    val nodes = group.optJSONArray("groups")
+                    for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
+                        nodes?.optJSONObject(nodeIndex)?.let {
+                            resolveMenuNode(it, menuIndex, nodeIndex.toString())
+                        }
+                    }
+                }
+                if (!cacheHit) {
+                    val temporaryPayload = File(cacheDirectory, "$cacheKey.json.tmp")
+                    temporaryPayload.writeText(payload.toString(), Charsets.UTF_8)
+                    if (persistentPayload.exists()) persistentPayload.delete()
+                    if (!temporaryPayload.renameTo(persistentPayload)) {
+                        temporaryPayload.delete()
+                        throw IllegalStateException("Could not persist the decoded career menu cache.")
+                    }
                 }
                 runOnUiThread {
+                    currentCareerEntry = entry.takeIf {
+                        it.relativePath.replace('\\', '/').lowercase(Locale.ROOT).endsWith("data/events.dat.nct")
+                    }
                     renderCareerDetails(entry.name, size.toInt(), payload)
-                    careerInspectorStatus.text = "Inspected ${entry.relativePath} (${size} bytes)."
+                    val totalSeries = seriesItems?.length() ?: 0
+                    val resolvedSeries = (0 until totalSeries).count { index ->
+                        seriesItems?.optJSONObject(index)?.optBoolean("titleResolved", false) == true
+                    }
+                    val totalTiers = tierItems?.length() ?: 0
+                    val resolvedTiers = (0 until totalTiers).count { index ->
+                        val tier = tierItems?.optJSONObject(index)
+                        tier?.optBoolean("nameResolved", false) == true || tier?.optBoolean("displayResolved", false) == true
+                    }
+                    loadingCareerIndexPath = null
+                    loadedCareerAutoLoadKey = careerAutoLoadKey(entry)
+                    careerInspectorStatus.text = "Loaded ${entry.relativePath} (${size} bytes). English names resolved for ${resolvedSeries}/${totalSeries} series and ${resolvedTiers}/${totalTiers} tiers; remaining keys use readable fallbacks."
                     recordRecentFile(entry.name, "asset:${entry.relativePath}", "career")
-                    selectTabFromView("Career")
-                    openToolFullScreen("Career Inspector · ${entry.name}", careerInspectorStatus, careerDetailsContainer)
+                    if (careerPackageRefreshPending) {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                        val followUp = afterCareerPackageRefresh
+                        afterCareerPackageRefresh = null
+                        followUp?.invoke()
+                    }
                 }
             } catch (e: Exception) {
-                runOnUiThread { careerInspectorStatus.text = e.message ?: "Could not inspect this career file." }
+                runOnUiThread {
+                    loadingCareerIndexPath = null
+                    careerInspectorStatus.text = e.message ?: "Could not load this career file."
+                    if (careerPackageRefreshPending) {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                        afterCareerPackageRefresh = null
+                    }
+                }
             } catch (e: OutOfMemoryError) {
-                runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while inspecting this career file." }
+                runOnUiThread {
+                    loadingCareerIndexPath = null
+                    careerInspectorStatus.text = "Android ran out of memory while loading this career file."
+                    if (careerPackageRefreshPending) {
+                        careerPackageRefreshPending = false
+                        careerPackageWriteInProgress = false
+                        hideCareerPackageProgress()
+                        afterCareerPackageRefresh = null
+                    }
+                }
             } finally {
                 plainFile.delete()
+                loadingToken?.let(::endEventsLoadingStatus)
             }
-        }.start()
+        }
     }
     private fun openCarEditorFile(uri: Uri) {
         carEditorStatus.text = "Reading car data file…"
-        Thread {
+        val loadingToken = beginLoadingProgress("Reading car data file…")
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             try {
                 val name = displayName(uri)
                 recordRecentFile(name, uri.toString(), "car")
@@ -6616,6 +9976,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     currentCarOriginal = bytes
+                    currentCarEntry = null
                     currentCarName = name
                     renderCarFields(payload)
                     carEditorStatus.text = "Loaded $name (${bytes.size} bytes) · No unsaved changes."
@@ -6625,8 +9986,10 @@ class MainActivity : Activity() {
                 runOnUiThread { carEditorStatus.text = e.message ?: "Could not inspect this car file." }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { carEditorStatus.text = "Android ran out of memory while reading this car file." }
+            } finally {
+                endLoadingProgress(loadingToken)
             }
-        }.start()
+        }
     }
     private fun renderCarFields(payload: JSONObject) {
         carFieldsContainer.removeAllViews()
@@ -6719,7 +10082,6 @@ class MainActivity : Activity() {
             carFieldInputs[key] = input
         }
         currentCarOriginalFields = original
-        currentCarTextByteLimits = textByteLimits
         carUndoHistory.clear()
         carRedoHistory.clear()
         carUndoHistory.add(carFieldInputs.mapValues { it.value.text.toString() })
@@ -6753,7 +10115,7 @@ class MainActivity : Activity() {
         updateCarHistoryButtons()
         updateCarEditorDirtyStatus()
         carFieldsContainer.addView(
-            actionButton("Build modified car file") { buildCarEditorOutput() },
+            actionButton(if (currentCarEntry != null) "Save changes to depot" else "Build and export") { buildCarEditorOutput() },
             matchWrap(top = 8)
         )
     }
@@ -6812,7 +10174,7 @@ class MainActivity : Activity() {
         carEditorStatus.text = if (changed == 0) {
             "Loaded $currentCarName · No unsaved changes."
         } else {
-            "$changed unsaved field change(s) · Build modified car file to export."
+            "$changed unsaved field change(s) · ${if (currentCarEntry != null) "Save changes to depot" else "Build and export"} when ready."
         }
     }
 
@@ -6830,20 +10192,10 @@ class MainActivity : Activity() {
             carEditorStatus.text = "No changes detected. Edit at least one field before building."
             return
         }
-        val invalidTextFields = changedValues.keys.filter { key ->
-            val requiredBytes = currentCarTextByteLimits[key] ?: return@filter false
-            (editedValues[key] ?: "").toByteArray(Charsets.UTF_8).size != requiredBytes
-        }
-        if (invalidTextFields.isNotEmpty()) {
-            val names = invalidTextFields.take(4).joinToString(", ")
-            val remainder = if (invalidTextFields.size > 4) " and ${invalidTextFields.size - 4} more" else ""
-            carEditorStatus.text =
-                "Cannot build: UTF-8 byte length changed for $names$remainder. Keep each text field at its original byte length; no output was written."
-            return
-        }
+
         val revisionName = currentCarName
         carEditorStatus.text = "Rebuilding " + changedValues.size + " changed field(s)…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 var output = original
                 for ((key, value) in changedValues) {
@@ -6853,22 +10205,82 @@ class MainActivity : Activity() {
                 if (output.contentEquals(original)) {
                     throw IllegalStateException("The rebuilt data is identical to the original. Check that the edited values are different.")
                 }
-                runCatching {
-                    Rr3WorkshopStore.recordRevision(
-                        this@MainActivity, "Car Editor", revisionName,
-                        original, output, changedValues.keys.toList()
+                val indexedSource = currentCarEntry
+                val localizationFields = setOf("name_key", "make_key", "model", "make")
+                if (indexedSource == null && changedValues.keys.any { it in localizationFields }) {
+                    throw IllegalStateException(
+                        "Changing a car name or make needs the matching gametext.txt and text_en.txt files. " +
+                            "Open this car from the indexed RR3 depot so the car data and translations can be updated together."
                     )
                 }
-                pendingTransformedFile?.delete()
-                pendingTransformedFile = null
-                pendingTransformedData = output
-                pendingTransformedName = currentCarName
-                pendingOutputForDataEditor = false
-                pendingOutputForBrowser = false
-                pendingOutputForCarEditor = true
-                runOnUiThread {
-                    carEditorStatus.text = "Car data rebuilt successfully (" + output.size + " bytes). Choose a separate output file."
-                    launchRr3OutputPicker()
+                if (indexedSource != null) {
+                    var workspace: File? = null
+                    val packageDirectory = newCacheFile("rr3-car-editor-package")
+                    try {
+                        val relativePath = indexedSource.relativePath.replace('\\', '/')
+                        val staged = stageNativeAssetWorkspace(
+                            "rr3-car-editor-assets", false, false, setOf(relativePath)
+                        )
+                        workspace = staged.first
+                        packageDirectory.deleteRecursively()
+                        if (!packageDirectory.mkdirs()) {
+                            throw IllegalStateException("Could not create a temporary car-edit package folder.")
+                        }
+                        val result = JSONObject(NativeBridge.nativeBuildRr3CarEditorPackage(
+                            workspace.absolutePath,
+                            staged.second,
+                            original,
+                            relativePath,
+                            changedValues.keys.toTypedArray(),
+                            changedValues.values.toTypedArray(),
+                            packageDirectory.absolutePath
+                        ))
+                        if (!result.optBoolean("ok")) {
+                            throw IllegalStateException(result.optString("error", "Could not rebuild the car package."))
+                        }
+                        val expected = nativeWorkspaceFingerprints(workspace, staged.second)
+                        val written = writeDepotPackageFromDirectory(
+                            packageDirectory, "Car Editor", expected
+                        )
+                        val carOutput = File(packageDirectory, relativePath.replace('/', File.separatorChar))
+                        if (!carOutput.isFile) {
+                            throw IllegalStateException("The verified package did not contain the rebuilt car data file.")
+                        }
+                        val updatedCar = carOutput.readBytes()
+                        runOnUiThread {
+                            currentCarOriginal = updatedCar.copyOf()
+                            currentCarOriginalFields = editedValues
+                            carUndoHistory.clear()
+                            carUndoHistory.add(editedValues)
+                            carRedoHistory.clear()
+                            updateCarHistoryButtons()
+                            updateCarEditorDirtyStatus()
+                            carEditorStatus.text =
+                                result.optString("report", "Saved the car package.") +
+                                    "\\nSaved and verified ${written.size} depot file(s)."
+                        }
+                    } finally {
+                        workspace?.deleteRecursively()
+                        packageDirectory.deleteRecursively()
+                    }
+                } else {
+                    runCatching {
+                        Rr3WorkshopStore.recordRevision(
+                            this@MainActivity, "Car Editor", revisionName,
+                            original, output, changedValues.keys.toList()
+                        )
+                    }
+                    pendingTransformedFile?.delete()
+                    pendingTransformedFile = null
+                    pendingTransformedData = output
+                    pendingTransformedName = currentCarName
+                    pendingOutputForDataEditor = false
+                    pendingOutputForBrowser = false
+                    pendingOutputForCarEditor = true
+                    runOnUiThread {
+                        carEditorStatus.text = "Car data rebuilt successfully (${output.size} bytes). Choose an output destination."
+                        launchRr3OutputPicker()
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -6879,11 +10291,12 @@ class MainActivity : Activity() {
                     carEditorStatus.text = "Android ran out of memory while rebuilding this car file. The original remains unchanged."
                 }
             }
-        }.start()
+        }
     }
     private fun openCareerInspectorFile(uri: Uri) {
         careerInspectorStatus.text = "Streaming and inspecting career file…"
-        Thread {
+        val loadingToken = beginEventsLoadingStatus("Loading EVENTS…")
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             val plainFile = newCacheFile("rr3-career-plain")
             try {
                 val name = displayName(uri)
@@ -6892,11 +10305,13 @@ class MainActivity : Activity() {
                     throw IllegalArgumentException("Choose the RR3 data/events.dat.nct file.")
                 }
                 val size = transformUriToCache(uri, plainFile)
+                currentCareerPlainFile = plainFile
                 val payload = JSONObject(NativeBridge.nativeInspectRr3CareerFile(plainFile.absolutePath))
                 if (!payload.optBoolean("ok")) {
                     throw IllegalStateException(payload.optString("error", "Could not parse this career file."))
                 }
                 runOnUiThread {
+                    currentCareerEntry = null
                     renderCareerDetails(name, size.toInt(), payload)
                     careerInspectorStatus.text = "Inspected $name (${size} bytes)."
                     openToolFullScreen("Career Inspector · $name", careerInspectorStatus, careerDetailsContainer)
@@ -6906,12 +10321,917 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { careerInspectorStatus.text = "Android ran out of memory while inspecting this career file." }
             } finally {
-                plainFile.delete()
+                if (currentCareerPlainFile !== plainFile) plainFile.delete()
+                endEventsLoadingStatus(loadingToken)
             }
-        }.start()
+        }
     }
+    private fun renderCareerPathSelector(
+        menu: org.json.JSONArray?,
+        seriesById: Map<Int, JSONObject>,
+        tiersBySeriesId: Map<Int, List<JSONObject>>
+    ) {
+        data class VariantOption(val label: String, val node: JSONObject, val path: String)
+
+        val categories = (0 until (menu?.length() ?: 0)).mapNotNull { menu?.optJSONObject(it) }
+        careerPathSelectorContainer.removeAllViews()
+        if (categories.isEmpty()) {
+            careerPathSelectorContainer.addView(
+                text("The decoded events.dat file contains no career menu categories to build a path from.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+            return
+        }
+
+        val dropdownHeaderRows = mutableMapOf<String, LinearLayout>()
+
+        fun addDropdown(label: String): Spinner {
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(
+                text(label.uppercase(Locale.ROOT), 10, UiPalette.textMuted, bold = true),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            dropdownHeaderRows[label] = header
+            careerPathSelectorContainer.addView(header, matchWrap(top = 7, bottom = 3))
+            return Spinner(this).also { spinner ->
+                spinner.background = rounded(UiPalette.surfaceRaised, dp(11).toFloat()).apply {
+                    setStroke(dp(1), UiPalette.outline)
+                }
+                spinner.setPopupBackgroundDrawable(rounded(UiPalette.surfaceRaised, dp(12).toFloat()).apply {
+                    setStroke(dp(1), UiPalette.outline)
+                })
+                spinner.dropDownVerticalOffset = dp(5)
+                spinner.dropDownWidth = ViewGroup.LayoutParams.MATCH_PARENT
+                spinner.minimumHeight = dp(48)
+                careerPathSelectorContainer.addView(spinner, matchWrap(bottom = 5))
+            }
+        }
+
+        fun addDropdownPlus(label: String, onEdit: (() -> Unit)? = null, onClick: () -> Unit) {
+            val header = dropdownHeaderRows[label] ?: return
+            val plus = compactActionButton("+", onClick).apply {
+                textSize = 19f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                minWidth = dp(40)
+                minHeight = dp(34)
+                setPadding(dp(4), 0, dp(4), 0)
+                contentDescription = "Add $label"
+            }
+            header.addView(
+                plus,
+                LinearLayout.LayoutParams(dp(42), dp(34)).apply { marginStart = dp(6) }
+            )
+            if (onEdit != null) {
+                val edit = compactActionButton("✎", onEdit).apply {
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT
+                    gravity = Gravity.CENTER
+                    minWidth = dp(32)
+                    minHeight = dp(30)
+                    setPadding(dp(3), 0, dp(3), 0)
+                    contentDescription = "Edit $label"
+                }
+                header.addView(
+                    edit,
+                    LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginStart = dp(3) }
+                )
+            }
+        }
+
+        fun setOptions(
+            spinner: Spinner,
+            labels: List<String>,
+            initialPosition: Int = 0,
+            onSelected: (Int) -> Unit
+        ) {
+            spinner.adapter = object : ArrayAdapter<String>(
+                this,
+                android.R.layout.simple_spinner_item,
+                labels
+            ) {
+                private fun styledRow(position: Int, recycled: View?, parent: ViewGroup, dropDown: Boolean): View {
+                    val row = (recycled as? TextView) ?: TextView(this@MainActivity)
+                    row.text = if (dropDown) labels[position] else labels[position] + "   ▾"
+                    row.textSize = if (dropDown) 13f else 12f
+                    row.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                    row.setTextColor(
+                        if (dropDown && position == spinner.selectedItemPosition) UiPalette.primary
+                        else UiPalette.text
+                    )
+                    row.gravity = Gravity.CENTER_VERTICAL
+                    row.includeFontPadding = false
+                    row.maxLines = if (dropDown) 4 else 3
+                    row.ellipsize = null
+                    row.setPadding(dp(13), dp(if (dropDown) 12 else 13), dp(13), dp(if (dropDown) 12 else 13))
+                    row.minimumHeight = dp(46)
+                    row.setBackgroundColor(
+                        if (dropDown && position == spinner.selectedItemPosition) UiPalette.burgundy
+                        else Color.TRANSPARENT
+                    )
+                    return row
+                }
+
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    styledRow(position, convertView, parent, false)
+
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    styledRow(position, convertView, parent, true)
+            }
+            spinner.isEnabled = labels.isNotEmpty()
+            if (labels.isEmpty()) return
+            val safePosition = initialPosition.coerceIn(labels.indices)
+            spinner.setSelection(safePosition, false)
+            spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    if (position in labels.indices) onSelected(position)
+                }
+            }
+            onSelected(safePosition)
+        }
+
+        fun nodeLabel(node: JSONObject, kind: String = "auto"): String =
+            Rr3EditorLogic.cleanCareerMenuLabel(
+                node.optString("nameText").ifBlank { node.optString("nameKey") },
+                kind
+            ).ifBlank { "Unnamed selection" }
+
+        fun collectVariantOptions(classNode: JSONObject, classPath: String): List<VariantOption> {
+            val options = mutableListOf(VariantOption("Direct series", classNode, classPath))
+            fun visit(node: JSONObject, nodePath: String, parentLabels: List<String>) {
+                val pathLabels = parentLabels + nodeLabel(node, "variant")
+                options.add(VariantOption(pathLabels.joinToString("  ›  "), node, nodePath))
+                val children = node.optJSONArray("children")
+                for (index in 0 until (children?.length() ?: 0)) {
+                    val child = children?.optJSONObject(index) ?: continue
+                    visit(child, "$nodePath/$index", pathLabels)
+                }
+            }
+            val children = classNode.optJSONArray("children")
+            for (index in 0 until (children?.length() ?: 0)) {
+                val child = children?.optJSONObject(index) ?: continue
+                visit(child, "$classPath/$index", emptyList())
+            }
+            return options
+        }
+
+        fun addActionRow(buttons: List<TextView>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            buttons.forEachIndexed { index, button ->
+                row.addView(
+                    button,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (index > 0) marginStart = dp(5)
+                    }
+                )
+            }
+            careerPathSelectorContainer.addView(row, matchWrap(top = 5, bottom = 2))
+        }
+
+        val categorySpinner = addDropdown("Category")
+        val classSpinner = addDropdown("Class")
+        val variantSpinner = addDropdown("Season / Variant")
+        val seriesSpinner = addDropdown("Series")
+        val tierSpinner = addDropdown("Tier")
+        val selectedTierContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        careerPathSelectorContainer.addView(selectedTierContainer, matchWrap(top = 8))
+
+        var activeClass: JSONObject? = null
+        var activeVariant: JSONObject? = null
+        var activeVariantPath = ""
+
+        if (currentCareerEntry != null) {
+            addDropdownPlus("Class", onEdit = {
+                val selected = activeClass
+                val entry = currentCareerEntry
+                if (selected == null || entry == null) careerInspectorStatus.text = "Choose a class to edit first."
+                else showCareerMenuNodeDialog(entry, selectedCareerSuperGroupIndex, selectedCareerClassPath, "rename_class", selected)
+            }) {
+                currentCareerEntry?.let {
+                    showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, "", "add_class", null)
+                }
+            }
+            addDropdownPlus("Season / Variant", onEdit = {
+                val selected = activeVariant
+                val entry = currentCareerEntry
+                if (selected == null || entry == null || activeVariantPath == selectedCareerClassPath || selected.optInt("type", -1) != 2) {
+                    careerInspectorStatus.text = "Choose a season / variant to edit first."
+                } else {
+                    showCareerMenuNodeDialog(entry, selectedCareerSuperGroupIndex, activeVariantPath, "rename_variant", selected)
+                }
+            }) {
+                val entry = currentCareerEntry
+                val classNode = activeClass
+                if (entry == null || classNode == null) {
+                    careerInspectorStatus.text = "Choose a class before adding a season / variant."
+                } else {
+                    val children = classNode.optJSONArray("children")
+                    val templates = (0 until (children?.length() ?: 0)).mapNotNull { childIndex ->
+                        val child = children?.optJSONObject(childIndex) ?: return@mapNotNull null
+                        if (child.optInt("type", -1) != 2) return@mapNotNull null
+                        val label = nodeLabel(child, "variant")
+                        if (label.isBlank()) return@mapNotNull null
+                        "$selectedCareerClassPath/$childIndex" to label
+                    }
+                    showCareerMenuNodeDialog(
+                        entry, selectedCareerSuperGroupIndex, selectedCareerClassPath,
+                        "add_variant", null, templates
+                    )
+                }
+            }
+            addDropdownPlus("Series", onEdit = {
+                val selected = seriesById[selectedCareerSeriesId]
+                if (selected == null) careerInspectorStatus.text = "Choose a series to edit first."
+                else showRenameCareerSeriesDialog(selected)
+            }) {
+                if (activeVariant != null) {
+                    currentCareerEntry?.let {
+                        val groupOptions = if (activeVariant?.optInt("type", -1) == 2) {
+                            careerHubGroupOptions(activeClass, seriesById)
+                        } else emptyList()
+                        showNewCareerSeriesDialog(
+                            seriesById.values.toList(), selectedCareerSuperGroupIndex,
+                            activeVariantPath, groupOptions
+                        )
+                    }
+                } else {
+                    careerInspectorStatus.text = "Choose a class or season before adding a series."
+                }
+            }
+            addDropdownPlus("Tier", onEdit = {
+                val seriesId = selectedCareerSeriesId
+                val entry = currentCareerEntry
+                val selected = tiersBySeriesId[seriesId].orEmpty().firstOrNull {
+                    it.optInt("id", -1) == selectedCareerTierId
+                }
+                if (entry == null || seriesId < 0 || selected == null) {
+                    careerInspectorStatus.text = "Choose a tier to edit first."
+                } else {
+                    showCareerTierDialog(
+                        entry, seriesId, selected.optInt("id", -1), "rename",
+                        selected.optString("nameText").ifBlank { selected.optString("displayName") },
+                        selected.optString("displayText").ifBlank { selected.optString("displayTitle") }
+                    )
+                }
+            }) {
+                val seriesId = selectedCareerSeriesId
+                val entry = currentCareerEntry
+                if (entry == null || seriesId < 0) {
+                    careerInspectorStatus.text = "Choose a series before adding a tier."
+                } else {
+                    val availableTiers = tiersBySeriesId[seriesId].orEmpty().sortedBy { it.optInt("index") }
+                    val template = availableTiers.firstOrNull { it.optInt("id", -1) == selectedCareerTierId }
+                        ?: availableTiers.firstOrNull()
+                    if (template == null) {
+                        careerInspectorStatus.text = "This series has no tier to use as a template."
+                    } else {
+                        showCareerTierDialog(
+                            entry, seriesId, template.optInt("id", -1), "add",
+                            template.optString("displayName").ifBlank { template.optString("nameText") },
+                            template.optString("displayTitle").ifBlank { template.optString("displayText") }
+                        )
+                    }
+                }
+            }
+        }
+
+        val categoryLabels = categories.map { it.optString("name").ifBlank { "Career" } }
+        val savedCategoryIndex = selectedCareerSuperGroupIndex.takeIf {
+            it in categories.indices && categories[it].optString("name") == selectedCareerCategoryName
+        } ?: categories.indexOfFirst { it.optString("name") == selectedCareerCategoryName }
+            .takeIf { it >= 0 } ?: 0
+
+        setOptions(categorySpinner, categoryLabels, savedCategoryIndex) { categoryIndex ->
+            val category = categories[categoryIndex]
+            val categoryName = category.optString("name")
+            if (selectedCareerCategoryName != categoryName || selectedCareerSuperGroupIndex != categoryIndex) {
+                selectedCareerClassPath = "0"
+                selectedCareerVariantPath = ""
+                selectedCareerSeriesId = -1
+                selectedCareerTierId = -1
+                selectedCareerDestinationIds = null
+                selectedCareerDestinationLabel = ""
+            }
+            selectedCareerCategoryName = categoryName
+            selectedCareerSuperGroupIndex = categoryIndex
+            val groups = category.optJSONArray("groups")
+            val classes = (0 until (groups?.length() ?: 0)).mapNotNull { groups?.optJSONObject(it) }
+            val classLabels = classes.map { nodeLabel(it, "class") }
+            val desiredClassIndex = selectedCareerClassPath.toIntOrNull()
+                ?.takeIf { it in classes.indices } ?: 0
+
+            setOptions(classSpinner, classLabels, desiredClassIndex) { classIndex ->
+                val selectedClass = classes[classIndex]
+                val classPath = classIndex.toString()
+                if (selectedCareerClassPath != classPath) {
+                    selectedCareerVariantPath = classPath
+                    selectedCareerSeriesId = -1
+                    selectedCareerTierId = -1
+                    selectedCareerDestinationIds = null
+                    selectedCareerDestinationLabel = ""
+                }
+                selectedCareerClassPath = classPath
+                activeClass = selectedClass
+                val variants = collectVariantOptions(selectedClass, classPath)
+                val desiredVariantIndex = variants.indexOfFirst {
+                    it.path == selectedCareerVariantPath
+                }.takeIf { it >= 0 } ?: 0
+
+                setOptions(variantSpinner, variants.map { it.label }, desiredVariantIndex) { variantIndex ->
+                    val selectedVariantOption = variants[variantIndex]
+                    val selectedVariant = selectedVariantOption.node
+                    val variantPath = selectedVariantOption.path
+                    if (selectedCareerVariantPath != variantPath) {
+                        selectedCareerSeriesId = -1
+                        selectedCareerTierId = -1
+                        selectedCareerDestinationIds = null
+                        selectedCareerDestinationLabel = ""
+                    }
+                    selectedCareerVariantPath = variantPath
+                    activeVariant = selectedVariant
+                    activeVariantPath = variantPath
+                    val seriesItems = careerMenuSeriesItems(selectedVariant, seriesById)
+                    val desiredSeriesIndex = seriesItems.indexOfFirst {
+                        it.first == selectedCareerSeriesId
+                    }.takeIf { it >= 0 } ?: 0
+
+                    setOptions(seriesSpinner, seriesItems.map { (id, series) ->
+                        series.optString("displayTitle")
+                            .ifBlank { series.optString("titleText") }
+                            .ifBlank { series.optString("titleKey") }
+                            .ifBlank { "Series $id" }
+                    }, desiredSeriesIndex) { seriesIndex ->
+                        val (seriesId, _) = seriesItems[seriesIndex]
+                        if (selectedCareerSeriesId != seriesId) selectedCareerTierId = -1
+                        selectedCareerSeriesId = seriesId
+                        val tiers = tiersBySeriesId[seriesId].orEmpty().sortedBy { it.optInt("index") }
+                        val desiredTierIndex = tiers.indexOfFirst {
+                            it.optInt("id", -1) == selectedCareerTierId
+                        }.takeIf { it >= 0 } ?: 0
+
+                        setOptions(tierSpinner, tiers.map { tier ->
+                            Rr3EditorLogic.formatCareerTierName(
+                                tier.optString("displayName").ifBlank {
+                                    tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                                },
+                                tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
+                                tier.optInt("index")
+                            )
+                        }, desiredTierIndex) { tierIndex ->
+                            val tier = tiers[tierIndex]
+                            val tierId = tier.optInt("id", -1)
+                            selectedCareerTierId = tierId
+                            val categoryLabel = Rr3EditorLogic.cleanCareerMenuLabel(category.optString("name"), "auto")
+                            val classLabel = nodeLabel(selectedClass, "class")
+                            val variantLabel = selectedVariantOption.label
+                            val seriesLabel = seriesItems[seriesIndex].second.optString("displayTitle")
+                                .ifBlank { seriesItems[seriesIndex].second.optString("titleText") }
+                                .ifBlank { seriesItems[seriesIndex].second.optString("titleKey") }
+                            val tierLabel = Rr3EditorLogic.formatCareerTierName(
+                                tier.optString("displayName").ifBlank {
+                                    tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                                },
+                                tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
+                                tier.optInt("index")
+                            )
+                            selectedCareerDestinationIds = seriesId to tierId
+                            selectedCareerDestinationLabel = listOf(
+                                categoryLabel, classLabel, variantLabel, seriesLabel, tierLabel
+                            ).filter { it.isNotBlank() }.joinToString("  ›  ")
+                            selectedTierContainer.removeAllViews()
+                            val card = LinearLayout(this).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setPadding(dp(10), dp(9), dp(10), dp(9))
+                                background = rounded(UiPalette.surface, dp(9).toFloat())
+                            }
+                            selectedTierContainer.addView(card, matchWrap())
+                            card.addView(
+                                text(selectedCareerDestinationLabel, 12, UiPalette.text, bold = true),
+                                matchWrap()
+                            )
+                            card.addView(
+                                text("${tier.optInt("events")} event configuration(s)", 10, UiPalette.textSecondary),
+                                matchWrap(top = 3)
+                            )
+                            if (currentCareerEntry != null) {
+                                card.addView(
+                                    compactActionButton("Allowed cars · ${tier.optInt("cars")}") {
+                                        showCareerAllowedCarsDialog(seriesId, tierId, tier.optJSONArray("allowedCars"))
+                                    },
+                                    matchWrap(top = 6)
+                                )
+                                card.addView(
+                                    compactActionButton("＋  Add event") {
+                                        showAddCareerEventDialog(seriesId, tierId)
+                                    },
+                                    matchWrap(top = 5)
+                                )
+                                card.addView(
+                                    compactActionButton("Rename tier") {
+                                        showCareerTierDialog(
+                                            currentCareerEntry!!, seriesId, tierId, "rename",
+                                            tier.optString("displayName").ifBlank { tier.optString("nameText") },
+                                            tier.optString("displayTitle").ifBlank { tier.optString("displayText") }
+                                        )
+                                    },
+                                    matchWrap(top = 5)
+                                )
+                                card.addView(
+                                    compactActionButton("Remove tier") {
+                                        confirmRemoveCareerTier(seriesId, tierId, tier.optString("displayName"))
+                                    },
+                                    matchWrap(top = 5)
+                                )
+                            }
+                            lateinit var loadButton: TextView
+                            loadButton = compactActionButton("Load event configurations") {
+                                loadCareerTierEvents(seriesId, tierId, card, loadButton)
+                            }
+                            card.addView(loadButton, matchWrap(top = 5))
+                        }
+                        if (tiers.isEmpty()) {
+                            selectedTierContainer.removeAllViews()
+                            careerInspectorStatus.text = "This series has no tier records."
+                        }
+                    }
+                    if (seriesItems.isEmpty()) {
+                        setOptions(tierSpinner, emptyList()) {}
+                        selectedTierContainer.removeAllViews()
+                        careerInspectorStatus.text = "No series are linked to this season or variant."
+                    }
+                }
+                if (variants.isEmpty()) {
+                    setOptions(seriesSpinner, emptyList()) {}
+                    setOptions(tierSpinner, emptyList()) {}
+                    selectedTierContainer.removeAllViews()
+                    careerInspectorStatus.text = "No season, variant or series entries were found under this class."
+                }
+            }
+            if (classes.isEmpty()) {
+                setOptions(variantSpinner, emptyList()) {}
+                setOptions(seriesSpinner, emptyList()) {}
+                setOptions(tierSpinner, emptyList()) {}
+                selectedTierContainer.removeAllViews()
+                careerInspectorStatus.text = "No class selections were found in this category."
+            }
+        }
+
+        if (currentCareerEntry != null) {
+            addActionRow(listOf(
+                compactActionButton("Rename class") {
+                    val node = activeClass
+                    if (node != null) currentCareerEntry?.let {
+                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "rename_class", node)
+                    }
+                },
+                compactActionButton("Remove class") {
+                    val node = activeClass
+                    if (node != null) currentCareerEntry?.let {
+                        confirmRemoveCareerMenuNode(it, selectedCareerSuperGroupIndex, selectedCareerClassPath, "class", node)
+                    }
+                }
+            ))
+            addActionRow(listOf(
+                compactActionButton("Rename variant") {
+                    val node = activeVariant
+                    if (node != null && activeVariantPath != selectedCareerClassPath) currentCareerEntry?.let {
+                        showCareerMenuNodeDialog(it, selectedCareerSuperGroupIndex, activeVariantPath, "rename_variant", node)
+                    } else careerInspectorStatus.text = "Choose a nested season/variant to rename."
+                },
+                compactActionButton("Remove variant") {
+                    val node = activeVariant
+                    if (node != null && activeVariantPath != selectedCareerClassPath) currentCareerEntry?.let {
+                        confirmRemoveCareerMenuNode(it, selectedCareerSuperGroupIndex, activeVariantPath, "season/variant", node)
+                    } else careerInspectorStatus.text = "Choose a nested season/variant to remove."
+                },
+                compactActionButton("Link existing series") {
+                    if (activeVariant != null) currentCareerEntry?.let {
+                        val groupOptions = if (activeVariant?.optInt("type", -1) == 2) {
+                            careerHubGroupOptions(activeClass, seriesById)
+                        } else emptyList()
+                        showCareerLinkSeriesDialog(
+                            it, selectedCareerSuperGroupIndex, activeVariantPath,
+                            seriesById.values.toList(), groupOptions
+                        )
+                    }
+                }
+            ))
+            addActionRow(listOf(
+                compactActionButton("Edit hub fields") {
+                    val entry = currentCareerEntry
+                    val selectedNode = activeVariant
+                    // The class itself can also be a type-2 hub (for example
+                    // the Formula 1 parent hub). Do not reject it merely
+                    // because its path equals the selected class path.
+                    val node = selectedNode?.takeIf { it.optInt("type", -1) == 2 }
+                        ?: activeClass?.takeIf { it.optInt("type", -1) == 2 }
+                    val nodePath = if (node === selectedNode) activeVariantPath else selectedCareerClassPath
+                    val hub = node?.optJSONObject("hub")
+                    when {
+                        entry == null -> careerInspectorStatus.text = "Open the indexed events.dat.nct from the RR3 depot to edit hub fields."
+                        node == null || hub == null || hub.optBoolean("parseError") ->
+                            careerInspectorStatus.text = "Select a valid Season / Variant hub first. Its hub record could not be decoded."
+                        else -> {
+                            careerInspectorStatus.text = "Opening hub fields for " +
+                                node.optString("nameText").ifBlank { node.optString("nameKey") } + "…"
+                            showCareerHubFieldsDialog(
+                                entry, selectedCareerSuperGroupIndex, nodePath, hub
+                            )
+                        }
+                    }
+                }
+            ))
+        }
+    }
+
+    private fun showCareerMenuNodeDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        operation: String,
+        node: JSONObject?,
+        templateOptions: List<Pair<String, String>> = emptyList()
+    ) {
+        val isRename = operation.startsWith("rename")
+        val nameInput = editBox("Selection name", if (isRename) node?.optString("nameText").orEmpty() else "", numeric = false)
+        val flavourInput = editBox("Optional description", if (isRename) node?.optString("flavourText").orEmpty() else "", numeric = false)
+        val kind = if (operation.contains("variant")) "season / variant" else "class selection"
+        val templateSpinner = if (operation == "add_variant" && templateOptions.isNotEmpty()) {
+            Spinner(this).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    templateOptions.map { it.second }
+                )
+                setSelection(0, false)
+            }
+        } else null
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(text(if (operation == "add_class") "A new class copies an existing class structure. Its menu records are independent." else if (operation == "add_variant") "A new season/variant copies the selected node's RR3 structure. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(nameInput, matchWrap(bottom = 9))
+            if (templateSpinner != null) {
+                addView(text("COPY STRUCTURE FROM", 10, UiPalette.accent, bold = true), matchWrap(top = 10, bottom = 4))
+                addView(templateSpinner, matchWrap(bottom = 7))
+            }
+            addView(text("DESCRIPTION / FLAVOUR", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(flavourInput, matchWrap())
+        }
+        val title = when (operation) { "add_class" -> "Add class selection"; "add_variant" -> "Add season / variant"; else -> "Rename " + kind }
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(body).setNegativeButton("Cancel", null).setPositiveButton(if (isRename) "Save changes" else "Add", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val flavour = flavourInput.text.toString().trim()
+                when {
+                    name.isBlank() -> careerInspectorStatus.text = "Enter a name for this " + kind + "."
+                    name.length > 128 -> careerInspectorStatus.text = "The name must be 128 characters or fewer."
+                    flavour.length > 256 -> careerInspectorStatus.text = "The description must be 256 characters or fewer."
+                    else -> {
+                        dialog.dismiss()
+                        val selectedTemplatePath = templateSpinner?.selectedItemPosition
+                            ?.let(templateOptions::getOrNull)?.first.orEmpty()
+                        runCareerMenuNodePackage(
+                            entry, superGroupIndex, nodePath, operation, name, flavour,
+                            selectedTemplatePath
+                        ) { result ->
+                            val madeIndex = result.optInt("id", -1)
+                            val labelPath = when (operation) {
+                                "add_class" -> madeIndex.takeIf { it >= 0 }?.toString()
+                                "add_variant" -> madeIndex.takeIf { it >= 0 }?.let { "$nodePath/$it" }
+                                "rename_class", "rename_variant" -> nodePath
+                                else -> null
+                            }
+                            if (labelPath != null) {
+                                preferences.edit()
+                                    .putString(careerMenuOverrideKey(superGroupIndex, labelPath, "name"), name)
+                                    .putString(careerMenuOverrideKey(superGroupIndex, labelPath, "flavour"), flavour)
+                                    .apply()
+                            }
+                            when (operation) {
+                                "add_class" -> if (madeIndex >= 0) {
+                                    selectedCareerClassPath = madeIndex.toString()
+                                    selectedCareerVariantPath = selectedCareerClassPath
+                                    selectedCareerSeriesId = -1
+                                    selectedCareerTierId = -1
+                                    selectedCareerDestinationIds = null
+                                }
+                                "add_variant" -> if (madeIndex >= 0) {
+                                    selectedCareerVariantPath = nodePath + "/" + madeIndex
+                                    selectedCareerSeriesId = -1
+                                    selectedCareerTierId = -1
+                                    selectedCareerDestinationIds = null
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmRemoveCareerMenuNode(entry: GameDataFile, superGroupIndex: Int, nodePath: String, kind: String, node: JSONObject) {
+        val displayName = Rr3EditorLogic.cleanCareerMenuLabel(node.optString("nameText").ifBlank { node.optString("nameKey") }, "auto")
+        val operation = if (kind == "class") "remove_class" else "remove_variant"
+        AlertDialog.Builder(this).setTitle("Remove " + displayName + "?")
+            .setMessage("This removes the " + kind + " selection from the Career menu. Its linked series, tiers and events remain in events.dat. Any nested season/variant selections beneath it are removed as menu entries too.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove selection") { _, _ ->
+                runCareerMenuNodePackage(entry, superGroupIndex, nodePath, operation) {
+                    clearCareerMenuOverrides(superGroupIndex, nodePath)
+                    if (kind == "class") { selectedCareerClassPath = "0"; selectedCareerVariantPath = "0" }
+                    else selectedCareerVariantPath = selectedCareerClassPath
+                    selectedCareerSeriesId = -1
+                    selectedCareerTierId = -1
+                    selectedCareerDestinationIds = null
+                    selectedCareerDestinationLabel = ""
+                }
+            }.show()
+    }
+
+    private fun showCareerLinkSeriesDialog(
+        entry: GameDataFile,
+        superGroupIndex: Int,
+        nodePath: String,
+        options: List<JSONObject>,
+        groupOptions: List<CareerHubGroupOption> = emptyList()
+    ) {
+        if (options.isEmpty()) { careerInspectorStatus.text = "There are no series available to link."; return }
+        showSearchableChoiceDialog(
+            "Link a series", "Search series name, description or ID", options,
+            { it.optString("displayTitle").ifBlank { it.optString("titleText").ifBlank { it.optString("titleKey") } } + " · ID " + it.optInt("id") },
+            { item -> listOf(item.optString("titleText"), item.optString("titleKey"), item.optString("descriptionText"), item.optString("descriptionKey"), item.optInt("id").toString()) }
+        ) { selected ->
+            val id = selected.optInt("id", -1)
+            if (id >= 0) {
+                val link = { groupIndex: Int ->
+                    runCareerSeriesLinkPackage(entry, superGroupIndex, nodePath, id, groupIndex) {
+                        selectedCareerSeriesId = id
+                        selectedCareerTierId = -1
+                        selectedCareerDestinationIds = null
+                    }
+                }
+                if (groupOptions.isEmpty()) {
+                    link(-1)
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Choose season group")
+                        .setSingleChoiceItems(groupOptions.map { it.label }.toTypedArray(), 0) { dialog, which ->
+                            dialog.dismiss()
+                            groupOptions.getOrNull(which)?.let { link(it.index) }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun showCareerTierDialog(entry: GameDataFile, seriesId: Int, tierId: Int, operation: String, initialName: String, initialDisplay: String = "") {
+        val add = operation == "add"
+        val nameInput = editBox("Tier name", if (add) "" else initialName, numeric = false)
+        val displayInput = editBox("Tier display title (optional)", if (add) "" else initialDisplay, numeric = false)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(text(if (add) "The new tier copies this tier's RR3 event and allowed-car structure, then receives a new ID and position." else "Only the tier's localized labels change. Its events, allowed cars and series reference are preserved.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(nameInput, matchWrap(bottom = 9))
+            addView(text("DISPLAY TITLE", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
+            addView(displayInput, matchWrap())
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(if (add) "Add tier" else "Rename tier").setView(body).setNegativeButton("Cancel", null).setPositiveButton(if (add) "Create tier" else "Save changes", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val display = displayInput.text.toString().trim().ifBlank { name }
+                when {
+                    name.isBlank() -> careerInspectorStatus.text = "Enter a name for this tier."
+                    name.length > 128 || display.length > 128 -> careerInspectorStatus.text = "Tier labels must be 128 characters or fewer."
+                    else -> {
+                        dialog.dismiss()
+                        runCareerTierPackage(entry, seriesId, if (add) -1 else tierId, if (add) tierId else -1, operation, name, display) { result ->
+                            selectedCareerSeriesId = seriesId
+                            selectedCareerTierId = if (add) result.optInt("id", -1) else tierId
+                            selectedCareerDestinationIds = selectedCareerTierId.takeIf { it >= 0 }?.let { seriesId to it }
+                        }
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmRemoveCareerTier(seriesId: Int, tierId: Int, displayName: String) {
+        val entry = currentCareerEntry ?: return
+        AlertDialog.Builder(this).setTitle("Remove " + displayName.ifBlank { "tier " + tierId } + "?")
+            .setMessage("This permanently removes the tier record and its event configurations from events.dat. The series must retain at least one tier. This cannot be undone from the editor.")
+            .setNegativeButton("Keep tier", null)
+            .setPositiveButton("Remove tier") { _, _ ->
+                runCareerTierPackage(entry, seriesId, tierId, -1, "remove") {
+                    selectedCareerSeriesId = seriesId
+                    selectedCareerTierId = -1
+                    selectedCareerDestinationIds = null
+                    selectedCareerDestinationLabel = ""
+                }
+            }.show()
+    }
+    private fun careerMenuSeriesReferences(node: JSONObject): List<Int> {
+        val refs = mutableListOf<Int>()
+        val pages = node.optJSONArray("pages")
+        for (p in 0 until (pages?.length() ?: 0)) {
+            val page = pages?.optJSONArray(p)
+            for (i in 0 until (page?.length() ?: 0)) {
+                page?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
+            }
+        }
+        val lists = node.optJSONObject("hub")?.optJSONArray("seriesLists")
+        for (p in 0 until (lists?.length() ?: 0)) {
+            val list = lists?.optJSONArray(p)
+            for (i in 0 until (list?.length() ?: 0)) {
+                list?.optInt(i, -1)?.takeIf { it >= 0 }?.let(refs::add)
+            }
+        }
+        return refs.distinct()
+    }
+
+    /**
+     * Career menu page/list entries and hub-card seriesId fields are RR3's
+     * internal series IDs, not positions in the series array. Resolve every
+     * link through the ID map so one season cannot pick an unrelated series
+     * whose array index happens to equal that ID.
+     */
+    private fun careerMenuSeriesItems(
+        node: JSONObject,
+        seriesById: Map<Int, JSONObject>
+    ): List<Pair<Int, JSONObject>> {
+        val found = linkedMapOf<Int, JSONObject>()
+        careerMenuSeriesReferences(node).forEach { seriesId ->
+            seriesById[seriesId]?.let { series ->
+                found.putIfAbsent(seriesId, series)
+            }
+        }
+        val cards = node.optJSONObject("hub")?.optJSONArray("cards")
+        for (index in 0 until (cards?.length() ?: 0)) {
+            val seriesId = cards?.optJSONObject(index)?.optInt("seriesId", -1) ?: -1
+            if (seriesId >= 0) {
+                seriesById[seriesId]?.let { found.putIfAbsent(seriesId, it) }
+            }
+        }
+        return found.entries.map { it.key to it.value }
+    }
+
+    private fun renderCareerMenuNode(
+        node: JSONObject,
+        depth: Int,
+        target: LinearLayout,
+        seriesById: Map<Int, JSONObject>,
+        tiersBySeriesId: Map<Int, List<JSONObject>>
+    ) {
+        val title = Rr3EditorLogic.cleanCareerMenuLabel(
+            node.optString("nameText").ifBlank { node.optString("nameKey") }
+        )
+        val subtitle = Rr3EditorLogic.cleanCareerMenuLabel(node.optString("flavourText"), "variant")
+        val pages = node.optJSONArray("pages")
+        val seriesRefs = (0 until (pages?.length() ?: 0)).sumOf { pageIndex ->
+            pages?.optJSONArray(pageIndex)?.length() ?: 0
+        }
+        val hub = node.optJSONObject("hub")
+        val hubHeaderTexts = hub?.optJSONArray("headerTexts")
+        val visibleHubHeader = (0 until (hubHeaderTexts?.length() ?: 0))
+            .mapNotNull { index -> hubHeaderTexts?.optString(index)?.takeIf { it.isNotBlank() } }
+            .joinToString(" · ")
+        val hubLists = hub?.optJSONArray("seriesLists")
+        val hubSeriesRefs = (0 until (hubLists?.length() ?: 0)).sumOf { listIndex ->
+            hubLists?.optJSONArray(listIndex)?.length() ?: 0
+        }
+        val hubCards = hub?.optJSONArray("cards")
+        val linkedSeries = careerMenuSeriesItems(node, seriesById)
+        val indent = dp((depth * 12).coerceAtMost(48))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10) + indent, dp(8), dp(10), dp(8))
+            background = rounded(UiPalette.surface, dp(9).toFloat())
+        }
+        target.addView(card, matchWrap(bottom = 6))
+        card.addView(text(title, 12, UiPalette.text, bold = true), matchWrap())
+        if (subtitle.isNotBlank()) {
+            card.addView(text(subtitle, 10, UiPalette.textSecondary), matchWrap(top = 2))
+        }
+        if (visibleHubHeader.isNotBlank()) {
+            card.addView(
+                text("Hub fields · " + visibleHubHeader, 9, UiPalette.textSecondary),
+                matchWrap(top = 3)
+            )
+        }
+        val childCount = node.optJSONArray("children")?.length() ?: 0
+        if (seriesRefs > 0 || hubSeriesRefs > 0 || childCount > 0) {
+            card.addView(
+                text("${seriesRefs + hubSeriesRefs} series reference(s) · ${hubCards?.length() ?: 0} hub card(s) · $childCount nested group(s)", 9, UiPalette.textSubtle),
+                matchWrap(top = 3)
+            )
+        }
+        for (cardIndex in 0 until (hubCards?.length() ?: 0)) {
+            val hubCard = hubCards?.optJSONObject(cardIndex) ?: continue
+            val hubTitle = hubCard.optString("titleText").ifBlank { hubCard.optString("titleKey") }
+            val hubDescription = hubCard.optString("descriptionText")
+            card.addView(text(hubTitle, 11, UiPalette.text, bold = true), matchWrap(top = 5))
+            if (hubDescription.isNotBlank()) {
+                card.addView(text(hubDescription, 10, UiPalette.textSecondary), matchWrap(top = 2))
+            }
+        }
+        for ((seriesId, seriesItem) in linkedSeries.take(12)) {
+            val seriesTitle = seriesItem.optString("displayTitle").ifBlank {
+                seriesItem.optString("titleText").ifBlank { seriesItem.optString("titleKey") }
+            }
+            val seriesDescription = seriesItem.optString("displayDescription")
+            val linkedTiers = tiersBySeriesId[seriesId].orEmpty()
+            val seriesCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                background = rounded(UiPalette.background, dp(8).toFloat())
+            }
+            card.addView(seriesCard, matchWrap(top = 5))
+            seriesCard.addView(text(seriesTitle, 11, UiPalette.text, bold = true), matchWrap())
+            if (seriesDescription.isNotBlank()) {
+                seriesCard.addView(text(seriesDescription, 9, UiPalette.textSecondary), matchWrap(top = 2))
+            }
+            if (linkedTiers.isNotEmpty()) {
+                val tiersContainer = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+                val tiersToggle = actionButton("Show ${linkedTiers.size} tier(s)") {
+                    tiersContainer.visibility =
+                        if (tiersContainer.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                }
+                seriesCard.addView(tiersToggle, matchWrap(top = 5))
+                seriesCard.addView(tiersContainer, matchWrap(top = 3))
+                linkedTiers.sortedBy { it.optInt("index") }.forEach { tier ->
+                    val tierId = tier.optInt("id", -1)
+                    val tierTitle = Rr3EditorLogic.formatCareerTierName(
+                        tier.optString("displayName").ifBlank {
+                            tier.optString("nameText").ifBlank { tier.optString("nameKey") }
+                        },
+                        tier.optString("displayTitle").ifBlank { tier.optString("displayText") },
+                        tier.optInt("index")
+                    )
+                    val tierCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(8), dp(7), dp(8), dp(7))
+                        background = rounded(UiPalette.surfaceRaised, dp(7).toFloat())
+                    }
+                    tiersContainer.addView(tierCard, matchWrap(top = 4))
+                    tierCard.addView(
+                        text(tierTitle.ifBlank { "Tier " + (tier.optInt("index") + 1) }, 11, UiPalette.text, bold = true),
+                        matchWrap()
+                    )
+                    tierCard.addView(
+                        text("${tier.optInt("events")} event configuration(s)", 9, UiPalette.textSubtle),
+                        matchWrap(top = 2)
+                    )
+                    if (tierId >= 0 && seriesId >= 0) {
+                        lateinit var eventsButton: TextView
+                        eventsButton = compactActionButton("Show event configurations") {
+                            loadCareerTierEvents(seriesId, tierId, tierCard, eventsButton)
+                        }
+                        tierCard.addView(eventsButton, matchWrap(top = 4))
+                    }
+                }
+            }
+        }
+        if (linkedSeries.size > 12) {
+            card.addView(
+                text("Showing 12 of ${linkedSeries.size} linked series", 9, UiPalette.textSubtle),
+                matchWrap(top = 3)
+            )
+        }
+        val children = node.optJSONArray("children")
+        for (index in 0 until (children?.length() ?: 0)) {
+            children?.optJSONObject(index)?.let {
+                renderCareerMenuNode(it, depth + 1, target, seriesById, tiersBySeriesId)
+            }
+        }
+    }
+
     private fun renderCareerDetails(name: String, size: Int, payload: JSONObject) {
         careerDetailsContainer.removeAllViews()
+        careerPathSelectorContainer.removeAllViews()
         val summary = text(
             "$name · $size bytes\nFormat version: 0x${payload.optInt("version").toString(16).uppercase()}\n" +
                 "Tracks: ${payload.optInt("tracks")} · Series: ${payload.optInt("seriesCount")} · " +
@@ -6921,19 +11241,73 @@ class MainActivity : Activity() {
             UiPalette.text
         )
         careerDetailsContainer.addView(summary, matchWrap(bottom = 12))
-        careerDetailsContainer.addView(
-            text(
-                "Search every decoded series and tier. The display is capped per group so large career files remain responsive.",
-                11,
-                UiPalette.textSubtle
-            ),
-            matchWrap(bottom = 7)
-        )
-        val search = editBox("Search series IDs, text keys, types, or tier IDs", "", numeric = false)
+        val menu = payload.optJSONArray("menu")
+        val menuSeries = payload.optJSONArray("series")
+        // Every career menu page, hub list and card points to the series'
+        // internal RR3 ID. Never use the series array position as a fallback.
+        val menuSeriesById = linkedMapOf<Int, JSONObject>()
+        for (index in 0 until (menuSeries?.length() ?: 0)) {
+            val item = menuSeries?.optJSONObject(index) ?: continue
+            val id = item.optInt("id", -1)
+            if (id >= 0) menuSeriesById[id] = item
+        }
+        val menuTiers = payload.optJSONArray("tiers")
+        val menuTiersBySeriesId = (0 until (menuTiers?.length() ?: 0))
+            .mapNotNull { menuTiers?.optJSONObject(it) }
+            .groupBy { it.optInt("seriesId", -1) }
+        if ((menu?.length() ?: 0) > 0) {
+            renderCareerPathSelector(menu, menuSeriesById, menuTiersBySeriesId)
+            val hierarchyExpanded = preferences.getBoolean("career_menu_hierarchy_expanded", true)
+            careerDetailsContainer.addView(
+                sectionToggleRow("IN-GAME MENU HIERARCHY", "${menu?.length() ?: 0} groups", hierarchyExpanded) {
+                    preferences.edit()
+                        .putBoolean("career_menu_hierarchy_expanded", !hierarchyExpanded)
+                        .apply()
+                    renderCareerDetails(name, size, payload)
+                },
+                matchWrap(bottom = 7)
+            )
+            if (hierarchyExpanded) {
+                for (menuIndex in 0 until (menu?.length() ?: 0)) {
+                    val group = menu?.optJSONObject(menuIndex) ?: continue
+                    val groupCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(11), dp(9), dp(11), dp(9))
+                        background = rounded(UiPalette.surfaceRaised, dp(10).toFloat())
+                    }
+                    careerDetailsContainer.addView(groupCard, matchWrap(bottom = 8))
+                    groupCard.addView(
+                        text(Rr3EditorLogic.cleanCareerMenuLabel(group.optString("name")), 14, UiPalette.text, bold = true),
+                        matchWrap(bottom = 5)
+                    )
+                    val nodes = group.optJSONArray("groups")
+                    for (nodeIndex in 0 until (nodes?.length() ?: 0)) {
+                        nodes?.optJSONObject(nodeIndex)?.let {
+                            renderCareerMenuNode(it, 0, groupCard, menuSeriesById, menuTiersBySeriesId)
+                        }
+                    }
+                }
+            }
+        } else {
+            careerPathSelectorContainer.addView(
+                text("No career menu hierarchy was found in this events.dat file. The path selector needs the menu records to map categories to series.", 11, UiPalette.textSubtle),
+                matchWrap()
+            )
+        }
+        val series = payload.optJSONArray("series")
+        val trackNames = payload.optJSONArray("trackNames")
+        careerTrackNames = (0 until (trackNames?.length() ?: 0))
+            .mapNotNull { trackNames?.optString(it)?.takeIf(String::isNotBlank) }
+            .distinct()
+        val tierPayload = payload.optJSONArray("tiers")
+        val eventTypePayload = payload.optJSONArray("eventTypes")
+        careerAvailableEventTypes = (0 until (eventTypePayload?.length() ?: 0))
+            .mapNotNull { eventTypePayload?.optInt(it) }
+            .distinct().sorted()
+        val search = editBox("Search series, tier names, text keys or IDs", "", numeric = false)
         careerDetailsContainer.addView(search, matchWrap(bottom = 10))
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         careerDetailsContainer.addView(results, matchWrap())
-        val series = payload.optJSONArray("series")
         val tiers = payload.optJSONArray("tiers")
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -6954,64 +11328,291 @@ class MainActivity : Activity() {
         target.removeAllViews()
         val query = rawQuery.trim().lowercase(Locale.ROOT)
         val maxRowsPerGroup = 120
-        val matchingSeries = (0 until (series?.length() ?: 0)).mapNotNull { index ->
-            series?.optJSONObject(index)
-        }.filter { item ->
-            query.isEmpty() || listOf(
-                item.optInt("id").toString(),
-                item.optString("titleKey"),
-                item.optString("descriptionKey"),
-                item.optInt("type").toString()
-            ).any { it.lowercase(Locale.ROOT).contains(query) }
+        val seriesItems = (0 until (series?.length() ?: 0)).mapNotNull { series?.optJSONObject(it) }
+        val seriesById = seriesItems.associateBy { it.optInt("id") }
+        val matchingSeries = seriesItems.filter { item ->
+            Rr3EditorLogic.matchesTextQuery(
+                listOf(
+                    item.optInt("id").toString(), item.optString("titleKey"),
+                    item.optString("descriptionKey"), item.optString("titleText"),
+                    item.optString("descriptionText"), item.optString("displayTitle"),
+                    item.optString("displayDescription"), item.optInt("type").toString()
+                ), query
+            )
         }
+        val seriesExpanded = preferences.getBoolean("career_series_results_expanded", true)
         target.addView(
-            text("SERIES · ${matchingSeries.size} match(es)", 11, UiPalette.accent, bold = true),
-            matchWrap(bottom = 7)
+            sectionToggleRow("SERIES", "${matchingSeries.size} match(es)", seriesExpanded) {
+                preferences.edit().putBoolean("career_series_results_expanded", !seriesExpanded).apply()
+                renderCareerSearchResults(rawQuery, series, tiers, target)
+            },
+            matchWrap(bottom = 3)
         )
-        matchingSeries.take(maxRowsPerGroup).forEach { item ->
-            val row = "${item.optInt("id")}  ·  ${item.optString("titleKey")}\n" +
-                "${item.optString("descriptionKey")}  ·  type ${item.optInt("type")}"
-            target.addView(text(row, 11, UiPalette.text), matchWrap(bottom = 5))
+        if (seriesExpanded) {
+            matchingSeries.take(maxRowsPerGroup).forEach { item ->
+                val title = item.optString("displayTitle").ifBlank { item.optString("titleText") }
+                val description = item.optString("displayDescription").ifBlank { item.optString("descriptionText") }
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(UiPalette.surface, dp(9).toFloat())
+                }
+                target.addView(card, matchWrap(bottom = 6))
+                card.addView(text("${item.optInt("id")}  ·  $title", 13, UiPalette.text, bold = true), matchWrap())
+                card.addView(text(description.ifBlank { "No description string resolved" }, 11, UiPalette.textSecondary), matchWrap(top = 3))
+                val unresolved = !item.optBoolean("titleResolved", false) ||
+                    (item.optString("descriptionKey").isNotBlank() && !item.optBoolean("descriptionResolved", false))
+                card.addView(
+                    text(if (unresolved) "Readable fallback · type ${item.optInt("type")}" else "RR3 series · type ${item.optInt("type")}", 9, UiPalette.textSubtle),
+                    matchWrap(top = 3)
+                )
+                if (currentCareerEntry != null) {
+                    val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    actions.addView(
+                        compactActionButton("Rename") { showRenameCareerSeriesDialog(item) },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+                    )
+                    actions.addView(
+                        compactActionButton("Hide from game menu") { confirmHideCareerSeries(item) },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    card.addView(actions, matchWrap(top = 7))
+                    card.addView(
+                        compactActionButton("Delete series and all tiers") { confirmDeleteCareerSeries(item) },
+                        matchWrap(top = 5)
+                    )
+                }
+            }
+            if (matchingSeries.size > maxRowsPerGroup) {
+                target.addView(text("Showing the first $maxRowsPerGroup of ${matchingSeries.size} matches. Refine the search to find a specific series.", 11, UiPalette.textSubtle), matchWrap(top = 4))
+            }
         }
-        if (matchingSeries.size > maxRowsPerGroup) {
-            target.addView(
-                text("Showing the first $maxRowsPerGroup of ${matchingSeries.size} matches. Refine the search to find a specific series.", 11, UiPalette.textSubtle),
-                matchWrap(top = 4)
+        val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { tiers?.optJSONObject(it) }.filter { item ->
+            val parentSeries = seriesById[item.optInt("seriesId")]
+            val parentTitle = parentSeries?.optString("displayTitle").orEmpty()
+                .ifBlank { parentSeries?.optString("titleText").orEmpty() }
+            Rr3EditorLogic.matchesTextQuery(
+                listOf(
+                    item.optInt("id").toString(), item.optInt("seriesId").toString(),
+                    item.optInt("cars").toString(), item.optInt("events").toString(),
+                    item.optString("nameKey"), item.optString("displayKey"),
+                    item.optString("nameText"), item.optString("displayText"),
+                    item.optString("displayName"), item.optString("displayTitle"),
+                    parentTitle, parentSeries?.optString("titleKey").orEmpty()
+                ), query
             )
         }
-        val matchingTiers = (0 until (tiers?.length() ?: 0)).mapNotNull { index ->
-            tiers?.optJSONObject(index)
-        }.filter { item ->
-            query.isEmpty() || listOf(
-                item.optInt("id").toString(),
-                item.optInt("seriesId").toString(),
-                item.optInt("cars").toString(),
-                item.optInt("events").toString()
-            ).any { it.lowercase(Locale.ROOT).contains(query) }
-        }
+        val tiersExpanded = preferences.getBoolean("career_tiers_results_expanded", true)
         target.addView(
-            text("TIER STRUCTURE · ${matchingTiers.size} match(es)", 11, UiPalette.accent, bold = true),
-            matchWrap(top = 12, bottom = 7)
+            sectionToggleRow("TIER STRUCTURE", "${matchingTiers.size} match(es)", tiersExpanded) {
+                preferences.edit().putBoolean("career_tiers_results_expanded", !tiersExpanded).apply()
+                renderCareerSearchResults(rawQuery, series, tiers, target)
+            },
+            matchWrap(top = 10, bottom = 3)
         )
-        matchingTiers.take(maxRowsPerGroup).forEach { item ->
-            target.addView(
-                text(
-                    "Tier ${item.optInt("id")} · series ${item.optInt("seriesId")} · " +
-                        "${item.optInt("cars")} allowed cars · ${item.optInt("events")} events",
-                    11,
-                    UiPalette.text
-                ),
-                matchWrap(bottom = 4)
-            )
-        }
-        if (matchingTiers.size > maxRowsPerGroup) {
-            target.addView(
-                text("Showing the first $maxRowsPerGroup of ${matchingTiers.size} matches. Refine the search to find a specific tier.", 11, UiPalette.textSubtle),
-                matchWrap(top = 4)
-            )
+        if (tiersExpanded) {
+            matchingTiers.take(maxRowsPerGroup).forEach { item ->
+                val tierLabel = Rr3EditorLogic.formatCareerTierName(
+                    item.optString("displayName").ifBlank {
+                        item.optString("nameText").ifBlank { item.optString("nameKey") }
+                    },
+                    item.optString("displayTitle").ifBlank { item.optString("displayText") },
+                    item.optInt("index")
+                ).ifBlank { "Tier " + (item.optInt("index") + 1) }
+                val seriesId = item.optInt("seriesId")
+                val tierId = item.optInt("id")
+                val parentSeries = seriesById[seriesId]
+                val parentTitle = parentSeries?.optString("displayTitle").orEmpty()
+                    .ifBlank { parentSeries?.optString("titleText").orEmpty() }
+                val tierCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = rounded(UiPalette.surface, dp(9).toFloat())
+                }
+                target.addView(tierCard, matchWrap(bottom = 7))
+                tierCard.addView(text(tierLabel, 12, UiPalette.text, bold = true), matchWrap())
+                tierCard.addView(
+                    text(parentTitle + " · Tier " + (item.optInt("index") + 1) + " · Series " + seriesId +
+                        " · " + item.optInt("cars") + " allowed cars · " + item.optInt("events") + " events",
+                        10, UiPalette.textSecondary),
+                    matchWrap(top = 3)
+                )
+                if (currentCareerEntry != null) {
+                    tierCard.addView(
+                        compactActionButton("Allowed cars · ${item.optInt("cars")}") {
+                            showCareerAllowedCarsDialog(seriesId, tierId, item.optJSONArray("allowedCars"))
+                        },
+                        matchWrap(top = 7, bottom = 3)
+                    )
+                    tierCard.addView(
+                        compactActionButton("＋  Add event") { showAddCareerEventDialog(seriesId, tierId) },
+                        matchWrap(top = 3, bottom = 5)
+                    )
+                }
+                if (item.optInt("events") > 0) {
+                    var loadButton: TextView? = null
+                    loadButton = compactActionButton("Show ${item.optInt("events")} event(s)") {
+                        loadCareerTierEvents(seriesId, tierId, tierCard, loadButton)
+                    }
+                    tierCard.addView(loadButton, matchWrap(top = 5))
+                } else {
+                    tierCard.addView(text("No event records in this tier.", 11, UiPalette.textSubtle), matchWrap(top = 5))
+                }
+            }
+            if (matchingTiers.size > maxRowsPerGroup) {
+                target.addView(text("Showing the first $maxRowsPerGroup of ${matchingTiers.size} matches. Search by series name, tier name or ID to narrow the list.", 11, UiPalette.textSubtle), matchWrap(top = 4))
+            }
         }
         if (matchingSeries.isEmpty() && matchingTiers.isEmpty()) {
             target.addView(text("No series or tiers match this search.", 12, UiPalette.textSubtle), matchWrap())
+        }
+    }
+
+    private fun loadCareerTierEvents(
+        seriesId: Int,
+        tierId: Int,
+        tierCard: LinearLayout,
+        it: TextView?
+    ) {
+        val source = currentCareerPlainFile
+        if (source == null || !source.isFile) {
+            careerInspectorStatus.text = "The decoded events.dat cache is no longer available. Reload Career data and try again."
+            return
+        }
+        it?.isEnabled = false
+        it?.text = "Loading events…"
+        val loadingToken = beginEventsLoadingStatus("Loading EVENTS…")
+        Rr3BackgroundExecutor.execute(showProgress = false) {
+            try {
+                val payload = JSONObject(NativeBridge.nativeInspectRr3CareerTierFile(source.absolutePath, seriesId, tierId))
+                if (!payload.optBoolean("ok")) throw IllegalStateException(payload.optString("error", "Could not load this tier's events."))
+                val events = payload.optJSONArray("eventItems") ?: org.json.JSONArray()
+                val requestedTrackNames = (0 until events.length()).mapNotNull { index ->
+                    events.optJSONObject(index)?.optString("track")?.takeIf { it.isNotBlank() }
+                }.toSet()
+                val unresolvedTrackNames = requestedTrackNames.map { it.lowercase(Locale.ROOT) }.toMutableSet()
+                unresolvedTrackNames.removeAll(careerTrackDetailsCache.keys)
+                if (unresolvedTrackNames.isNotEmpty()) {
+                    val trackEntries = indexedGameFiles.filter { entry ->
+                        val path = entry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                        path.startsWith("tracks/data/") && path.endsWith(".bin.nct")
+                    }
+                    for (trackEntry in trackEntries) {
+                        if (unresolvedTrackNames.isEmpty()) break
+                        val fileKey = trackEntry.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                        val trackInfo = careerTrackFileDetailsCache[fileKey] ?: runCatching {
+                            JSONObject(NativeBridge.nativeInspectRr3Track(readGameFile(trackEntry)))
+                        }.getOrNull()?.takeIf { it.optBoolean("ok") }?.also {
+                            careerTrackFileDetailsCache[fileKey] = it
+                        }
+                        val displayName = trackInfo?.optString("name").orEmpty()
+                        if (displayName.isNotBlank()) {
+                            val displayKey = displayName.lowercase(Locale.ROOT)
+                            careerTrackDetailsCache[displayKey] = trackInfo!!
+                            unresolvedTrackNames.remove(displayKey)
+                        }
+                    }
+                }
+                val eventTrackDetails = requestedTrackNames.associateWith { trackName ->
+                    careerTrackDetailsCache[trackName.lowercase(Locale.ROOT)]
+                }
+                runOnUiThread {
+                    it?.let { button -> tierCard.removeView(button) }
+                    if (events.length() == 0) {
+                        tierCard.addView(text("No event records in this tier.", 11, UiPalette.textSubtle), matchWrap(top = 5))
+                    } else {
+                        for (eventIndex in 0 until events.length()) {
+                            val event = events.optJSONObject(eventIndex) ?: continue
+                            val eventId = event.optInt("id", -1)
+                            val eventType = event.optInt("type")
+                            val eventTrack = event.optString("track")
+                            val trackInfo = eventTrackDetails[eventTrack]
+                            val trackFolder = trackInfo?.optString("folder").orEmpty()
+                            val circuitBaseName = trackFolder.substringAfterLast('/').replace('_', ' ')
+                                .takeIf { it.isNotBlank() } ?: eventTrack
+                            val timeVariant = trackInfo?.optString("time").orEmpty().takeIf {
+                                it.isNotBlank() && !it.equals("Noon", true) && !it.equals("Day", true)
+                            }
+                            val circuitName = if (timeVariant != null) "$circuitBaseName ($timeVariant)" else circuitBaseName
+                            val circuitLayout = trackInfo?.optString("layout").orEmpty()
+                            val eventPathLabel = buildList {
+                                add(careerEventTypeLabel(eventType).uppercase(Locale.ROOT).replace("-", " "))
+                                if (circuitName.isNotBlank()) add(circuitName)
+                                if (circuitLayout.isNotBlank()) add(circuitLayout)
+                            }.joinToString("  >  ")
+                            val eventRow = LinearLayout(this).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setPadding(dp(9), dp(8), dp(9), dp(8))
+                                background = rounded(UiPalette.background, dp(8).toFloat())
+                            }
+                            tierCard.addView(eventRow, matchWrap(top = 5))
+                            eventRow.addView(text(eventPathLabel.ifBlank { "Event $eventId  ·  $eventTrack" }, 12, UiPalette.text, bold = true), matchWrap())
+                            eventRow.addView(
+                                text("${careerEventTypeLabel(eventType)} · ${event.optInt("laps")} laps · Fame ${event.optInt("fame")} · Reward ${event.optInt("reward")}", 10, UiPalette.textSecondary),
+                                matchWrap(top = 3)
+                            )
+                            if (currentCareerEntry != null && eventId >= 0) {
+                                eventRow.addView(
+                                    compactActionButton("Modify event") {
+                                        showModifyCareerEventDialog(seriesId, tierId, event)
+                                    },
+                                    matchWrap(top = 6)
+                                )
+                                eventRow.addView(
+                                    compactActionButton("Remove event") {
+                                        confirmRemoveCareerEvent(seriesId, tierId, eventId, eventTrack)
+                                    },
+                                    matchWrap(top = 6)
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    it?.isEnabled = true
+                    it?.text = "Retry loading events"
+                    careerInspectorStatus.text = error.message ?: "Could not load tier events."
+                }
+            } catch (error: OutOfMemoryError) {
+                runOnUiThread {
+                    it?.isEnabled = true
+                    it?.text = "Retry loading events"
+                    careerInspectorStatus.text = "Android ran out of memory while loading this tier's events."
+                }
+            } finally {
+                endEventsLoadingStatus(loadingToken)
+            }
+        }
+    }
+
+    private fun renderHomeQuickAccess() {
+        if (!::homeQuickAccessContainer.isInitialized) return
+        homeQuickAccessContainer.removeAllViews()
+        val tools = listOf(
+            "Index", "Save Editor", "Data Editor", "Car Editor", "Liveries",
+            "Career", "Track Inspector", "Vehicle Lab", "UV Export", "Livery Studio",
+            "Batch Tools", "Asset Graph", "Event Explorer", "Binary Lab",
+            "Depot Diagnostics", "Modification History", "Projects", "Settings", "About"
+        ).distinct()
+        val popular = tools.map { tool ->
+            Triple(tool, preferences.getInt("tool_usage_$tool", 0), preferences.getLong("tool_last_used_$tool", 0L))
+        }.filter { it.second > 0 }
+            .sortedWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenByDescending { it.third })
+            .take(6).map { it.first }
+        if (popular.isEmpty()) {
+            homeQuickAccessContainer.addView(text("Your most-used tools will appear here as you use them.", 11, UiPalette.textSubtle), matchWrap())
+            return
+        }
+        popular.chunked(2).forEachIndexed { rowIndex, rowTools ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowTools.forEachIndexed { index, tool ->
+                val button = actionButton(tool) { selectTabAction?.invoke(tool) }
+                row.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index == 0 && rowTools.size > 1) marginEnd = dp(6)
+                })
+            }
+            homeQuickAccessContainer.addView(row, matchWrap(top = if (rowIndex == 0) 0 else 6))
         }
     }
 
@@ -7135,7 +11736,8 @@ class MainActivity : Activity() {
     private fun openEditableDataFile(uri: Uri) {
         closeDataEditorAction?.invoke()
         dataEditorStatus.text = "Reading data file…"
-        Thread {
+        val loadingToken = beginLoadingProgress("Reading and preparing data file…")
+        Rr3BackgroundExecutor.execute(showProgress = false) {
             val careerFile = newCacheFile("rr3-career-source")
             val careerTextFile = newCacheFile("rr3-career-edit", ".txt")
             val plainTextFile = newCacheFile("rr3-plain-text-source", ".txt")
@@ -7183,7 +11785,7 @@ class MainActivity : Activity() {
                             summary.optInt("events") + " events."
                         showCareerEditableEditor(name, careerFile, careerTextFile, pager, firstPage, summary)
                     }
-                    return@Thread
+                    return@execute
                 }
                 val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 if (extension == "txt") {
@@ -7215,7 +11817,7 @@ class MainActivity : Activity() {
                             encodeGameText = needsGameTextEncoding
                         )
                     }
-                    return@Thread
+                    return@execute
                 }
                 if (extension == "gui") {
                     throw IllegalArgumentException("Use the RR3 File Conversion card in Data Editor for this .gui file.")
@@ -7253,8 +11855,9 @@ class MainActivity : Activity() {
                     plainTextPager?.close()
                     plainTextFile.delete()
                 }
+                endLoadingProgress(loadingToken)
             }
-        }.start()
+        }
     }
     private fun keepOuterPageFromStealingEditorTouch(editor: EditText) {
         editor.setOnTouchListener { _, event ->
@@ -7574,12 +12177,15 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        Rr3BackgroundExecutor.setProgressObserver(null)
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         if (shizukuBound) runCatching {
             Shizuku.unbindUserService(shizukuServiceArgs, shizukuServiceConnection, true)
         }
         shizukuStorageService = null
         shizukuBound = false
+        logRr3("app", "RR3 Tool session ended")
+        runCatching { rr3LogExecutor.shutdown() }
         super.onDestroy()
     }
     @Suppress("DEPRECATION")
@@ -7594,7 +12200,8 @@ class MainActivity : Activity() {
         workingTextFile: File,
         pager: CareerTextPager,
         firstPage: CareerTextPage,
-        summary: JSONObject
+        summary: JSONObject,
+        sourceEntry: GameDataFile? = null
     ) {
         val encryptedSource = sourceName.lowercase(Locale.ROOT).endsWith(".nct")
         val pageEditors = mutableListOf<EditText>()
@@ -7714,7 +12321,7 @@ class MainActivity : Activity() {
             }
             isLoadingPage = true
             loadStatus.text = "Loading more career data…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 var nextPage: CareerTextPage? = null
                 var failure: String? = null
                 try {
@@ -7750,7 +12357,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }.start()
+            }
         }
         fun ensureCareerPageLoaded(pageIndex: Int, onReady: () -> Unit) {
             if (pageEditors.size > pageIndex) {
@@ -7788,7 +12395,7 @@ class MainActivity : Activity() {
             }
             val overrides = pageEditors.map { it.text.toString() }
             findStatus.text = "Searching all series, tiers and events…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val found = try {
                     pager.findMatch(query, startPage, startOffset, forward, overrides)
                 } catch (error: Exception) {
@@ -7828,7 +12435,7 @@ class MainActivity : Activity() {
                         findStatus.text = "Match at line ${found.lineNumber} · section ${found.pageIndex + 1}. Prev/Next wrap through the entire file."
                     }
                 }
-            }.start()
+            }
         }
         previousFind.setOnClickListener {
             pendingCareerFind?.let(findHandler::removeCallbacks)
@@ -7867,7 +12474,7 @@ class MainActivity : Activity() {
             val editedPages = pageEditors.map { it.text.toString() }
             loadStatus.text = "Merging the edited text and rebuilding the career file…"
             dataEditorStatus.text = "Rebuilding " + sourceName + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val mergedTextFile = newCacheFile("rr3-career-merged", ".txt")
                 val rebuiltPlain = newCacheFile("rr3-career-built")
                 var outputFile: File? = null
@@ -7899,21 +12506,36 @@ class MainActivity : Activity() {
                     }
                     val readyFile = outputFile
                         ?: throw IllegalStateException("The rebuilt career file was not created.")
-                    pendingTransformedData = null
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = readyFile
-                    pendingTransformedSize = readyFile.length()
-                    pendingTransformedName = sourceName
-                    pendingOutputForDataEditor = true
-                    pendingOutputForBrowser = false
-                    pendingOutputForCarEditor = false
-                    runOnUiThread {
-                        building = false
-                        closeEditor()
-                        val outputKind = if (encryptedSource) "re-encoded .dat.nct" else "rebuilt .dat"
-                        dataEditorStatus.text =
-                            "Built " + outputKind + " (" + readyFile.length() + " bytes). Choose where to save it."
-                        launchRr3OutputPicker()
+                    if (sourceEntry != null) {
+                        writeIndexedDepotFileFromCache(
+                            sourceEntry, readyFile, "Career Editor", listOf("career text sections")
+                        )
+                        readyFile.delete()
+                        runOnUiThread {
+                            building = false
+                            closeEditor()
+                            dataEditorStatus.text =
+                                "Saved and verified ${sourceEntry.relativePath} · " +
+                                    (if (encryptedSource) "RR3 NCT encryption retained." else "career data rebuilt.")
+                            loadStatus.text = "Saved directly to the indexed RR3 depot."
+                        }
+                    } else {
+                        pendingTransformedData = null
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = readyFile
+                        pendingTransformedSize = readyFile.length()
+                        pendingTransformedName = sourceName
+                        pendingOutputForDataEditor = true
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        runOnUiThread {
+                            building = false
+                            closeEditor()
+                            val outputKind = if (encryptedSource) "re-encoded .dat.nct" else "rebuilt .dat"
+                            dataEditorStatus.text =
+                                "Built " + outputKind + " (" + readyFile.length() + " bytes). Choose where to save it."
+                            launchRr3OutputPicker()
+                        }
                     }
                 } catch (e: Exception) {
                     rebuiltPlain.delete()
@@ -7937,7 +12559,7 @@ class MainActivity : Activity() {
                             "Android ran out of memory while rebuilding. The original file remains unchanged."
                     }
                 }
-            }.start()
+            }
         }
         addPage(firstPage)
         val content = LinearLayout(this).apply {
@@ -7957,7 +12579,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            buildButton = actionButton("Build and export") { buildOutput() }
+            buildButton = actionButton(if (sourceEntry != null) "Save changes to depot" else "Build and export") { buildOutput() }
             closeButton = actionButton("Close editor") { closeEditor() }
             actions.addView(
                 buildButton,
@@ -7999,7 +12621,8 @@ class MainActivity : Activity() {
         sourceFile: File,
         pager: DiskBackedTextDocument,
         firstPage: String,
-        encodeGameText: Boolean
+        encodeGameText: Boolean,
+        sourceEntry: GameDataFile? = null
     ) {
         val pageEditors = mutableListOf<EditText>()
         var refreshFindResults: (() -> Unit)? = null
@@ -8087,7 +12710,8 @@ class MainActivity : Activity() {
             if (loading || reachedEnd || building || closed) return
             loading = true
             loadStatus.text = "Loading the next section…"
-            Thread {
+            val loadingToken = beginLoadingProgress("Loading the next text section…")
+            Rr3BackgroundExecutor.execute(showProgress = false) {
                 var nextPage: String? = null
                 var failure: String? = null
                 try {
@@ -8116,7 +12740,8 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }.start()
+                endLoadingProgress(loadingToken)
+            }
         }
         checkNearBottom = {
             if (!closed && !loading && !reachedEnd && !building) {
@@ -8152,7 +12777,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val buildButton = actionButton("Build and export") { buildAction() }
+            val buildButton = actionButton(if (sourceEntry != null) "Save changes to depot" else "Build and export") { buildAction() }
             val closeButton = actionButton("Close editor") { closeEditor() }
             actions.addView(buildButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
@@ -8172,7 +12797,7 @@ class MainActivity : Activity() {
             pageEditors.forEach { it.isEnabled = false }
             loadStatus.text = "Saving edited sections and rebuilding the text file…"
             dataEditorStatus.text = "Building $sourceName…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val plainOutput = newCacheFile("rr3-text-edited", ".txt")
                 var encodedOutput: File? = null
                 var roundTripFile: File? = null
@@ -8206,22 +12831,37 @@ class MainActivity : Activity() {
                         plainOutput.delete()
                         readyFile = encodedOutput!!
                     }
-                    pendingTransformedData = null
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = readyFile
-                    pendingTransformedSize = readyFile.length()
-                    pendingTransformedName = sourceName
-                    pendingOutputForDataEditor = true
-                    pendingOutputForBrowser = false
-                    pendingOutputForCarEditor = false
-                    runOnUiThread {
-                        building = false
-                        disposeEditor()
-                        dataEditorStatus.text =
-                            "Built ${readyFile.length()} bytes" +
-                                (if (encodeGameText) " with RR3 game-text encoding." else ".") +
-                                " Choose where to save the edited text."
-                        launchRr3OutputPicker()
+                    if (sourceEntry != null) {
+                        writeIndexedDepotFileFromCache(
+                            sourceEntry, readyFile, "Data Editor", listOf("edited text sections")
+                        )
+                        readyFile.delete()
+                        runOnUiThread {
+                            building = false
+                            disposeEditor()
+                            dataEditorStatus.text =
+                                "Saved and verified ${sourceEntry.relativePath} · " +
+                                    (if (encodeGameText) "RR3 game-text encoding retained." else "text output verified.")
+                            loadStatus.text = "Saved directly to the indexed RR3 depot."
+                        }
+                    } else {
+                        pendingTransformedData = null
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = readyFile
+                        pendingTransformedSize = readyFile.length()
+                        pendingTransformedName = sourceName
+                        pendingOutputForDataEditor = true
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        runOnUiThread {
+                            building = false
+                            disposeEditor()
+                            dataEditorStatus.text =
+                                "Built " + readyFile.length() + " bytes" +
+                                    (if (encodeGameText) " with RR3 game-text encoding." else ".") +
+                                    " Choose where to save the edited text."
+                            launchRr3OutputPicker()
+                        }
                     }
                 } catch (error: Exception) {
                     plainOutput.delete()
@@ -8242,7 +12882,7 @@ class MainActivity : Activity() {
                         loadStatus.text = "Android ran out of memory. The original text file remains unchanged."
                     }
                 }
-            }.start()
+            }
         }
         buildAction = { buildOutput() }
         closeDataEditorAction = { closeEditor() }
@@ -8412,7 +13052,7 @@ class MainActivity : Activity() {
                 return
             }
             searchStatus.text = "Searching the entire file…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val outcome = try {
                     pager.findMatch(query, startPage, startOffset, forward) to null
                 } catch (error: Exception) {
@@ -8456,7 +13096,7 @@ class MainActivity : Activity() {
                     }
                     selectVisibleMatch(0)
                 }
-            }.start()
+            }
         }
         fun scheduleSearch() {
             pendingSearch?.let(searchHandler::removeCallbacks)
@@ -8541,7 +13181,7 @@ class MainActivity : Activity() {
             queryInput.isEnabled = false
             searchStatus.text = "Merging edited pages into a new text file…"
             dataEditorStatus.text = "Building " + sourceName + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 val outputFile = newCacheFile("rr3-text-edited", ".txt")
                 var encodedFile: File? = null
                 var roundTripFile: File? = null
@@ -8622,7 +13262,7 @@ class MainActivity : Activity() {
                         searchStatus.text = "Android ran out of memory. The original text file remains unchanged."
                     }
                 }
-            }.start()
+            }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -8669,7 +13309,8 @@ class MainActivity : Activity() {
         original: ByteArray,
         editableText: String,
         dataFormatName: String = name,
-        reencodeNct: Boolean = false
+        reencodeNct: Boolean = false,
+        sourceEntry: GameDataFile? = null
     ) {
         val originalText = editableText
         val editor = EditText(this).apply {
@@ -8780,7 +13421,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val buildButton = actionButton("Build and export") { }
+        val buildButton = actionButton(if (sourceEntry != null) "Save changes to depot" else "Build and export") { }
         val closeButton = actionButton("Close editor") {
             closeDataEditorAction?.invoke()
         }
@@ -8821,7 +13462,7 @@ class MainActivity : Activity() {
             val editedText = editor.text.toString()
             status.text = "Rebuilding the RR3 data file…"
             dataEditorStatus.text = "Rebuilding " + name + "…"
-            Thread {
+            Rr3BackgroundExecutor.execute {
                 try {
                     val rebuiltPlain = NativeBridge.nativeBuildEditedData(
                         dataFormatName, editedText, original
@@ -8849,20 +13490,37 @@ class MainActivity : Activity() {
                             original, output, listOf("editable text data")
                         )
                     }
-                    pendingTransformedFile?.delete()
-                    pendingTransformedFile = null
-                    pendingTransformedData = output
-                    pendingTransformedName = name
-                    pendingOutputForDataEditor = true
-                    pendingOutputForBrowser = false
-                    pendingOutputForCarEditor = false
-                    runOnUiThread {
-                        closeDataEditorAction?.invoke()
-                        dataEditorStatus.text =
-                            "Built " + output.size + " bytes" +
-                                (if (reencodeNct) " with RR3 NCT encoding." else ".") +
-                                " Choose a new output file."
-                        launchRr3OutputPicker()
+                    if (sourceEntry != null) {
+                        writeIndexedDepotFilesAtomically(
+                            listOf(sourceEntry to output),
+                            "Data Editor",
+                            listOf("edited structured data"),
+                            mapOf(
+                                sourceEntry.relativePath.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT) to
+                                    Rr3EditorLogic.sha256(original)
+                            )
+                        )
+                        runOnUiThread {
+                            closeDataEditorAction?.invoke()
+                            dataEditorStatus.text =
+                                "Saved and verified ${sourceEntry.relativePath} · ${output.size} bytes written to the RR3 depot."
+                        }
+                    } else {
+                        pendingTransformedFile?.delete()
+                        pendingTransformedFile = null
+                        pendingTransformedData = output
+                        pendingTransformedName = name
+                        pendingOutputForDataEditor = true
+                        pendingOutputForBrowser = false
+                        pendingOutputForCarEditor = false
+                        runOnUiThread {
+                            closeDataEditorAction?.invoke()
+                            dataEditorStatus.text =
+                                "Built " + output.size + " bytes" +
+                                    (if (reencodeNct) " with RR3 NCT encoding." else ".") +
+                                    " Choose a new output file."
+                            launchRr3OutputPicker()
+                        }
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
@@ -8873,7 +13531,7 @@ class MainActivity : Activity() {
                         status.text = e.message ?: "Could not rebuild the data file."
                     }
                 }
-            }.start()
+            }
         }
         openDataEditorScreen(name)
         dataEditorWorkspace.addView(content, LinearLayout.LayoutParams(
@@ -8988,7 +13646,7 @@ class MainActivity : Activity() {
 
     private fun transformRr3File(uri: Uri) {
         dataStatus.text = "Reading RR3 data file…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val name = displayName(uri)
                 val lower = name.lowercase(Locale.ROOT)
@@ -9016,7 +13674,7 @@ class MainActivity : Activity() {
                     } finally {
                         sourceFile.delete()
                     }
-                    return@Thread
+                    return@execute
                 }
                 val extension = name.substringAfterLast('.', "").lowercase()
                 val isGameText = extension == "txt" &&
@@ -9030,7 +13688,7 @@ class MainActivity : Activity() {
                     // paged editor as files opened from the Index browser.
                     // Do not materialise the full gametext file in a ByteArray.
                     runOnUiThread { openEditableDataFile(uri) }
-                    return@Thread
+                    return@execute
                 }
                 if (extension == "nct") {
                     val outputFile = newCacheFile("rr3-decoded")
@@ -9052,7 +13710,7 @@ class MainActivity : Activity() {
                         outputFile.delete()
                         throw e
                     }
-                    return@Thread
+                    return@execute
                 }
                 val input = contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Could not open the selected file.")
@@ -9091,7 +13749,7 @@ class MainActivity : Activity() {
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { dataStatus.text = "Android ran out of memory while transforming this file. Close other apps and retry." }
             }
-        }.start()
+        }
     }
     private fun showRr3TextMode(name: String, source: ByteArray) {
         AlertDialog.Builder(this)
@@ -9104,7 +13762,7 @@ class MainActivity : Activity() {
     }
     private fun transformRr3TextFile(name: String, source: ByteArray, encode: Boolean) {
         dataStatus.text = if (encode) "Encoding RR3 game text…" else "Decoding RR3 game text…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val alreadyPlain = NativeBridge.nativeRr3TextIsPlain(source)
                 val output = if (!encode && alreadyPlain) {
@@ -9128,7 +13786,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread { dataStatus.text = e.message ?: "RR3 text transform failed." }
             }
-        }.start()
+        }
     }
     private fun launchRr3OutputPicker() {
         val outputIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -9156,7 +13814,7 @@ class MainActivity : Activity() {
         }
         val size = file?.length() ?: (bytes?.size?.toLong() ?: 0L)
         setPendingOutputStatus("Writing output file and preparing read-back verification…")
-        Thread {
+        Rr3BackgroundExecutor.execute {
             val expectedFile = file ?: newCacheFile("rr3-export-expected")
             val verificationFile = newCacheFile("rr3-export-readback")
             var wroteOutput = false
@@ -9209,7 +13867,7 @@ class MainActivity : Activity() {
                 verificationFile.delete()
                 if (file == null) expectedFile.delete()
             }
-        }.start()
+        }
     }
     private fun setPendingOutputStatus(message: String) {
         if (pendingOutputForCarEditor && ::carEditorStatus.isInitialized) {
@@ -9225,6 +13883,7 @@ class MainActivity : Activity() {
     private fun addSection(parent: LinearLayout, title: String) {
         parent.addView(
             text(title, 10, UiPalette.accent, bold = true).apply {
+                sofachromeRegular?.let { typeface = it }
                 letterSpacing = 0.13f
             },
             matchWrap(top = 20, bottom = 9)
@@ -9241,6 +13900,32 @@ class MainActivity : Activity() {
         parent.addView(box, matchWrap(bottom = 10))
         return box
     }
+    private fun manualImportAction(label: String, action: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        val importButton = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_upload)
+            setColorFilter(UiPalette.primary)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = label
+            tooltipText = label
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = interactiveBackground(UiPalette.surfaceRaised, dp(10).toFloat())
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
+        }
+        row.addView(importButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+        return row
+    }
+
     private fun actionButton(label: String, action: () -> Unit): TextView {
         return text(label, 14, UiPalette.text, bold = true).apply {
             gravity = Gravity.CENTER
@@ -9274,6 +13959,45 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun sectionToggleRow(
+        title: String,
+        detail: String,
+        expanded: Boolean,
+        action: () -> Unit
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(5), dp(3), dp(5))
+            minimumHeight = dp(32)
+            background = interactiveBackground(Color.TRANSPARENT, dp(5).toFloat())
+            isClickable = true
+            isFocusable = true
+            addView(
+                text(title.uppercase(Locale.ROOT), 11, UiPalette.textMuted, bold = true),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            if (detail.isNotBlank()) {
+                addView(
+                    text(detail, 10, UiPalette.textSubtle),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                )
+            }
+            addView(
+                text(if (expanded) "⌄" else "›", 17, UiPalette.textSecondary, bold = true).apply {
+                    setPadding(dp(9), 0, dp(2), 0)
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            setOnClickListener {
+                if (preferences.getBoolean("haptics_enabled", true)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                action()
+            }
+        }
+    }
+
     private fun text(
         value: String,
         size: Int,
@@ -9354,7 +14078,7 @@ class MainActivity : Activity() {
     }
     private fun locateRootSaveFolder() {
         rootSaveValue.text = "Requesting root and locating RR3 save…"
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 val uid = runRootCommand("id -u").substringAfterLast('\n').trim()
                 if (uid != "0") throw IllegalStateException("Superuser access was not granted.")
@@ -9381,7 +14105,7 @@ class MainActivity : Activity() {
                     rootSaveValue.text = e.message ?: "Could not access the RR3 save folder."
                 }
             }
-        }.start()
+        }
     }
     private fun restoreRootSaveSelection() {
         val root = preferences.getString("save_root_dir", null)
@@ -9405,9 +14129,24 @@ class MainActivity : Activity() {
         }
     }
     private fun copyToRootPath(source: File, targetPath: String) {
-        runRootCommand(
-            "cp -- ${shellQuote(source.absolutePath)} ${shellQuote(targetPath)}"
-        )
+        require(source.isFile) { "The staged source file is missing." }
+        val target = File(targetPath).canonicalFile
+        val parent = target.parentFile
+            ?: throw IllegalStateException("The depot destination has no parent directory.")
+        val temporary = File(parent, ".${target.name}.rr3tool-${System.nanoTime()}.tmp")
+        try {
+            runRootCommand(
+                "cp -- ${shellQuote(source.absolutePath)} ${shellQuote(temporary.path)} && " +
+                    "sync && mv -f -- ${shellQuote(temporary.path)} ${shellQuote(target.path)} && sync"
+            )
+        } catch (error: Exception) {
+            runCatching { runRootCommand("rm -f -- ${shellQuote(temporary.path)}") }
+            throw IllegalStateException(
+                "Could not atomically replace ${target.name}; the existing depot file was left in place. " +
+                    (error.message ?: "Root write failed."),
+                error
+            )
+        }
     }
     private fun createPersistentRootBackups(rootDir: String) {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
@@ -9433,6 +14172,7 @@ class MainActivity : Activity() {
     @Deprecated("Using the document-tree activity result to persist a folder grant")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (activeWorkshopPages?.handleActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode == requestGameDataTree) {
             if (resultCode != RESULT_OK || data?.data == null) {
                 setGameDataStatus("Rootless depot selection cancelled.")
@@ -9566,7 +14306,7 @@ class MainActivity : Activity() {
             .getOrElse { "Native engine failed to load: " + (it.message ?: "unknown error") }
     }
     private fun runBackground(task: () -> Unit) {
-        Thread {
+        Rr3BackgroundExecutor.execute {
             try {
                 task()
             } catch (e: Exception) {
@@ -9574,7 +14314,7 @@ class MainActivity : Activity() {
                     saveStatus.text = e.message ?: "Operation failed."
                 }
             }
-        }.start()
+        }
     }
     private fun loadRr3Save() {
         if (pendingSaveEdits.isNotEmpty()) {

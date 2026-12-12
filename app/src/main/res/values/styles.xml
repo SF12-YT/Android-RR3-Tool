@@ -2,12 +2,32 @@
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">@color/rr3_red</item>
+        <item name="android:colorAccent">@color/rr3_primary</item>
+        <item name="android:colorControlHighlight">#664391FF</item>
+        <item name="android:alertDialogTheme">@style/AppAlertDialogTheme</item>
+        <item name="android:spinnerStyle">@style/AppSpinnerStyle</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">@color/rr3_background</item>
         <item name="android:navigationBarColor">@color/rr3_background</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">@color/rr3_background</item>
+    </style>
+
+    <style name="AppAlertDialogTheme" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/rr3_primary</item>
+        <item name="android:windowBackground">@drawable/rr3_dialog_background</item>
+        <item name="android:textColorPrimary">@color/rr3_text</item>
+        <item name="android:textColorSecondary">@color/rr3_text_muted</item>
+        <item name="android:windowMinWidthMajor">88%</item>
+        <item name="android:windowMinWidthMinor">88%</item>
+    </style>
+
+    <style name="AppSpinnerStyle" parent="@android:style/Widget.Material.Spinner">
+        <item name="android:background">@drawable/rr3_spinner_background</item>
+        <item name="android:popupBackground">@drawable/rr3_popup_background</item>
+        <item name="android:dropDownVerticalOffset">5dp</item>
+        <item name="android:dropDownWidth">match_parent</item>
+        <item name="android:minHeight">48dp</item>
     </style>
 </resources>

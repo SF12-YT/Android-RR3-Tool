@@ -2,7 +2,7 @@ name: Android build
 
 on:
   push:
-    branches: [main, feature/continuous-text-editor, feature/livery-nct-data-view, integration/preview-387-new-car-creator]
+    branches: [main, feature/continuous-text-editor, feature/livery-nct-data-view, integration/preview-387-new-car-creator, feature/unified-editing-workspace]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -86,6 +86,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.6.0"
+
+      - name: Run JVM regression tests
+        run: gradle testDebugUnitTest
 
       - name: Build debug APK
         run: gradle assembleDebug
