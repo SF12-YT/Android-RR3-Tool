@@ -10897,7 +10897,7 @@ class MainActivity : Activity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(4))
-            addView(text(if (operation == "add_class") "A new class copies an existing class structure. Its menu records are independent." else if (operation == "add_variant") "A new season/variant copies the selected node's RR3 structure. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text(if (operation == "add_class") "A new class copies a neutral class layout. Its menu records are independent." else if (operation == "add_variant") "A season/variant is always added directly under the selected class. Adding one while a variant is selected creates a sibling under the class, not a child of that variant. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
             addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
             addView(nameInput, matchWrap(bottom = 9))
             if (templateSpinner != null) {
