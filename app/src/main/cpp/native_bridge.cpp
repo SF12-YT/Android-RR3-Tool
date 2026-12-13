@@ -4293,6 +4293,12 @@ bool rr3CareerSetHubLabels(
         return false;
     }
 
+    const bool customSeasonNode = !node.base.empty() &&
+        (node.base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+         node.base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+    if (customSeasonNode)
+        rr3CareerHubClearSpecialEventsPromotion(hub, &texts);
+
     // F1 2024 stores a standalone Special Events promotion in header[1..4].
     // Once that promo has been removed, the actual season card is still
     // represented by the parent node's base2 strings. Older F1 seasons (2023)
@@ -4437,6 +4443,52 @@ bool rr3CareerSetHubLabels(
     if (!node.base2[5].s.empty()) setParentCardTextField(5, parentUnowned);
 
     node.type2 = rr3CareerHubWrite(hub);
+    return true;
+}
+
+bool rr3CareerNormalizeCareerNode(
+    nfsnl::Rr3GroupNode& node,
+    int32_t targetType,
+    const std::array<std::string, 6>& styleBase,
+    std::string& why) {
+    if (targetType != 0 && targetType != 1) {
+        why = "The selected Career parent is not a selectable group node.";
+        return false;
+    }
+
+    if (node.type == 2) {
+        Rr3CareerHubData hub;
+        if (node.type2.empty() || !rr3CareerHubRead(node.type2, hub)) {
+            why = "A nested Career entry contains an unsupported copied hub record.";
+            return false;
+        }
+        std::vector<int32_t> linked;
+        const auto addUnique = [&](int32_t id) {
+            if (id >= 0 && std::find(linked.begin(), linked.end(), id) == linked.end())
+                linked.push_back(id);
+        };
+        addUnique(hub.seriesId);
+        for (const auto& list : hub.seriesLists)
+            for (int32_t id : list) addUnique(id);
+        for (const auto& card : hub.cards) addUnique(card.seriesId);
+
+        node.type = targetType;
+        node.type2.clear();
+        node.pages.clear();
+        if (!linked.empty()) node.pages.push_back(std::move(linked));
+    } else if (node.type != 0 && node.type != 1) {
+        why = "A nested Career entry has an unsupported menu-node type.";
+        return false;
+    }
+
+    for (size_t i = 2; i < node.base.size(); ++i)
+        node.base[i] = styleBase[i];
+    for (auto& value : node.base2) value.clear();
+
+    for (auto& child : node.children) {
+        if (!rr3CareerNormalizeCareerNode(child, targetType, styleBase, why))
+            return false;
+    }
     return true;
 }
 
@@ -4840,6 +4892,65 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             roots.push_back(std::move(added));
             madeId = static_cast<int32_t>(roots.size() - 1);
             report = "Added class selection \"" + name + "\" to " + superGroup.name + ".";
+        } else if (addVariant && superGroup.kind == 0) {
+            nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(superGroup, pathParts);
+            if (!parent)
+                return toJava(env, errorJson("The selected Career parent menu node no longer exists."));
+
+            // Repair the old class template when it was copied from Season 5:
+            // remove its lock metadata and replace the season-specific artwork
+            // with a neutral Career card before creating or nesting children.
+            if (pathParts.size() == 1) {
+                const bool customParent = !parent->base.empty() &&
+                    (parent->base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+                     parent->base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+                if (customParent) {
+                    const auto neutral = std::find_if(
+                        superGroup.groups.begin(), superGroup.groups.end(),
+                        [&](const nfsnl::Rr3GroupNode& candidate) {
+                            if (&candidate == parent || (candidate.type != 0 && candidate.type != 1) ||
+                                candidate.base2.empty() || !candidate.base2[0].s.empty())
+                                return false;
+                            return !candidate.base.empty() &&
+                                candidate.base[0].s.rfind("STREAM_GROUP_SEASON_", 0) != 0 &&
+                                candidate.base.size() > 3 && !candidate.base[3].s.empty();
+                        });
+                    if (neutral != superGroup.groups.end()) {
+                        for (size_t i = 2; i < parent->base.size(); ++i)
+                            parent->base[i] = neutral->base[i];
+                    }
+                    for (auto& value : parent->base2) value.clear();
+                }
+            }
+
+            // Old builds made Career children by borrowing an F1 type-2 hub.
+            // Convert those nodes into normal Career selections while retaining
+            // their linked series IDs and custom labels.
+            const int32_t careerNodeType = parent->type == 1 ? 1 : 0;
+            std::array<std::string, 6> styleBase{};
+            if (parent->base.size() >= styleBase.size()) {
+                for (size_t i = 0; i < styleBase.size(); ++i)
+                    styleBase[i] = parent->base[i];
+            }
+            if (!rr3CareerNormalizeCareerNode(*parent, careerNodeType, styleBase, why))
+                return toJava(env, errorJson(why));
+            for (auto& child : parent->children) {
+                if (!rr3CareerNormalizeCareerNode(child, careerNodeType, styleBase, why))
+                    return toJava(env, errorJson(why));
+            }
+
+            nfsnl::Rr3GroupNode added = *parent;
+            if (!rr3CareerClearNodeContent(added, &texts, why))
+                return toJava(env, errorJson(why));
+            for (auto& value : added.base2) value.clear();
+            if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
+                                        static_cast<int32_t>(parent->children.size()), why))
+                return toJava(env, errorJson(why));
+            parent->children.push_back(std::move(added));
+            madeId = static_cast<int32_t>(parent->children.size() - 1);
+            report = "Added nested Career selection \"" + name + "\" under " +
+                (parent->base.empty() ? superGroup.name : parent->base[0].s) +
+                " using a selectable Career menu node.";
         } else if (addVariant) {
             nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(superGroup, pathParts);
             if (!parent)
@@ -5174,17 +5285,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // so its own card list cannot supply a layout. Use the exact series
             // selected as the event template and recover its card definition
             // from a sibling season before trying any local fallback.
-            const auto existingTargetCard = std::find_if(
-                hub.cards.begin(), hub.cards.end(),
-                [&](const Rr3CareerHubCard& item) { return item.seriesId == seriesId; });
-            const bool existingTargetNeedsArtwork =
-                existingTargetCard != hub.cards.end() && existingTargetCard->fields[0].empty();
-            // Existing links can be repaired without an explicit template
-            // series selection. If the selected card has no artwork, search
-            // sibling season hubs for a valid donor instead of copying the
-            // empty local card back onto itself.
-            if (cardTemplateSeriesId >= 0 || hub.cards.empty() ||
-                existingTargetNeedsArtwork) {
+            if (cardTemplateSeriesId >= 0 || hub.cards.empty()) {
                 std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
                 const auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
                 std::function<bool(const nfsnl::Rr3GroupNode&)> findTemplateCard =
@@ -5262,8 +5363,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                         [&](const Rr3CareerHubCard& item) {
                             return item.seriesId == *idIt;
                         });
-                    if (existingCard != hub.cards.end() &&
-                        !existingCard->fields[0].empty()) {
+                    if (existingCard != hub.cards.end()) {
                         categoryCardTemplate = *existingCard;
                         hasCategoryCardTemplate = true;
                         break;
@@ -5272,16 +5372,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             }
             // A hub may have no card record in the selected group. Use its
             // last local card only as a final fallback.
-            if (!hasCategoryCardTemplate) {
-                const auto localArtwork = std::find_if(
-                    hub.cards.rbegin(), hub.cards.rend(),
-                    [](const Rr3CareerHubCard& item) {
-                        return !item.fields[0].empty();
-                    });
-                if (localArtwork != hub.cards.rend()) {
-                    categoryCardTemplate = *localArtwork;
-                    hasCategoryCardTemplate = true;
-                }
+            if (!hasCategoryCardTemplate && !hub.cards.empty()) {
+                categoryCardTemplate = hub.cards.back();
+                hasCategoryCardTemplate = true;
             }
 
             if (replaceHubContent == JNI_TRUE) {
