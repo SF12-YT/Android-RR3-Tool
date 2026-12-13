@@ -10532,7 +10532,8 @@ class MainActivity : Activity() {
             addDropdownPlus("Season / Variant", onEdit = {
                 val selected = activeVariant
                 val entry = currentCareerEntry
-                if (selected == null || entry == null || activeVariantPath == selectedCareerClassPath || selected.optInt("type", -1) != 2) {
+                if (selected == null || entry == null || activeVariantPath == selectedCareerClassPath ||
+                    (selected.optInt("type", -1) != 2 && selectedCareerCategoryName != "Career")) {
                     careerInspectorStatus.text = "Choose a season / variant to edit first."
                 } else {
                     showCareerMenuNodeDialog(entry, selectedCareerSuperGroupIndex, activeVariantPath, "rename_variant", selected)
@@ -10543,16 +10544,23 @@ class MainActivity : Activity() {
                 if (entry == null || classNode == null) {
                     careerInspectorStatus.text = "Choose a class before adding a season / variant."
                 } else {
-                    val children = classNode.optJSONArray("children")
-                    val templates = (0 until (children?.length() ?: 0)).mapNotNull { childIndex ->
-                        val child = children?.optJSONObject(childIndex) ?: return@mapNotNull null
-                        if (child.optInt("type", -1) != 2) return@mapNotNull null
-                        val label = nodeLabel(child, "variant")
-                        if (label.isBlank()) return@mapNotNull null
-                        "$selectedCareerClassPath/$childIndex" to label
-                    }
+                    val isCareerCategory = categories.getOrNull(selectedCareerSuperGroupIndex)
+                        ?.optInt("kind", -1) == 0
+                    val selectedNode = activeVariant
+                    val addParent = if (isCareerCategory && selectedNode != null) selectedNode else classNode
+                    val addParentPath = if (isCareerCategory && selectedNode != null)
+                        activeVariantPath else selectedCareerClassPath
+                    val children = addParent.optJSONArray("children")
+                    val templates = if (isCareerCategory) emptyList() else
+                        (0 until (children?.length() ?: 0)).mapNotNull { childIndex ->
+                            val child = children?.optJSONObject(childIndex) ?: return@mapNotNull null
+                            if (child.optInt("type", -1) != 2) return@mapNotNull null
+                            val label = nodeLabel(child, "variant")
+                            if (label.isBlank()) return@mapNotNull null
+                            "$addParentPath/$childIndex" to label
+                        }
                     showCareerMenuNodeDialog(
-                        entry, selectedCareerSuperGroupIndex, selectedCareerClassPath,
+                        entry, selectedCareerSuperGroupIndex, addParentPath,
                         "add_variant", null, templates
                     )
                 }
@@ -10897,7 +10905,7 @@ class MainActivity : Activity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(4))
-            addView(text(if (operation == "add_class") "A new class copies a neutral class layout. Its menu records are independent." else if (operation == "add_variant") "A season/variant is always added directly under the selected class. Adding one while a variant is selected creates a sibling under the class, not a child of that variant. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text(if (operation == "add_class") "A new class copies a neutral class layout. Its menu records are independent." else if (operation == "add_variant" && selectedCareerCategoryName == "Career") "A new Career selection is added beneath the currently selected class or nested entry. It uses a normal selectable Career menu record, not a Formula 1 season hub." else if (operation == "add_variant") "A new Motorsport season/variant is added under its class and receives a compatible season hub. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
             addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
             addView(nameInput, matchWrap(bottom = 9))
             if (templateSpinner != null) {
