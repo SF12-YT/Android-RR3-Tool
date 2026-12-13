@@ -4796,13 +4796,35 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         std::string report;
         if (addClass) {
             auto& roots = superGroup.groups;
+            // Prefer a normal class-selection template. Career roots are
+            // ordered with Season 5 first, but those season nodes carry a
+            // season-specific card image and locked-card message. Copying the
+            // first type-0 node makes a new class look and behave like Season 5.
             auto templateNode = std::find_if(roots.begin(), roots.end(),
-                [](const nfsnl::Rr3GroupNode& item) { return item.type == 0 || item.type == 1; });
+                [](const nfsnl::Rr3GroupNode& item) {
+                    if (item.type != 0 && item.type != 1) return false;
+                    const bool seasonNode = !item.base.empty() &&
+                        item.base[0].s.rfind("STREAM_GROUP_SEASON_", 0) == 0;
+                    const bool lockedSeasonCard = !item.base2.empty() &&
+                        !item.base2[0].s.empty();
+                    return !seasonNode && !lockedSeasonCard;
+                });
+            if (templateNode == roots.end()) {
+                templateNode = std::find_if(roots.begin(), roots.end(),
+                    [](const nfsnl::Rr3GroupNode& item) {
+                        return item.type == 0 || item.type == 1;
+                    });
+            }
             if (templateNode == roots.end())
                 return toJava(env, errorJson("This category has no compatible class selection to use as a template."));
             int32_t madeId = static_cast<int32_t>(roots.size());
             nfsnl::Rr3GroupNode added = *templateNode;
             added.type = 0;
+            // A new class is not a locked Career season. Do not inherit any
+            // donor unlock/lock strings even if a season was the only fallback.
+            for (auto& value : added.base2) {
+                if (value.t == 's') value.s.clear();
+            }
             if (!rr3CareerClearNodeContent(added, &texts, why))
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour, madeId, why))
@@ -5144,7 +5166,17 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // so its own card list cannot supply a layout. Use the exact series
             // selected as the event template and recover its card definition
             // from a sibling season before trying any local fallback.
-            if (cardTemplateSeriesId >= 0 || hub.cards.empty()) {
+            const auto existingTargetCard = std::find_if(
+                hub.cards.begin(), hub.cards.end(),
+                [&](const Rr3CareerHubCard& item) { return item.seriesId == seriesId; });
+            const bool existingTargetNeedsArtwork =
+                existingTargetCard != hub.cards.end() && existingTargetCard->fields[0].empty();
+            // Existing links can be repaired without an explicit template
+            // series selection. If the selected card has no artwork, search
+            // sibling season hubs for a valid donor instead of copying the
+            // empty local card back onto itself.
+            if (cardTemplateSeriesId >= 0 || hub.cards.empty() ||
+                existingTargetNeedsArtwork) {
                 std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
                 const auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
                 std::function<bool(const nfsnl::Rr3GroupNode&)> findTemplateCard =
@@ -5222,7 +5254,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                         [&](const Rr3CareerHubCard& item) {
                             return item.seriesId == *idIt;
                         });
-                    if (existingCard != hub.cards.end()) {
+                    if (existingCard != hub.cards.end() &&
+                        !existingCard->fields[0].empty()) {
                         categoryCardTemplate = *existingCard;
                         hasCategoryCardTemplate = true;
                         break;
@@ -5231,9 +5264,16 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             }
             // A hub may have no card record in the selected group. Use its
             // last local card only as a final fallback.
-            if (!hasCategoryCardTemplate && !hub.cards.empty()) {
-                categoryCardTemplate = hub.cards.back();
-                hasCategoryCardTemplate = true;
+            if (!hasCategoryCardTemplate) {
+                const auto localArtwork = std::find_if(
+                    hub.cards.rbegin(), hub.cards.rend(),
+                    [](const Rr3CareerHubCard& item) {
+                        return !item.fields[0].empty();
+                    });
+                if (localArtwork != hub.cards.rend()) {
+                    categoryCardTemplate = *localArtwork;
+                    hasCategoryCardTemplate = true;
+                }
             }
 
             if (replaceHubContent == JNI_TRUE) {
