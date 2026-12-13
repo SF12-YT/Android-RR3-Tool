@@ -4481,9 +4481,10 @@ bool rr3CareerNormalizeCareerNode(
         return false;
     }
 
-    for (size_t i = 2; i < node.base.size(); ++i)
-        node.base[i] = styleBase[i];
-    for (auto& value : node.base2) value.clear();
+    for (size_t i = 2; i < node.base.size() && i < styleBase.size(); ++i)
+        node.base[i].s = styleBase[i];
+    for (auto& value : node.base2)
+        if (value.t == 's') value.s.clear();
 
     for (auto& child : node.children) {
         if (!rr3CareerNormalizeCareerNode(child, targetType, styleBase, why))
@@ -4931,7 +4932,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             std::array<std::string, 6> styleBase{};
             if (classNode->base.size() >= styleBase.size()) {
                 for (size_t i = 0; i < styleBase.size(); ++i)
-                    styleBase[i] = classNode->base[i];
+                    styleBase[i] = classNode->base[i].s;
             }
             if (!rr3CareerNormalizeCareerNode(*classNode, careerNodeType, styleBase, why))
                 return toJava(env, errorJson(why));
@@ -4942,7 +4943,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             nfsnl::Rr3GroupNode added = *parent;
             if (!rr3CareerClearNodeContent(added, &texts, why))
                 return toJava(env, errorJson(why));
-            for (auto& value : added.base2) value.clear();
+            for (auto& value : added.base2)
+                if (value.t == 's') value.s.clear();
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
                 return toJava(env, errorJson(why));
