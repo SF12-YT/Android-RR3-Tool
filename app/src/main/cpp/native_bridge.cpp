@@ -4801,7 +4801,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             int32_t madeId = static_cast<int32_t>(roots.size());
             nfsnl::Rr3GroupNode added = *templateNode;
             added.type = 0;
-            if (!rr3CareerClearNodeContent(added, &texts, why);)
+            if (!rr3CareerClearNodeContent(added, &texts, why))
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour, madeId, why))
                 return toJava(env, errorJson(why));
@@ -4863,7 +4863,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 if (parent->base.size() > 5 && added.base.size() > 5)
                     added.base[5] = parent->base[5];
             }
-            if (!rr3CareerClearNodeContent(added, &texts, why);)
+            if (!rr3CareerClearNodeContent(added, &texts, why))
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
