@@ -5098,7 +5098,6 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
         if (series == career.series.end())
             return toJava(env, errorJson("The selected series no longer exists in events.dat."));
         bool added = false;
-        bool ancestorHubChanged = false;
         nfsnl::Rr3Texts hubTexts;
         if (node->type == 0 || node->type == 1) {
             for (const auto& page : node->pages)
@@ -5240,55 +5239,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                     hubChanged = true;
                 }
 
-                // The F1 Exhibition card is stored one level above the year
-                // hubs. RR3 also presents that ancestor card inside its child
-                // season screens, so a single-card season must unlink only that
-                // inherited card from its parent. Keep the series/tier/event
-                // records themselves intact.
-                if (!pathParts.empty()) {
-                    std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
-                    auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
-                    if (parentNode && parentNode->type == 2 && !parentNode->type2.empty()) {
-                        Rr3CareerHubData parentHub;
-                        if (!rr3CareerHubRead(parentNode->type2, parentHub))
-                            return toJava(env, errorJson("The parent Career hub has an unsupported card layout; no series links were changed."));
-                        auto isExhibitionCard = [](const Rr3CareerHubCard& item) {
-                            auto hasExhibition = [](std::string value) {
-                                std::transform(value.begin(), value.end(), value.begin(),
-                                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-                                return value.find("EXHIBITION") != std::string::npos;
-                            };
-                            return hasExhibition(item.fields[0]) ||
-                                hasExhibition(item.fields[1]) ||
-                                hasExhibition(item.fields[2]);
-                        };
-                        std::vector<int32_t> removedParentSeries;
-                        parentHub.cards.erase(std::remove_if(
-                            parentHub.cards.begin(), parentHub.cards.end(),
-                            [&](const Rr3CareerHubCard& item) {
-                                if (!isExhibitionCard(item)) return false;
-                                removedParentSeries.push_back(item.seriesId);
-                                return true;
-                            }), parentHub.cards.end());
-                        for (int32_t removedId : removedParentSeries) {
-                            if (parentHub.seriesId == removedId) parentHub.seriesId = -1;
-                            for (auto& list : parentHub.seriesLists) {
-                                const size_t before = list.size();
-                                list.erase(std::remove(list.begin(), list.end(), removedId), list.end());
-                                if (list.size() != before) ancestorHubChanged = true;
-                            }
-                        }
-                        const int32_t parentSecondCount =
-                            static_cast<int32_t>(parentHub.seriesLists[1].size());
-                        const int32_t parentThirdCount =
-                            static_cast<int32_t>(parentHub.seriesLists[2].size());
-                        parentHub.unknownA = parentSecondCount;
-                        parentHub.unknownB = parentThirdCount;
-                        if (!removedParentSeries.empty()) ancestorHubChanged = true;
-                        if (ancestorHubChanged)
-                            parentNode->type2 = rr3CareerHubWrite(parentHub);
-                    }
-                }
+                // This operation edits only the selected season hub. Its parent
+                // Formula 1 hub may contain preinstalled cards such as F1 Exhibition;
+                // those cards are independent and must never be removed here.
 
                 for (auto& list : hub.seriesLists) {
                     if (!list.empty()) {
@@ -5385,7 +5338,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             hub.unknownA = secondCount;
             hub.unknownB = thirdCount;
 
-            if (!hubChanged && !ancestorHubChanged && hubTexts.changedFiles().empty())
+            if (!hubChanged && hubTexts.changedFiles().empty())
                 return toJava(env, errorJson("That series is already linked to the selected season group and its card keys are correct."));
             node->type2 = rr3CareerHubWrite(hub);
             added = true;
@@ -5397,9 +5350,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
         std::string report = "Linked series " + std::to_string(seriesId) +
             " to " + (node->base.empty() ? std::string("the selected menu node") : node->base[0].s) + ".";
         if (node->type == 2 && replaceHubContent == JNI_TRUE) {
-            report += " Replaced the hub's existing series entries and cards; only the new series remains in the selected category.";
-            if (ancestorHubChanged)
-                report += " Removed the inherited parent Exhibition Series card link; its series records were retained.";
+            report += " Replaced only the selected hub's existing series entries and cards; the parent menu and its preinstalled cards were left untouched.";
         }
         std::string whyWrite;
         const auto changedHubTexts = hubTexts.changedFiles();
