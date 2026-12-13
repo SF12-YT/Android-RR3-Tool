@@ -4135,6 +4135,31 @@ bool rr3CareerRepairCustomHubPromotions(
     return changed;
 }
 
+bool rr3CareerClearCustomCareerLockMetadata(
+    std::vector<nfsnl::Rr3GroupNode>& nodes) {
+    bool changed = false;
+    for (auto& node : nodes) {
+        const bool customCareerNode = (node.type == 0 || node.type == 1) &&
+            !node.base.empty() &&
+            (node.base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+             node.base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+        if (customCareerNode) {
+            // base2 is the locked-message field followed by five related
+            // lock-card strings. Custom Career groups created by this editor
+            // are intended to be selectable, so inherited values are stale.
+            for (auto& value : node.base2) {
+                if (value.t == 's' && !value.s.empty()) {
+                    value.s.clear();
+                    changed = true;
+                }
+            }
+        }
+        if (rr3CareerClearCustomCareerLockMetadata(node.children))
+            changed = true;
+    }
+    return changed;
+}
+
 const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
     const std::vector<nfsnl::Rr3GroupNode>& nodes,
     const nfsnl::Rr3Texts* texts = nullptr) {
@@ -4889,8 +4914,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         // Migrate custom F1 hubs already saved by earlier builds. This removes
         // inherited Special Events artwork without touching their valid series
         // cards or custom season title/description fields.
-        for (auto& group : career.superGroups)
+        for (auto& group : career.superGroups) {
             rr3CareerRepairCustomHubPromotions(group.groups, &texts);
+            if (group.kind == 0)
+                rr3CareerClearCustomCareerLockMetadata(group.groups);
+        }
         if (addVariant && pathParts.size() != 1)
             return toJava(env, errorJson("Choose a class selection before adding a season/variant."));
 
