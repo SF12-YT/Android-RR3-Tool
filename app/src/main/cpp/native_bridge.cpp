@@ -4450,6 +4450,8 @@ bool rr3CareerNormalizeCareerNode(
     nfsnl::Rr3GroupNode& node,
     int32_t targetType,
     const std::array<std::string, 6>& styleBase,
+    const std::vector<std::string>& styleLogos,
+    const std::vector<std::string>& stylePacks,
     std::string& why) {
     if (targetType != 0 && targetType != 1) {
         why = "The selected Career parent is not a selectable group node.";
@@ -4485,9 +4487,12 @@ bool rr3CareerNormalizeCareerNode(
         node.base[i].s = styleBase[i];
     for (auto& value : node.base2)
         if (value.t == 's') value.s.clear();
+    node.logos = styleLogos;
+    node.packs = stylePacks;
 
     for (auto& child : node.children) {
-        if (!rr3CareerNormalizeCareerNode(child, targetType, styleBase, why))
+        if (!rr3CareerNormalizeCareerNode(
+                child, targetType, styleBase, styleLogos, stylePacks, why))
             return false;
     }
     return true;
@@ -4925,6 +4930,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 if (neutral != superGroup.groups.end()) {
                     for (size_t i = 2; i < classNode->base.size(); ++i)
                         classNode->base[i] = neutral->base[i];
+                    classNode->logos = neutral->logos;
+                    classNode->packs = neutral->packs;
                 }
             }
 
@@ -4934,7 +4941,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 for (size_t i = 0; i < styleBase.size(); ++i)
                     styleBase[i] = classNode->base[i].s;
             }
-            if (!rr3CareerNormalizeCareerNode(*classNode, careerNodeType, styleBase, why))
+            const std::vector<std::string> styleLogos = classNode->logos;
+            const std::vector<std::string> stylePacks = classNode->packs;
+            if (!rr3CareerNormalizeCareerNode(
+                    *classNode, careerNodeType, styleBase, styleLogos, stylePacks, why))
                 return toJava(env, errorJson(why));
 
             parent = rr3CareerNodeAt(superGroup, pathParts);
