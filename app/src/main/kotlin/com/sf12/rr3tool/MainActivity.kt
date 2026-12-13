@@ -9612,7 +9612,7 @@ class MainActivity : Activity() {
                 addView(onlySelectedCard, matchWrap(bottom = 3))
                 addView(
                     text(
-                        "When enabled, all existing series-card entries are removed from this hub and only the new series remains in the selected group. Underlying series records are not deleted.",
+                        "When enabled, only this season hub's existing series-card entries are replaced. Its parent category cards and all underlying series, tier and event records remain untouched.",
                         11, UiPalette.textMuted
                     ),
                     matchWrap(bottom = 9)

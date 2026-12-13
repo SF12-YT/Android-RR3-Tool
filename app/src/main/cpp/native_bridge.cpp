@@ -5123,7 +5123,15 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 return key;
             };
             const size_t selectedList = static_cast<size_t>(hubListIndex);
-            bool hubChanged = rr3CareerHubClearSpecialEventsPromotion(hub, &hubTexts);
+            // Older custom variants may still carry the copied 2024 F1
+            // Special Events promotion. Remove it only from custom season
+            // nodes; never strip a stock season's own promotion while linking.
+            const bool customSeasonNode = !node->base.empty() &&
+                (node->base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+                 node->base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+            bool hubChanged = customSeasonNode
+                ? rr3CareerHubClearSpecialEventsPromotion(hub, &hubTexts)
+                : false;
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
             bool hasExactTemplateCard = false;
