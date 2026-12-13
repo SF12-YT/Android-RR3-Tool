@@ -4054,7 +4054,10 @@ bool rr3CareerHubHasSpecialEventsPromotion(
     const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
     // The Special Events text may already use RR3_CUSTOM_HUB keys after an
     // earlier edit. Check both each raw key/path and its resolved text value.
-    for (size_t i = 1; i <= 4; ++i) {
+    // Slot 0 can hold the promotional card's image asset path. Earlier
+    // cleanup skipped it and therefore left the inherited Special Events
+    // tile visible even after clearing the remaining header strings.
+    for (size_t i = 0; i < hub.headerStrings.size(); ++i) {
         std::string upper = hub.headerStrings[i];
         std::transform(upper.begin(), upper.end(), upper.begin(),
             [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -4086,7 +4089,7 @@ bool rr3CareerHubClearSpecialEventsPromotion(
     Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
     if (!rr3CareerHubHasSpecialEventsPromotion(hub, texts)) return false;
     bool changed = false;
-    for (size_t i = 1; i <= 4; ++i) {
+    for (size_t i = 0; i < hub.headerStrings.size(); ++i) {
         if (!hub.headerStrings[i].empty()) {
             hub.headerStrings[i].clear();
             changed = true;
