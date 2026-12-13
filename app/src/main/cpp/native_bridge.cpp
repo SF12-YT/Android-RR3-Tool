@@ -5341,6 +5341,36 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 hubTexts.set(series->descKey(), "");
             }
 
+            // A copied custom season can carry a stale card that is not linked
+            // to any series in its hub. RR3 still renders that orphan as a blank
+            // tile (generic background/artwork). First finish linking the new
+            // series above, then prune only cards that have no corresponding
+            // listed, real series. This preserves the newly-added card and all
+            // legitimate cards in every hub list.
+            if (customSeasonNode) {
+                const auto isListedInHub = [&](int32_t candidateId) {
+                    for (const auto& list : hub.seriesLists) {
+                        if (std::find(list.begin(), list.end(), candidateId) != list.end())
+                            return true;
+                    }
+                    return false;
+                };
+                const auto isRealSeries = [&](int32_t candidateId) {
+                    return std::find_if(career.series.begin(), career.series.end(),
+                        [&](const nfsnl::Rr3Series& item) {
+                            return item.id() == candidateId;
+                        }) != career.series.end();
+                };
+                const size_t cardsBeforeCleanup = hub.cards.size();
+                hub.cards.erase(std::remove_if(hub.cards.begin(), hub.cards.end(),
+                    [&](const Rr3CareerHubCard& candidate) {
+                        return !isListedInHub(candidate.seriesId) ||
+                               !isRealSeries(candidate.seriesId);
+                    }), hub.cards.end());
+                if (hub.cards.size() != cardsBeforeCleanup)
+                    hubChanged = true;
+            }
+
             const int32_t secondCount = static_cast<int32_t>(hub.seriesLists[1].size());
             const int32_t thirdCount = static_cast<int32_t>(hub.seriesLists[2].size());
             if (hub.unknownA != secondCount || hub.unknownB != thirdCount)
