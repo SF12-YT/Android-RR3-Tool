@@ -4086,21 +4086,51 @@ bool rr3CareerHubHasSeasonCardFields(
 
 bool rr3CareerHubClearSpecialEventsPromotion(
     Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
-    if (!rr3CareerHubHasSpecialEventsPromotion(hub, texts)) return false;
-    // A custom hub may intentionally reuse the Special Events artwork as a
-    // featured season card. The editor writes its own RR3_CUSTOM_HUB keys
-    // into the adjacent title/description fields. Preserve that card rather
-    // than deleting content the user has explicitly customised.
-    for (size_t i : { size_t(1), size_t(2), size_t(4) }) {
-        if (hub.headerStrings[i].rfind("GAMETEXT_RR3_CUSTOM_HUB_", 0) == 0)
-            return false;
-    }
+    // Remove only fields that actually identify the inherited promotion.
+    // The neighbouring title, description and screen-name fields can already
+    // contain valid custom season text and must remain intact.
     bool changed = false;
     for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
-        if (!hub.headerStrings[i].empty()) {
+        const std::string& field = hub.headerStrings[i];
+        if (field.empty()) continue;
+        std::string upper = field;
+        std::transform(upper.begin(), upper.end(), upper.begin(),
+            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        bool promotion = upper.find("SPECIAL_EVENTS") != std::string::npos ||
+            upper.find("EXHIBITION") != std::string::npos;
+        if (!promotion && texts) {
+            std::string resolved = texts->get(field);
+            std::transform(resolved.begin(), resolved.end(), resolved.begin(),
+                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            promotion = resolved.find("SPECIAL EVENTS") != std::string::npos ||
+                resolved.find("EXHIBITION") != std::string::npos;
+        }
+        if (promotion) {
             hub.headerStrings[i].clear();
             changed = true;
         }
+    }
+    return changed;
+}
+
+bool rr3CareerRepairCustomHubPromotions(
+    std::vector<nfsnl::Rr3GroupNode>& nodes,
+    const nfsnl::Rr3Texts* texts) {
+    bool changed = false;
+    for (auto& node : nodes) {
+        const bool customHub = node.type == 2 && !node.base.empty() &&
+            (node.base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+             node.base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+        if (customHub && !node.type2.empty()) {
+            Rr3CareerHubData hub;
+            if (rr3CareerHubRead(node.type2, hub) &&
+                rr3CareerHubClearSpecialEventsPromotion(hub, texts)) {
+                node.type2 = rr3CareerHubWrite(hub);
+                changed = true;
+            }
+        }
+        if (rr3CareerRepairCustomHubPromotions(node.children, texts))
+            changed = true;
     }
     return changed;
 }
@@ -4856,6 +4886,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         if (!texts.load(assets, read) || texts.english < 0)
             return toJava(env, errorJson(
                 "The English text table (text_en.txt) and gametext.txt must both be indexed before editing a Career class or season."));
+        // Migrate custom F1 hubs already saved by earlier builds. This removes
+        // inherited Special Events artwork without touching their valid series
+        // cards or custom season title/description fields.
+        for (auto& group : career.superGroups)
+            rr3CareerRepairCustomHubPromotions(group.groups, &texts);
         if (addVariant && pathParts.size() != 1)
             return toJava(env, errorJson("Choose a class selection before adding a season/variant."));
 
