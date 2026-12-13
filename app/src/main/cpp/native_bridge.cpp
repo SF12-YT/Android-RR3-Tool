@@ -4598,12 +4598,21 @@ bool rr3CareerWritePackage(
     const std::string& outputRoot,
     const std::string& eventsPath,
     const std::string& assetListPath,
-    const nfsnl::Rr3Career& career,
+    nfsnl::Rr3Career& career,
     const std::vector<std::pair<std::string, nfsnl::Bytes>>& textFiles,
     const std::string& report,
     std::string& why) {
     (void)assetRoot;
     (void)assets;
+    // Central migration: every operation that writes events.dat also removes
+    // inherited Special Events promotions from custom F1 hubs and stale lock
+    // strings from custom Career groups. This must not depend on which editor
+    // entry point happened to save the package.
+    for (auto& group : career.superGroups) {
+        rr3CareerRepairCustomHubPromotions(group.groups, nullptr);
+        if (group.kind == 0)
+            rr3CareerClearCustomCareerLockMetadata(group.groups);
+    }
     nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
     nfsnl::Rr3Career verify;
     if (rebuilt.empty() ||
@@ -4911,14 +4920,6 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
         if (!texts.load(assets, read) || texts.english < 0)
             return toJava(env, errorJson(
                 "The English text table (text_en.txt) and gametext.txt must both be indexed before editing a Career class or season."));
-        // Migrate custom F1 hubs already saved by earlier builds. This removes
-        // inherited Special Events artwork without touching their valid series
-        // cards or custom season title/description fields.
-        for (auto& group : career.superGroups) {
-            rr3CareerRepairCustomHubPromotions(group.groups, &texts);
-            if (group.kind == 0)
-                rr3CareerClearCustomCareerLockMetadata(group.groups);
-        }
         if (addVariant && pathParts.size() != 1)
             return toJava(env, errorJson("Choose a class selection before adding a season/variant."));
 
