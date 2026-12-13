@@ -9539,7 +9539,8 @@ class MainActivity : Activity() {
         series: List<JSONObject>,
         superGroupIndex: Int,
         nodePath: String,
-        groupOptions: List<CareerHubGroupOption> = emptyList()
+        groupOptions: List<CareerHubGroupOption> = emptyList(),
+        destinationLabel: String = ""
     ) {
         val entry = currentCareerEntry ?: return
         val options = series
@@ -9571,6 +9572,11 @@ class MainActivity : Activity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
+            addView(text("DESTINATION", 10, UiPalette.textMuted, bold = true), matchWrap(bottom = 3))
+            addView(
+                text(destinationLabel.ifBlank { "Selected menu location could not be resolved" }, 12, UiPalette.text, bold = true),
+                matchWrap(bottom = 9)
+            )
             addView(text("A new series copies the event structure of an existing series. Choose which group in this season hub should contain it.", 12, UiPalette.textMuted), matchWrap(bottom = 9))
             addView(actionButton("Choose event template") {
                 showSearchableChoiceDialog(
@@ -10561,9 +10567,19 @@ class MainActivity : Activity() {
                         val groupOptions = if (activeVariant?.optInt("type", -1) == 2) {
                             careerHubGroupOptions(activeClass, seriesById)
                         } else emptyList()
+                        val destinationParts = mutableListOf<String>()
+                        Rr3EditorLogic.cleanCareerMenuLabel(category.optString("name"))
+                            .takeIf { it.isNotBlank() }?.let(destinationParts::add)
+                        activeClass?.let { nodeLabel(it, "class") }
+                            ?.takeIf { it.isNotBlank() }?.let(destinationParts::add)
+                        if (activeVariantPath != selectedCareerClassPath) {
+                            activeVariant?.let { nodeLabel(it, "variant") }
+                                ?.takeIf { it.isNotBlank() }?.let(destinationParts::add)
+                        }
                         showNewCareerSeriesDialog(
                             seriesById.values.toList(), selectedCareerSuperGroupIndex,
-                            activeVariantPath, groupOptions
+                            activeVariantPath, groupOptions,
+                            destinationParts.joinToString("  ›  ")
                         )
                     }
                 } else {

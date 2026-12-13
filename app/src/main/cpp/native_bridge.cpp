@@ -4050,10 +4050,27 @@ nfsnl::Rr3GroupNode* rr3CareerNodeAt(
     return node;
 }
 
+bool rr3CareerHubHasSpecialEventsPromotion(const Rr3CareerHubData& hub) {
+    // In the 2024 F1 hub, header[1..4] is one independent promotional card:
+    // its title and screen-name keys resolve to "Grand Prix Special Events",
+    // and header[3] is that card's artwork. It is not the season's own card.
+    for (size_t i = 1; i <= 4; ++i) {
+        std::string upper = hub.headerStrings[i];
+        std::transform(upper.begin(), upper.end(), upper.begin(),
+            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (upper.find("SPECIAL_EVENTS") != std::string::npos ||
+            upper.find("EXHIBITION") != std::string::npos) return true;
+    }
+    return false;
+}
+
 bool rr3CareerHubHasSeasonCardFields(const Rr3CareerHubData& hub) {
-    const bool headerFields =
-        !hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
-        !hub.headerStrings[4].empty();
+    // Header fields 1, 2 and 4 normally describe a season card, except in
+    // the 2024 F1 schema where that same block is the Special Events promo.
+    const bool headerFields = !rr3CareerHubHasSpecialEventsPromotion(hub) &&
+        (!hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
+         !hub.headerStrings[4].empty());
+    // The 2023 F1 generation stores its actual season-card fields in footer.
     const bool footerFields =
         !hub.footerStrings[1].empty() || !hub.footerStrings[2].empty() ||
         !hub.footerStrings[4].empty();
@@ -4061,14 +4078,13 @@ bool rr3CareerHubHasSeasonCardFields(const Rr3CareerHubData& hub) {
 }
 
 bool rr3CareerHubClearSpecialEventsPromotion(Rr3CareerHubData& hub) {
+    if (!rr3CareerHubHasSpecialEventsPromotion(hub)) return false;
+    // Remove the entire promo block together. Clearing only the artwork
+    // leaves the stale "GRAND PRIX SPECIAL EVENTS" title and screen name.
     bool changed = false;
-    for (auto& field : hub.headerStrings) {
-        std::string upper = field;
-        std::transform(upper.begin(), upper.end(), upper.begin(),
-            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        if (upper.find("SPECIAL_EVENTS") != std::string::npos ||
-            upper.find("EXHIBITION") != std::string::npos) {
-            field.clear();
+    for (size_t i = 1; i <= 4; ++i) {
+        if (!hub.headerStrings[i].empty()) {
+            hub.headerStrings[i].clear();
             changed = true;
         }
     }
@@ -4261,17 +4277,24 @@ bool rr3CareerSetHubLabels(
         return false;
     }
 
-    // F1 seasons use two hub layouts. Most keep the season-card fields in
-    // headerStrings[1,2,4]; the 2023 generation stores them in footerStrings.
-    const bool headerSeasonFields =
+    // F1 2024 stores a standalone Special Events promotion in header[1..4].
+    // Once that promo has been removed, the actual season card is still
+    // represented by the parent node's base2 strings. Older F1 seasons (2023)
+    // keep their real season title in footer[1..4].
+    const bool specialEventsPromo = rr3CareerHubHasSpecialEventsPromotion(hub);
+    const bool headerSeasonFields = !specialEventsPromo &&
         !hub.headerStrings[1].empty() && !hub.headerStrings[2].empty() &&
         !hub.headerStrings[4].empty();
     const bool footerSeasonFields =
         !hub.footerStrings[1].empty() && !hub.footerStrings[2].empty() &&
         !hub.footerStrings[4].empty();
+    const bool hasSeasonFields = headerSeasonFields || footerSeasonFields;
     const bool useFooterSeasonFields = !headerSeasonFields && footerSeasonFields;
-    if (!headerSeasonFields && !footerSeasonFields) {
-        why = "The copied hub does not contain a recognised season-card title layout.";
+    const bool hasParentCardFields = node.base2.size() >= 4 &&
+        !node.base2[1].s.empty() && !node.base2[2].s.empty() &&
+        !node.base2[3].s.empty();
+    if (!hasSeasonFields && !hasParentCardFields) {
+        why = "The copied hub does not contain recognised season or parent-card title fields.";
         return false;
     }
     auto seasonField = [&](size_t index) -> std::string& {
@@ -4288,12 +4311,18 @@ bool rr3CareerSetHubLabels(
 
     const bool genericCareerSeason = node.base.size() > 3 &&
         node.base[3].s.find("events/career/") != std::string::npos;
-    const std::string titleTemplate = rr3CareerSeasonTemplateText(
-        texts, seasonField(1), "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE");
-    const std::string descriptionTemplate = rr3CareerSeasonTemplateText(
-        texts, seasonField(2), "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB");
-    const std::string screenTemplate = rr3CareerSeasonTemplateText(
-        texts, seasonField(4), "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME");
+    const std::string titleTemplate = hasSeasonFields
+        ? rr3CareerSeasonTemplateText(
+            texts, seasonField(1), "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE")
+        : std::string();
+    const std::string descriptionTemplate = hasSeasonFields
+        ? rr3CareerSeasonTemplateText(
+            texts, seasonField(2), "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB")
+        : std::string();
+    const std::string screenTemplate = hasSeasonFields
+        ? rr3CareerSeasonTemplateText(
+            texts, seasonField(4), "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME")
+        : std::string();
     const std::string genericSeasonTitle =
         year.empty() ? name : year + " SEASON";
 
@@ -4317,10 +4346,17 @@ bool rr3CareerSetHubLabels(
         return true;
     };
 
-    if (!setHubTextField(hub.headerStrings[0], name, 1) ||
-        !setHubTextField(seasonField(1), cardTitle, 2) ||
-        !setHubTextField(seasonField(2), cardDescription, 3) ||
-        !setHubTextField(seasonField(4), screenName, 5)) {
+    if (!setHubTextField(hub.headerStrings[0], name, 1)) {
+        why = "The copied hub is missing its required localized screen heading.";
+        return false;
+    }
+    // Only rewrite the in-hub season card when the selected RR3 generation
+    // actually stores one there. The modern 2024 Special Events block is
+    // removed, not repurposed as the new season's title.
+    if (hasSeasonFields &&
+        (!setHubTextField(seasonField(1), cardTitle, 2) ||
+         !setHubTextField(seasonField(2), cardDescription, 3) ||
+         !setHubTextField(seasonField(4), screenName, 5))) {
         why = "The copied hub has incomplete localized season title fields.";
         return false;
     }
