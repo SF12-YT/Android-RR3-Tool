@@ -4087,6 +4087,14 @@ bool rr3CareerHubHasSeasonCardFields(
 bool rr3CareerHubClearSpecialEventsPromotion(
     Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
     if (!rr3CareerHubHasSpecialEventsPromotion(hub, texts)) return false;
+    // A custom hub may intentionally reuse the Special Events artwork as a
+    // featured season card. The editor writes its own RR3_CUSTOM_HUB keys
+    // into the adjacent title/description fields. Preserve that card rather
+    // than deleting content the user has explicitly customised.
+    for (size_t i : { size_t(1), size_t(2), size_t(4) }) {
+        if (hub.headerStrings[i].rfind("GAMETEXT_RR3_CUSTOM_HUB_", 0) == 0)
+            return false;
+    }
     bool changed = false;
     for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
         if (!hub.headerStrings[i].empty()) {
