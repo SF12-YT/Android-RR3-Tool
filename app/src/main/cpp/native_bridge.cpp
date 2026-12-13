@@ -5135,7 +5135,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // so its own card list cannot supply a layout. Use the exact series
             // selected as the event template and recover its card definition
             // from a sibling season before trying any local fallback.
-            if (replaceHubContent == JNI_TRUE && cardTemplateSeriesId >= 0) {
+            if (cardTemplateSeriesId >= 0 || hub.cards.empty()) {
                 std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
                 const auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
                 std::function<bool(const nfsnl::Rr3GroupNode&)> findTemplateCard =
@@ -5177,8 +5177,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                         return false;
                     };
                 if (parentNode) {
-                    for (const auto& sibling : parentNode->children)
-                        if (findTemplateCard(sibling)) break;
+                    // Include the selected class hub itself as a possible donor
+                    // (for example, a series card stored on the Formula 1 root),
+                    // then search its sibling season hubs recursively.
+                    findTemplateCard(*parentNode);
                 }
                 if (!hasCategoryCardTemplate) {
                     for (const auto& root : selectedSuperGroup.groups)
@@ -5202,7 +5204,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // The local destination may already have a suitable card template
             // (for example when linking into an established season). Prefer
             // it only when the exact event-template card was not found.
-            if (replaceHubContent == JNI_TRUE && !hasCategoryCardTemplate) {
+            if (!hasCategoryCardTemplate) {
                 const auto& selectedExistingList = hub.seriesLists[selectedList];
                 for (auto idIt = selectedExistingList.rbegin();
                      idIt != selectedExistingList.rend(); ++idIt) {
@@ -5220,8 +5222,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             }
             // A hub may have no card record in the selected group. Use its
             // last local card only as a final fallback.
-            if (replaceHubContent == JNI_TRUE &&
-                !hasCategoryCardTemplate && !hub.cards.empty()) {
+            if (!hasCategoryCardTemplate && !hub.cards.empty()) {
                 categoryCardTemplate = hub.cards.back();
                 hasCategoryCardTemplate = true;
             }
@@ -5332,14 +5333,31 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 [&](const Rr3CareerHubCard& item) { return item.seriesId == seriesId; });
             if (card == hub.cards.end()) {
                 Rr3CareerHubCard created;
-                if (replaceHubContent == JNI_TRUE && hasCategoryCardTemplate)
+                if (hasCategoryCardTemplate)
                     created = categoryCardTemplate;
                 else if (!hub.cards.empty())
                     created = hub.cards.back();
+                if (created.fields[0].empty()) {
+                    return toJava(env, errorJson(
+                        "No usable series-card artwork template could be found. "
+                        "The series was not linked, so a blank card was not written."));
+                }
                 created.seriesId = seriesId;
                 hub.cards.push_back(std::move(created));
                 card = std::prev(hub.cards.end());
                 hubChanged = true;
+            } else if (card->fields[0].empty() && hasCategoryCardTemplate) {
+                // Repair blank cards left by earlier builds while preserving the
+                // destination series ID and all of its own localized title text.
+                const int32_t destinationSeriesId = card->seriesId;
+                *card = categoryCardTemplate;
+                card->seriesId = destinationSeriesId;
+                hubChanged = true;
+            }
+            if (card->fields[0].empty()) {
+                return toJava(env, errorJson(
+                    "The existing series card has no artwork and no valid donor was found. "
+                    "No blank card was saved."));
             }
 
             const std::string cardTitleKey = cardTextKey(series->titleKey());
