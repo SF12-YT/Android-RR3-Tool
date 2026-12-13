@@ -4897,48 +4897,48 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             if (!parent)
                 return toJava(env, errorJson("The selected Career parent menu node no longer exists."));
 
-            // Repair the old class template when it was copied from Season 5:
-            // remove its lock metadata and replace the season-specific artwork
-            // with a neutral Career card before creating or nesting children.
-            if (pathParts.size() == 1) {
-                const bool customParent = !parent->base.empty() &&
-                    (parent->base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
-                     parent->base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
-                if (customParent) {
-                    const auto neutral = std::find_if(
-                        superGroup.groups.begin(), superGroup.groups.end(),
-                        [&](const nfsnl::Rr3GroupNode& candidate) {
-                            if (&candidate == parent || (candidate.type != 0 && candidate.type != 1) ||
-                                candidate.base2.empty() || !candidate.base2[0].s.empty())
-                                return false;
-                            return !candidate.base.empty() &&
-                                candidate.base[0].s.rfind("STREAM_GROUP_SEASON_", 0) != 0 &&
-                                candidate.base.size() > 3 && !candidate.base[3].s.empty();
-                        });
-                    if (neutral != superGroup.groups.end()) {
-                        for (size_t i = 2; i < parent->base.size(); ++i)
-                            parent->base[i] = neutral->base[i];
-                    }
-                    for (auto& value : parent->base2) value.clear();
+            // The Career tree uses ordinary selectable nodes (types 0/1).
+            // Older builds borrowed an F1 type-2 hub for Career variants,
+            // which made those entries act like malformed Formula 1 seasons.
+            // Repair the top-level custom class first, even when the user is
+            // adding beneath one of its already-created children.
+            std::vector<size_t> classPath{pathParts.front()};
+            nfsnl::Rr3GroupNode* classNode = rr3CareerNodeAt(superGroup, classPath);
+            if (!classNode || (classNode->type != 0 && classNode->type != 1))
+                return toJava(env, errorJson("The selected Career class is not a selectable group node."));
+
+            const bool customClass = !classNode->base.empty() &&
+                (classNode->base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+                 classNode->base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+            if (customClass) {
+                const auto neutral = std::find_if(
+                    superGroup.groups.begin(), superGroup.groups.end(),
+                    [&](const nfsnl::Rr3GroupNode& candidate) {
+                        if (&candidate == classNode || (candidate.type != 0 && candidate.type != 1) ||
+                            candidate.base2.empty() || !candidate.base2[0].s.empty())
+                            return false;
+                        return !candidate.base.empty() &&
+                            candidate.base[0].s.rfind("STREAM_GROUP_SEASON_", 0) != 0 &&
+                            candidate.base.size() > 3 && !candidate.base[3].s.empty();
+                    });
+                if (neutral != superGroup.groups.end()) {
+                    for (size_t i = 2; i < classNode->base.size(); ++i)
+                        classNode->base[i] = neutral->base[i];
                 }
             }
 
-            // Old builds made Career children by borrowing an F1 type-2 hub.
-            // Convert those nodes into normal Career selections while retaining
-            // their linked series IDs and custom labels.
-            const int32_t careerNodeType = parent->type == 1 ? 1 : 0;
+            const int32_t careerNodeType = classNode->type;
             std::array<std::string, 6> styleBase{};
-            if (parent->base.size() >= styleBase.size()) {
+            if (classNode->base.size() >= styleBase.size()) {
                 for (size_t i = 0; i < styleBase.size(); ++i)
-                    styleBase[i] = parent->base[i];
+                    styleBase[i] = classNode->base[i];
             }
-            if (!rr3CareerNormalizeCareerNode(*parent, careerNodeType, styleBase, why))
+            if (!rr3CareerNormalizeCareerNode(*classNode, careerNodeType, styleBase, why))
                 return toJava(env, errorJson(why));
-            for (auto& child : parent->children) {
-                if (!rr3CareerNormalizeCareerNode(child, careerNodeType, styleBase, why))
-                    return toJava(env, errorJson(why));
-            }
 
+            parent = rr3CareerNodeAt(superGroup, pathParts);
+            if (!parent)
+                return toJava(env, errorJson("The selected nested Career parent could not be restored."));
             nfsnl::Rr3GroupNode added = *parent;
             if (!rr3CareerClearNodeContent(added, &texts, why))
                 return toJava(env, errorJson(why));
