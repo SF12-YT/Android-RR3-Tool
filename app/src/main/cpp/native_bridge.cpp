@@ -4050,37 +4050,41 @@ nfsnl::Rr3GroupNode* rr3CareerNodeAt(
     return node;
 }
 
-bool rr3CareerHubHasSpecialEventsPromotion(const Rr3CareerHubData& hub) {
-    // In the 2024 F1 hub, header[1..4] is one independent promotional card:
-    // its title and screen-name keys resolve to "Grand Prix Special Events",
-    // and header[3] is that card's artwork. It is not the season's own card.
+bool rr3CareerHubHasSpecialEventsPromotion(
+    const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
+    // The Special Events text may already use RR3_CUSTOM_HUB keys after an
+    // earlier edit. Check both each raw key/path and its resolved text value.
     for (size_t i = 1; i <= 4; ++i) {
         std::string upper = hub.headerStrings[i];
         std::transform(upper.begin(), upper.end(), upper.begin(),
             [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
         if (upper.find("SPECIAL_EVENTS") != std::string::npos ||
             upper.find("EXHIBITION") != std::string::npos) return true;
+        if (texts && !hub.headerStrings[i].empty()) {
+            std::string resolved = texts->get(hub.headerStrings[i]);
+            std::transform(resolved.begin(), resolved.end(), resolved.begin(),
+                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            if (resolved.find("SPECIAL EVENTS") != std::string::npos ||
+                resolved.find("EXHIBITION") != std::string::npos) return true;
+        }
     }
     return false;
 }
 
-bool rr3CareerHubHasSeasonCardFields(const Rr3CareerHubData& hub) {
-    // Header fields 1, 2 and 4 normally describe a season card, except in
-    // the 2024 F1 schema where that same block is the Special Events promo.
-    const bool headerFields = !rr3CareerHubHasSpecialEventsPromotion(hub) &&
+bool rr3CareerHubHasSeasonCardFields(
+    const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
+    const bool headerFields = !rr3CareerHubHasSpecialEventsPromotion(hub, texts) &&
         (!hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
          !hub.headerStrings[4].empty());
-    // The 2023 F1 generation stores its actual season-card fields in footer.
     const bool footerFields =
         !hub.footerStrings[1].empty() || !hub.footerStrings[2].empty() ||
         !hub.footerStrings[4].empty();
     return headerFields || footerFields;
 }
 
-bool rr3CareerHubClearSpecialEventsPromotion(Rr3CareerHubData& hub) {
-    if (!rr3CareerHubHasSpecialEventsPromotion(hub)) return false;
-    // Remove the entire promo block together. Clearing only the artwork
-    // leaves the stale "GRAND PRIX SPECIAL EVENTS" title and screen name.
+bool rr3CareerHubClearSpecialEventsPromotion(
+    Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
+    if (!rr3CareerHubHasSpecialEventsPromotion(hub, texts)) return false;
     bool changed = false;
     for (size_t i = 1; i <= 4; ++i) {
         if (!hub.headerStrings[i].empty()) {
@@ -4092,18 +4096,19 @@ bool rr3CareerHubClearSpecialEventsPromotion(Rr3CareerHubData& hub) {
 }
 
 const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
-    const std::vector<nfsnl::Rr3GroupNode>& nodes) {
+    const std::vector<nfsnl::Rr3GroupNode>& nodes,
+    const nfsnl::Rr3Texts* texts = nullptr) {
     const nfsnl::Rr3GroupNode* fallback = nullptr;
     for (const auto& node : nodes) {
         // Search descendants first: the first hub in a category can be the
         // top-level container, while a season hub carries its own card title,
         // blurb and season-screen label.
-        if (const auto* nested = rr3CareerFindHubTemplate(node.children)) return nested;
+        if (const auto* nested = rr3CareerFindHubTemplate(node.children, texts)) return nested;
         if (node.type != 2 || node.type2.empty()) continue;
         if (!fallback) fallback = &node;
         Rr3CareerHubData hub;
         if (rr3CareerHubRead(node.type2, hub) &&
-            rr3CareerHubHasSeasonCardFields(hub)) {
+            rr3CareerHubHasSeasonCardFields(hub, texts)) {
             return &node;
         }
     }
@@ -4111,12 +4116,13 @@ const nfsnl::Rr3GroupNode* rr3CareerFindHubTemplate(
 }
 
 const nfsnl::Rr3GroupNode* rr3CareerFindDirectHubTemplate(
-    const std::vector<nfsnl::Rr3GroupNode>& nodes) {
+    const std::vector<nfsnl::Rr3GroupNode>& nodes,
+    const nfsnl::Rr3Texts* texts = nullptr) {
     for (const auto& node : nodes) {
         if (node.type != 2 || node.type2.empty()) continue;
         Rr3CareerHubData hub;
         if (rr3CareerHubRead(node.type2, hub) &&
-            rr3CareerHubHasSeasonCardFields(hub))
+            rr3CareerHubHasSeasonCardFields(hub, texts))
             return &node;
     }
     return nullptr;
@@ -4281,7 +4287,7 @@ bool rr3CareerSetHubLabels(
     // Once that promo has been removed, the actual season card is still
     // represented by the parent node's base2 strings. Older F1 seasons (2023)
     // keep their real season title in footer[1..4].
-    const bool specialEventsPromo = rr3CareerHubHasSpecialEventsPromotion(hub);
+    const bool specialEventsPromo = rr3CareerHubHasSpecialEventsPromotion(hub, &texts);
     const bool headerSeasonFields = !specialEventsPromo &&
         !hub.headerStrings[1].empty() && !hub.headerStrings[2].empty() &&
         !hub.headerStrings[4].empty();
@@ -4424,7 +4430,8 @@ bool rr3CareerSetHubLabels(
     return true;
 }
 
-bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
+bool rr3CareerClearNodeContent(
+    nfsnl::Rr3GroupNode& node, const nfsnl::Rr3Texts* texts, std::string& why) {
     node.children.clear();
     node.pages.clear();
     if (node.type == 2) {
@@ -4454,7 +4461,7 @@ bool rr3CareerClearNodeContent(nfsnl::Rr3GroupNode& node, std::string& why) {
         // template carries this image, and copying it into a new year creates
         // an additional blank 10/10 card. Do not clear normal season-group
         // artwork from older templates.
-        rr3CareerHubClearSpecialEventsPromotion(hub);
+        rr3CareerHubClearSpecialEventsPromotion(hub, texts);
 
         node.type2 = rr3CareerHubWrite(hub);
     }
@@ -4794,7 +4801,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             int32_t madeId = static_cast<int32_t>(roots.size());
             nfsnl::Rr3GroupNode added = *templateNode;
             added.type = 0;
-            if (!rr3CareerClearNodeContent(added, why))
+            if (!rr3CareerClearNodeContent(added, &texts, why);)
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour, madeId, why))
                 return toJava(env, errorJson(why));
@@ -4821,10 +4828,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                         "The selected season template is no longer a supported RR3 hub."));
                 }
             } else {
-                templateNode = rr3CareerFindDirectHubTemplate(parent->children);
-                if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children);
+                templateNode = rr3CareerFindDirectHubTemplate(parent->children, &texts);
+                if (!templateNode) templateNode = rr3CareerFindHubTemplate(parent->children, &texts);
                 if (!templateNode) {
-                    templateNode = rr3CareerFindHubTemplate(superGroup.groups);
+                    templateNode = rr3CareerFindHubTemplate(superGroup.groups, &texts);
                     if (templateNode) templateFromOtherCategory = true;
                 }
                 if (!templateNode) {
@@ -4832,7 +4839,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                          sourceIndex < career.superGroups.size(); ++sourceIndex) {
                         if (sourceIndex == static_cast<size_t>(superGroupIndex)) continue;
                         templateNode = rr3CareerFindHubTemplate(
-                            career.superGroups[sourceIndex].groups);
+                            career.superGroups[sourceIndex].groups, &texts);
                         if (templateNode) {
                             templateFromOtherCategory = true;
                             break;
@@ -4856,7 +4863,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 if (parent->base.size() > 5 && added.base.size() > 5)
                     added.base[5] = parent->base[5];
             }
-            if (!rr3CareerClearNodeContent(added, why))
+            if (!rr3CareerClearNodeContent(added, &texts, why);)
                 return toJava(env, errorJson(why));
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
@@ -5117,7 +5124,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 return key;
             };
             const size_t selectedList = static_cast<size_t>(hubListIndex);
-            bool hubChanged = rr3CareerHubClearSpecialEventsPromotion(hub);
+            bool hubChanged = rr3CareerHubClearSpecialEventsPromotion(hub, &hubTexts);
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
             bool hasExactTemplateCard = false;
