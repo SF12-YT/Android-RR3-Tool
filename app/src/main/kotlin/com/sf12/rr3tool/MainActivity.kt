@@ -10568,7 +10568,7 @@ class MainActivity : Activity() {
                             careerHubGroupOptions(activeClass, seriesById)
                         } else emptyList()
                         val destinationParts = mutableListOf<String>()
-                        Rr3EditorLogic.cleanCareerMenuLabel(category.optString("name"))
+                        Rr3EditorLogic.cleanCareerMenuLabel(selectedCareerCategoryName)
                             .takeIf { it.isNotBlank() }?.let(destinationParts::add)
                         activeClass?.let { nodeLabel(it, "class") }
                             ?.takeIf { it.isNotBlank() }?.let(destinationParts::add)
