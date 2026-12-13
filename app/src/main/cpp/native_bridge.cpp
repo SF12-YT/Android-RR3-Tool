@@ -5028,7 +5028,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
                 if (!rr3CareerSetNodeLabels(*target, texts, name, flavour,
                                             static_cast<int32_t>(pathParts.back()), why))
                     return toJava(env, errorJson(why));
-                if (!rr3CareerSetHubLabels(*target, texts, assets, read, name, flavour,
+                // Ordinary Career class/variant nodes have no type-2 hub.
+                // Only Motorsport season hubs need their separate localized
+                // header/footer and parent-card labels rewritten.
+                if (target->type == 2 &&
+                    !rr3CareerSetHubLabels(*target, texts, assets, read, name, flavour,
                                            static_cast<int32_t>(pathParts.back()), why))
                     return toJava(env, errorJson(why));
                 report = "Updated the menu selection name to \"" + name + "\".";
