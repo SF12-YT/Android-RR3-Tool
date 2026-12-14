@@ -9564,8 +9564,8 @@ class MainActivity : Activity() {
         val title = editBox("Name shown in RR3", "", numeric = false)
         val description = editBox("Description shown in RR3", "", numeric = false)
         val onlySelectedCard = CheckBox(this).apply {
-            text = "Only keep this new series card in the hub"
-            isChecked = true
+            text = "Replace all existing series cards in this hub"
+            isChecked = false
             setTextColor(UiPalette.text)
             buttonTintList = android.content.res.ColorStateList.valueOf(UiPalette.accent)
         }
@@ -9612,7 +9612,7 @@ class MainActivity : Activity() {
                 addView(onlySelectedCard, matchWrap(bottom = 3))
                 addView(
                     text(
-                        "When enabled, only this season hub's existing series-card entries are replaced. Its parent category cards and all underlying series, tier and event records remain untouched.",
+                        "When enabled, all three series groups and their existing card entries in this season hub are cleared before adding the new series. The underlying series, tier and event records are not deleted.",
                         11, UiPalette.textMuted
                     ),
                     matchWrap(bottom = 9)
