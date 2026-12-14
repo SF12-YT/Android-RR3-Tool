@@ -4166,10 +4166,11 @@ bool rr3CareerClearCustomCareerLockMetadata(
     std::vector<nfsnl::Rr3GroupNode>& nodes) {
     bool changed = false;
     for (auto& node : nodes) {
-        const bool customCareerNode = (node.type == 0 || node.type == 1) &&
-            !node.base.empty() &&
+        const bool customPrefix = !node.base.empty() &&
             (node.base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
              node.base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+        const bool customCareerNode = (node.type == 0 || node.type == 1) && customPrefix;
+        const bool customSeasonHub = node.type == 2 && customPrefix;
         if (customCareerNode) {
             // base2 is the locked-message field followed by five related
             // lock-card strings. Custom Career groups created by this editor
@@ -4177,6 +4178,15 @@ bool rr3CareerClearCustomCareerLockMetadata(
             for (auto& value : node.base2) {
                 if (value.t == 's' && !value.s.empty()) {
                     value.s.clear();
+                    changed = true;
+                }
+            }
+        } else if (customSeasonHub && node.base2.size() >= 6) {
+            // F1 custom-season base2[4..5] are owned/unowned lock messages.
+            // Never copy placeholder unlock requirements onto a custom season.
+            for (size_t i = 4; i <= 5; ++i) {
+                if (node.base2[i].t == 's' && !node.base2[i].s.empty()) {
+                    node.base2[i].s.clear();
                     changed = true;
                 }
             }
@@ -4521,8 +4531,15 @@ bool rr3CareerSetHubLabels(
         why = "The copied season is missing one or more required parent-card text fields.";
         return false;
     }
-    if (!node.base2[4].s.empty()) setParentCardTextField(4, parentOwned);
-    if (!node.base2[5].s.empty()) setParentCardTextField(5, parentUnowned);
+    if (customSeasonNode) {
+        // A custom season is open by default. The stock donor's owned/unowned
+        // requirements (or placeholder text) must not make the new card locked.
+        node.base2[4].s.clear();
+        node.base2[5].s.clear();
+    } else {
+        if (!node.base2[4].s.empty()) setParentCardTextField(4, parentOwned);
+        if (!node.base2[5].s.empty()) setParentCardTextField(5, parentUnowned);
+    }
 
     node.type2 = rr3CareerHubWrite(hub);
     return true;
