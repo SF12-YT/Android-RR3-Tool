@@ -5625,6 +5625,35 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
 
             const std::string cardTitleKey = cardTextKey(series->titleKey());
             const std::string cardDescriptionKey = cardTextKey(series->descKey());
+            if (hubTexts.get(cardTitleKey).empty()) {
+                // A series record can survive a partial/mismatched language
+                // package with its title key intact but no English row. New
+                // series titles are encoded in their generated key slug, so
+                // recover a readable label rather than leaving a blank card.
+                std::string fallbackTitle = series->titleKey();
+                const std::string titlePrefix = "SERIES_TITLE_";
+                if (fallbackTitle.rfind(titlePrefix, 0) == 0)
+                    fallbackTitle.erase(0, titlePrefix.size());
+                const std::string idSuffix = "_" + std::to_string(seriesId);
+                if (fallbackTitle.size() >= idSuffix.size() &&
+                    fallbackTitle.compare(fallbackTitle.size() - idSuffix.size(),
+                                          idSuffix.size(), idSuffix) == 0)
+                    fallbackTitle.resize(fallbackTitle.size() - idSuffix.size());
+                for (char& ch : fallbackTitle) {
+                    if (ch == '_') ch = ' ';
+                    else ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+                bool wordStart = true;
+                for (char& ch : fallbackTitle) {
+                    if (ch == ' ') wordStart = true;
+                    else {
+                        if (wordStart)
+                            ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                        wordStart = false;
+                    }
+                }
+                if (!fallbackTitle.empty()) hubTexts.set(series->titleKey(), fallbackTitle);
+            }
             if (card->fields[1] != cardTitleKey) {
                 card->fields[1] = cardTitleKey;
                 hubChanged = true;
