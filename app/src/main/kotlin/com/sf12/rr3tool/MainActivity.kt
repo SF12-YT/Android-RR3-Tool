@@ -9250,7 +9250,7 @@ class MainActivity : Activity() {
         val headerStrings = hub.optJSONArray("headerStrings")
         val footerStrings = hub.optJSONArray("footerStrings")
         fun hasSeasonFields(fields: org.json.JSONArray?): Boolean =
-            listOf(1, 2, 4).any { index -> !fields?.optString(index).isNullOrBlank() }
+            listOf(1, 2, 4).all { index -> !fields?.optString(index).isNullOrBlank() }
         val legacySeasonFieldsInFooter =
             !hasSeasonFields(headerStrings) && hasSeasonFields(footerStrings)
         val legacyFooterLabels = listOf(
@@ -10905,7 +10905,7 @@ class MainActivity : Activity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(4))
-            addView(text(if (operation == "add_class") "A new class copies a neutral class layout. Its menu records are independent." else if (operation == "add_variant" && selectedCareerCategoryName == "Career") "A new Career selection is added beneath the currently selected class or nested entry. It uses a normal selectable Career menu record, not a Formula 1 season hub." else if (operation == "add_variant") "A new Motorsport season/variant is added under its class and receives a compatible season hub. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
+            addView(text(if (operation == "add_class") "A new class copies a neutral class layout. Its menu records are independent." else if (operation == "add_variant" && selectedCareerCategoryName == "Career") "A new Career selection starts as an empty menu entry, so it has no playable content yet. After adding it, select it and use + Series to create a series or Link existing series to attach one." else if (operation == "add_variant") "A new Motorsport season/variant is added under its class and receives a compatible season hub. Series links start empty." else "This changes the menu label and localized text. Existing series links are retained.", 12, UiPalette.textSecondary), matchWrap(bottom = 10))
             addView(text("NAME", 10, UiPalette.accent, bold = true), matchWrap(bottom = 4))
             addView(nameInput, matchWrap(bottom = 9))
             if (templateSpinner != null) {
