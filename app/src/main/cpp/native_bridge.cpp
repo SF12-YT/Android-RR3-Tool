@@ -4086,10 +4086,13 @@ bool rr3CareerHubHasSeasonCardFields(
 
 bool rr3CareerHubClearSpecialEventsPromotion(
     Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
-    // Remove only fields that actually identify the inherited promotion.
-    // The neighbouring title, description and screen-name fields can already
-    // contain valid custom season text and must remain intact.
-    bool changed = false;
+    // In the 2024-generation hub, header[1..4] is one complete optional
+    // Special Events promotion card: title, description, artwork and screen
+    // label. Removing only the artwork leaves a text-backed ghost card, and
+    // the season-label writer then mistakes the remaining promo strings for
+    // ordinary season-card fields. Treat the block atomically. header[0] is
+    // the required hub heading and must always be preserved.
+    bool hasPromotionBlock = false;
     for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
         const std::string& field = hub.headerStrings[i];
         if (field.empty()) continue;
@@ -4106,6 +4109,15 @@ bool rr3CareerHubClearSpecialEventsPromotion(
                 resolved.find("EXHIBITION") != std::string::npos;
         }
         if (promotion) {
+            hasPromotionBlock = true;
+            break;
+        }
+    }
+    if (!hasPromotionBlock) return false;
+
+    bool changed = false;
+    for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
+        if (!hub.headerStrings[i].empty()) {
             hub.headerStrings[i].clear();
             changed = true;
         }
@@ -4610,8 +4622,11 @@ bool rr3CareerWritePackage(
     // entry point happened to save the package.
     for (auto& group : career.superGroups) {
         rr3CareerRepairCustomHubPromotions(group.groups, nullptr);
-        if (group.kind == 0)
-            rr3CareerClearCustomCareerLockMetadata(group.groups);
+        // Custom selectable nodes must never retain donor season lock text.
+        // Walk every category rather than relying on the category kind: a
+        // copied custom Career node can be moved or nested without changing
+        // its custom key prefix.
+        rr3CareerClearCustomCareerLockMetadata(group.groups);
     }
     nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
     nfsnl::Rr3Career verify;
@@ -5022,6 +5037,12 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             if (!rr3CareerSetNodeLabels(added, texts, name, flavour,
                                         static_cast<int32_t>(parent->children.size()), why))
                 return toJava(env, errorJson(why));
+            // Final guard after every template/label operation: a Career
+            // season is a normal selectable menu node, never a locked donor
+            // season card. Clear the complete six-string lock record.
+            for (auto& value : added.base2) {
+                if (value.t == 's') value.s.clear();
+            }
             parent->children.push_back(std::move(added));
             madeId = static_cast<int32_t>(parent->children.size() - 1);
             report = "Added nested Career selection \"" + name + "\" under " +
