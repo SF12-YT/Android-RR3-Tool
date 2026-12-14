@@ -5536,6 +5536,25 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 }
             }
 
+            // Repair every pre-existing orphaned/blank-art card while a
+            // valid donor is available. Repairing only the series being linked
+            // leaves an older blank card visible beside the newly-added one.
+            if (replaceHubContent != JNI_TRUE && hasCategoryCardTemplate) {
+                for (auto& existingCard : hub.cards) {
+                    if (!existingCard.fields[0].empty()) continue;
+                    const Rr3CareerHubCard previous = existingCard;
+                    existingCard = categoryCardTemplate;
+                    existingCard.seriesId = previous.seriesId;
+                    for (size_t field = 1; field < existingCard.fields.size(); ++field) {
+                        if (!previous.fields[field].empty())
+                            existingCard.fields[field] = previous.fields[field];
+                    }
+                    existingCard.flags = previous.flags;
+                    existingCard.tail = previous.tail;
+                    hubChanged = true;
+                }
+            }
+
             auto& targetList = hub.seriesLists[selectedList];
 
             // Repair previous links too: earlier builds stored bare SERIES_*
