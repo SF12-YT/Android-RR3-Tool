@@ -4050,36 +4050,52 @@ nfsnl::Rr3GroupNode* rr3CareerNodeAt(
     return node;
 }
 
+bool rr3CareerHubIsSpecialEventsPromotionField(
+    const std::string& field, const nfsnl::Rr3Texts* texts = nullptr) {
+    if (field.empty()) return false;
+    std::string upper = field;
+    std::transform(upper.begin(), upper.end(), upper.begin(),
+        [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+
+    // F1 2024's promotional card does not always retain a SPECIAL_EVENTS
+    // suffix. In particular, its generic season-card blurb key can survive
+    // after the title, artwork and screen label have already been cleared.
+    if (upper.find("SPECIAL_EVENTS") != std::string::npos ||
+        upper.find("EXHIBITION") != std::string::npos ||
+        upper == "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE" ||
+        upper == "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB" ||
+        upper == "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME") return true;
+
+    if (texts) {
+        std::string resolved = texts->get(field);
+        std::transform(resolved.begin(), resolved.end(), resolved.begin(),
+            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (resolved.find("SPECIAL EVENTS") != std::string::npos ||
+            resolved.find("EXHIBITION") != std::string::npos) return true;
+    }
+    return false;
+}
+
 bool rr3CareerHubHasSpecialEventsPromotion(
     const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
-    // The Special Events text may already use RR3_CUSTOM_HUB keys after an
-    // earlier edit. Check both each raw key/path and its resolved text value.
     // Header slot 0 is the required season-screen heading. Never treat it
-    // as a promotion marker; only inspect the optional fields after it.
+    // as a promotion marker; inspect only the optional block after it.
     for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
-        std::string upper = hub.headerStrings[i];
-        std::transform(upper.begin(), upper.end(), upper.begin(),
-            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        if (upper.find("SPECIAL_EVENTS") != std::string::npos ||
-            upper.find("EXHIBITION") != std::string::npos) return true;
-        if (texts && !hub.headerStrings[i].empty()) {
-            std::string resolved = texts->get(hub.headerStrings[i]);
-            std::transform(resolved.begin(), resolved.end(), resolved.begin(),
-                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-            if (resolved.find("SPECIAL EVENTS") != std::string::npos ||
-                resolved.find("EXHIBITION") != std::string::npos) return true;
-        }
+        if (rr3CareerHubIsSpecialEventsPromotionField(hub.headerStrings[i], texts))
+            return true;
     }
     return false;
 }
 
 bool rr3CareerHubHasSeasonCardFields(
     const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
+    // A real season card needs its complete title/description/screen-name
+    // set. A single leftover description key is not a valid card template.
     const bool headerFields = !rr3CareerHubHasSpecialEventsPromotion(hub, texts) &&
-        (!hub.headerStrings[1].empty() || !hub.headerStrings[2].empty() ||
-         !hub.headerStrings[4].empty());
+        !hub.headerStrings[1].empty() && !hub.headerStrings[2].empty() &&
+        !hub.headerStrings[4].empty();
     const bool footerFields =
-        !hub.footerStrings[1].empty() || !hub.footerStrings[2].empty() ||
+        !hub.footerStrings[1].empty() && !hub.footerStrings[2].empty() &&
         !hub.footerStrings[4].empty();
     return headerFields || footerFields;
 }
@@ -4088,27 +4104,11 @@ bool rr3CareerHubClearSpecialEventsPromotion(
     Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
     // In the 2024-generation hub, header[1..4] is one complete optional
     // Special Events promotion card: title, description, artwork and screen
-    // label. Removing only the artwork leaves a text-backed ghost card, and
-    // the season-label writer then mistakes the remaining promo strings for
-    // ordinary season-card fields. Treat the block atomically. header[0] is
-    // the required hub heading and must always be preserved.
+    // label. Treat the block atomically, including a lone surviving generic
+    // 2024 blurb key. header[0] is the required heading and stays intact.
     bool hasPromotionBlock = false;
     for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
-        const std::string& field = hub.headerStrings[i];
-        if (field.empty()) continue;
-        std::string upper = field;
-        std::transform(upper.begin(), upper.end(), upper.begin(),
-            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        bool promotion = upper.find("SPECIAL_EVENTS") != std::string::npos ||
-            upper.find("EXHIBITION") != std::string::npos;
-        if (!promotion && texts) {
-            std::string resolved = texts->get(field);
-            std::transform(resolved.begin(), resolved.end(), resolved.begin(),
-                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-            promotion = resolved.find("SPECIAL EVENTS") != std::string::npos ||
-                resolved.find("EXHIBITION") != std::string::npos;
-        }
-        if (promotion) {
+        if (rr3CareerHubIsSpecialEventsPromotionField(hub.headerStrings[i], texts)) {
             hasPromotionBlock = true;
             break;
         }
@@ -5047,7 +5047,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerMenuNodePackage(
             madeId = static_cast<int32_t>(parent->children.size() - 1);
             report = "Added nested Career selection \"" + name + "\" under " +
                 (parent->base.empty() ? superGroup.name : parent->base[0].s) +
-                " using a selectable Career menu node.";
+                " as an empty Career menu entry. Link or create a series before expecting it to contain playable content.";
         } else if (addVariant) {
             nfsnl::Rr3GroupNode* parent = rr3CareerNodeAt(superGroup, pathParts);
             if (!parent)
