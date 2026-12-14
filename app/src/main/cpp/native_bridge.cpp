@@ -4080,7 +4080,10 @@ bool rr3CareerHubHasSpecialEventsPromotion(
     const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
     // Header slot 0 is the required season-screen heading. Never treat it
     // as a promotion marker; inspect only the optional block after it.
-    for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
+    // Slot 3 is artwork, not proof that the neighbouring title/description
+    // strings are still the stock promotion. Custom hubs can keep their own
+    // localized season labels while replacing only the inherited artwork.
+    for (size_t i : { size_t(1), size_t(2), size_t(4) }) {
         if (rr3CareerHubIsSpecialEventsPromotionField(hub.headerStrings[i], texts))
             return true;
     }
@@ -4106,21 +4109,33 @@ bool rr3CareerHubClearSpecialEventsPromotion(
     // Special Events promotion card: title, description, artwork and screen
     // label. Treat the block atomically, including a lone surviving generic
     // 2024 blurb key. header[0] is the required heading and stays intact.
-    bool hasPromotionBlock = false;
-    for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
+    bool hasPromotionText = false;
+    for (size_t i : { size_t(1), size_t(2), size_t(4) }) {
         if (rr3CareerHubIsSpecialEventsPromotionField(hub.headerStrings[i], texts)) {
-            hasPromotionBlock = true;
+            hasPromotionText = true;
             break;
         }
     }
-    if (!hasPromotionBlock) return false;
+    const bool hasPromotionArtwork =
+        rr3CareerHubIsSpecialEventsPromotionField(hub.headerStrings[3], texts);
+    if (!hasPromotionText && !hasPromotionArtwork) return false;
 
     bool changed = false;
-    for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
-        if (!hub.headerStrings[i].empty()) {
-            hub.headerStrings[i].clear();
-            changed = true;
+    if (hasPromotionText) {
+        // The stock 2024 promotion has its own title, description, artwork
+        // and screen-name keys. Remove that complete block atomically.
+        for (size_t i = 1; i < hub.headerStrings.size(); ++i) {
+            if (!hub.headerStrings[i].empty()) {
+                hub.headerStrings[i].clear();
+                changed = true;
+            }
         }
+    } else if (!hub.headerStrings[3].empty()) {
+        // A custom season may already have its own title and description
+        // while still carrying the donor's Special Events image. Remove
+        // only that image; do not erase the custom season's localized text.
+        hub.headerStrings[3].clear();
+        changed = true;
     }
     return changed;
 }
@@ -5386,7 +5401,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // so its own card list cannot supply a layout. Use the exact series
             // selected as the event template and recover its card definition
             // from a sibling season before trying any local fallback.
-            if (cardTemplateSeriesId >= 0 || hub.cards.empty()) {
+            const bool hasBlankCardArtwork = std::any_of(
+                hub.cards.begin(), hub.cards.end(),
+                [](const Rr3CareerHubCard& item) { return item.fields[0].empty(); });
+            if (cardTemplateSeriesId >= 0 || hub.cards.empty() || hasBlankCardArtwork) {
                 std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
                 const auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
                 std::function<bool(const nfsnl::Rr3GroupNode&)> findTemplateCard =
