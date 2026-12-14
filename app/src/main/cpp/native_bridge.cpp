@@ -5391,6 +5391,27 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             bool hubChanged = customSeasonNode
                 ? rr3CareerHubClearSpecialEventsPromotion(hub, &hubTexts)
                 : false;
+
+            // A custom hub can contain references to generated title,
+            // description and screen-name keys that were written to
+            // events.dat without corresponding rows in gametext/text_en.
+            // Recover those missing rows from the already-localized outer
+            // season card instead of allowing RR3 to render empty labels.
+            if (customSeasonNode && node->base2.size() >= 4) {
+                const auto ensureHeaderText = [&](size_t headerIndex, size_t parentIndex) {
+                    if (headerIndex >= hub.headerStrings.size() ||
+                        parentIndex >= node->base2.size()) return;
+                    const std::string key = cardTextKey(hub.headerStrings[headerIndex]);
+                    if (key.empty()) return;
+                    if (!hubTexts.get(key).empty()) return;
+                    const std::string fallback = hubTexts.get(node->base2[parentIndex].s);
+                    if (!fallback.empty()) hubTexts.set(key, fallback);
+                };
+                ensureHeaderText(1, 1);
+                ensureHeaderText(2, 3);
+                ensureHeaderText(4, 2);
+            }
+
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
             bool hasExactTemplateCard = false;
