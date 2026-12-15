@@ -5605,10 +5605,10 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // so its own card list cannot supply a layout. Use the exact series
             // selected as the event template and recover its card definition
             // from a sibling season before trying any local fallback.
-            const bool hasBlankCardArtwork = std::any_of(
+            const bool hasInvalidCardArtwork = std::any_of(
                 hub.cards.begin(), hub.cards.end(),
-                [](const Rr3CareerHubCard& item) { return item.fields[0].empty(); });
-            if (cardTemplateSeriesId >= 0 || hub.cards.empty() || hasBlankCardArtwork) {
+                [&](const Rr3CareerHubCard& item) { return !hasUsableCardArtwork(item); });
+            if (cardTemplateSeriesId >= 0 || hub.cards.empty() || hasInvalidCardArtwork) {
                 std::vector<size_t> parentPath(pathParts.begin(), pathParts.end() - 1);
                 const auto* parentNode = rr3CareerNodeAt(selectedSuperGroup, parentPath);
                 std::function<bool(const nfsnl::Rr3GroupNode&)> findTemplateCard =
