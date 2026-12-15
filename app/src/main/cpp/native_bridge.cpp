@@ -5605,7 +5605,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // so its own card list cannot supply a layout. Use the exact series
             // selected as the event template and recover its card definition
             // from a sibling season before trying any local fallback.
-            const bool hasInvalidCardArtwork = std::any_of(
+            const bool hasInvalidCardArtwork = customSeasonNode && std::any_of(
                 hub.cards.begin(), hub.cards.end(),
                 [&](const Rr3CareerHubCard& item) { return !hasUsableCardArtwork(item); });
             if (cardTemplateSeriesId >= 0 || hub.cards.empty() || hasInvalidCardArtwork) {
@@ -5620,7 +5620,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                                     candidateHub.cards.begin(), candidateHub.cards.end(),
                                     [&](const Rr3CareerHubCard& item) {
                                         return item.seriesId == cardTemplateSeriesId &&
-                                            hasUsableCardArtwork(item);
+                                            (!customSeasonNode || hasUsableCardArtwork(item));
                                     });
                                 if (found != candidateHub.cards.end()) {
                                     categoryCardTemplate = *found;
@@ -5680,7 +5680,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                         [&](const Rr3CareerHubCard& item) {
                             return item.seriesId == *idIt;
                         });
-                    if (existingCard != hub.cards.end() && hasUsableCardArtwork(*existingCard)) {
+                    if (existingCard != hub.cards.end() &&
+                        (!customSeasonNode || hasUsableCardArtwork(*existingCard))) {
                         categoryCardTemplate = *existingCard;
                         hasCategoryCardTemplate = true;
                         break;
@@ -5689,12 +5690,17 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             }
             // A hub may have no card record in the selected group. Use its
             // last local card only as a final fallback.
-            if (!hasCategoryCardTemplate) {
-                for (auto it = hub.cards.rbegin(); it != hub.cards.rend(); ++it) {
-                    if (!hasUsableCardArtwork(*it)) continue;
-                    categoryCardTemplate = *it;
+            if (!hasCategoryCardTemplate && !hub.cards.empty()) {
+                if (!customSeasonNode) {
+                    categoryCardTemplate = hub.cards.back();
                     hasCategoryCardTemplate = true;
-                    break;
+                } else {
+                    for (auto it = hub.cards.rbegin(); it != hub.cards.rend(); ++it) {
+                        if (!hasUsableCardArtwork(*it)) continue;
+                        categoryCardTemplate = *it;
+                        hasCategoryCardTemplate = true;
+                        break;
+                    }
                 }
             }
 
@@ -5743,7 +5749,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // leaves an older blank card visible beside the newly-added one.
             if (replaceHubContent != JNI_TRUE && hasCategoryCardTemplate) {
                 for (auto& existingCard : hub.cards) {
-                    if (hasUsableCardArtwork(existingCard)) continue;
+                    if (!customSeasonNode || hasUsableCardArtwork(existingCard)) continue;
                     const Rr3CareerHubCard previous = existingCard;
                     existingCard = categoryCardTemplate;
                     existingCard.seriesId = previous.seriesId;
@@ -5781,7 +5787,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                     created = categoryCardTemplate;
                 else if (!hub.cards.empty())
                     created = hub.cards.back();
-                if (!hasUsableCardArtwork(created)) {
+                if (created.fields[0].empty() ||
+                    (customSeasonNode && !hasUsableCardArtwork(created))) {
                     return toJava(env, errorJson(
                         "No usable series-card artwork template could be found. "
                         "The series was not linked, so a blank card was not written."));
@@ -5790,7 +5797,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 hub.cards.push_back(std::move(created));
                 card = std::prev(hub.cards.end());
                 hubChanged = true;
-            } else if (!hasUsableCardArtwork(*card) && hasCategoryCardTemplate) {
+            } else if (customSeasonNode && !hasUsableCardArtwork(*card) && hasCategoryCardTemplate) {
                 // Repair blank cards left by earlier builds while preserving the
                 // destination series ID and all of its own localized title text.
                 const int32_t destinationSeriesId = card->seriesId;
@@ -5798,7 +5805,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 card->seriesId = destinationSeriesId;
                 hubChanged = true;
             }
-            if (!hasUsableCardArtwork(*card)) {
+            if (card->fields[0].empty() ||
+                (customSeasonNode && !hasUsableCardArtwork(*card))) {
                 return toJava(env, errorJson(
                     "The existing series card has no artwork and no valid donor was found. "
                     "No blank card was saved."));
