@@ -409,6 +409,11 @@ bool careerApplyEditableText(nfsnl::Rr3Career& career,
     return true;
 }
 
+bool rr3CareerHasCustomHubPromotions(
+    const nfsnl::Rr3Career& career, const nfsnl::Rr3Texts* texts);
+bool rr3CareerSanitizeCustomHubPromotions(
+    nfsnl::Rr3Career& career, const nfsnl::Rr3Texts* texts, std::string& why);
+
 } // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -3218,6 +3223,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3CareerText(
         const std::string editable(textBytes.begin(), textBytes.end());
         if (!careerApplyEditableText(career, editable, why))
             return toJava(env, errorJson(why.empty() ? "The editable career text is invalid." : why));
+        if (!rr3CareerSanitizeCustomHubPromotions(career, nullptr, why))
+            return toJava(env, errorJson(why.empty()
+                ? "Could not remove inherited promotions from custom season hubs." : why));
         nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
         if (rebuilt.empty()) return toJava(env, errorJson("The RR3 career writer produced an empty file."));
         nfsnl::Rr3Career verify;
@@ -3226,6 +3234,9 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3CareerText(
             verify.series.size() != career.series.size() ||
             verify.tiers.size() != career.tiers.size())
             return toJava(env, errorJson("The rebuilt career database failed validation: " + verifyWhy));
+        if (rr3CareerHasCustomHubPromotions(verify, nullptr))
+            return toJava(env, errorJson(
+                "The rebuilt career database still contains inherited promotion data in a custom season hub."));
         if (!nfsnl::writeFile(rebuiltPath, rebuilt))
             return toJava(env, errorJson("Could not write the rebuilt events.dat file to cache."));
         std::ostringstream result;
@@ -3773,10 +3784,16 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                     targetTier.events[eventIndex] = std::move(copiedEvent);
                 }
             }
+            if (!rr3CareerSanitizeCustomHubPromotions(generatedCareer, nullptr, why))
+                return toJava(env, errorJson(why.empty()
+                    ? "Could not remove inherited promotions from custom season hubs." : why));
             const nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(generatedCareer);
             nfsnl::Rr3Career verified;
             if (rebuilt.empty() || !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verified, why))
                 return toJava(env, errorJson("The tier-corrected career file failed read-back verification: " + why));
+            if (rr3CareerHasCustomHubPromotions(verified, nullptr))
+                return toJava(env, errorJson(
+                    "The generated career still contains inherited promotion data in a custom season hub."));
             const nfsnl::Bytes encoded = rr3EncodeNct(rebuilt, "events.dat");
             nfsnl::Bytes decodedAgain;
             if (!nfsnl::nctTransform(encoded.data(), encoded.size(), decodedAgain, nullptr) || decodedAgain != rebuilt)
@@ -3808,6 +3825,89 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             assetListOutput->data = rr3RemoveAssetListEntries(assetRaw, removedTextPaths, changedFiles);
             report += " Preserved the matching source tier, allowed cars and event records for every copied tier.";
         }
+
+        auto outputPathEndsWith = [](const std::string& value, const std::string& suffix) {
+            if (value.size() < suffix.size()) return false;
+            std::string lower = value;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        size_t eventsOutputIndex = outputs.size();
+        for (size_t i = 0; i < outputs.size(); ++i) {
+            if (outputPathEndsWith(outputs[i].path, "data/events.dat.nct")) {
+                eventsOutputIndex = i;
+                break;
+            }
+        }
+        if (eventsOutputIndex == outputs.size())
+            return toJava(env, errorJson("The generated Career package has no events.dat output to verify."));
+        nfsnl::Bytes seriesPlain;
+        if (!nfsnl::nctTransform(outputs[eventsOutputIndex].data.data(),
+                                 outputs[eventsOutputIndex].data.size(), seriesPlain, nullptr))
+            return toJava(env, errorJson("The generated events.dat could not be decoded for promotion verification."));
+        nfsnl::Rr3Career seriesCareer;
+        std::string promotionWhy;
+        if (!nfsnl::rr3CareerRead(seriesPlain.data(), seriesPlain.size(), seriesCareer, promotionWhy))
+            return toJava(env, errorJson("The generated events.dat could not be parsed for promotion verification: " + promotionWhy));
+        const bool hadCustomPromotion = rr3CareerHasCustomHubPromotions(seriesCareer, nullptr);
+        if (!rr3CareerSanitizeCustomHubPromotions(seriesCareer, nullptr, promotionWhy))
+            return toJava(env, errorJson(promotionWhy.empty()
+                ? "Could not remove inherited promotions from custom season hubs." : promotionWhy));
+        if (hadCustomPromotion) {
+            const nfsnl::Bytes cleanedPlain = nfsnl::rr3CareerWrite(seriesCareer);
+            nfsnl::Rr3Career cleanedVerify;
+            if (cleanedPlain.empty() ||
+                !nfsnl::rr3CareerRead(cleanedPlain.data(), cleanedPlain.size(), cleanedVerify, promotionWhy))
+                return toJava(env, errorJson("The cleaned Career package failed read-back verification: " + promotionWhy));
+            if (rr3CareerHasCustomHubPromotions(cleanedVerify, nullptr))
+                return toJava(env, errorJson(
+                    "The Career package still contains inherited promotion data after cleanup."));
+            const nfsnl::Bytes cleanedEncoded = rr3EncodeNct(cleanedPlain, "events.dat");
+            nfsnl::Bytes decodedAgain;
+            if (!nfsnl::nctTransform(cleanedEncoded.data(), cleanedEncoded.size(), decodedAgain, nullptr) ||
+                decodedAgain != cleanedPlain)
+                return toJava(env, errorJson("The cleaned Career package failed its NCT round-trip check."));
+            outputs[eventsOutputIndex].data = cleanedEncoded;
+
+            std::string assetListPath;
+            for (const auto& path : assets) {
+                if (outputPathEndsWith(path, "asset_list_base.txtcache.txt")) {
+                    assetListPath = path;
+                    break;
+                }
+            }
+            nfsnl::Bytes assetRaw;
+            if (assetListPath.empty() || !read(assetListPath, assetRaw))
+                return toJava(env, errorJson(
+                    "The asset list could not be read to invalidate the cleaned events.dat checksum."));
+            size_t assetListOutputIndex = outputs.size();
+            for (size_t i = 0; i < outputs.size(); ++i) {
+                if (outputs[i].note == "asset list" ||
+                    outputPathEndsWith(outputs[i].path, "asset_list_base.txtcache.txt")) {
+                    assetListOutputIndex = i;
+                    break;
+                }
+            }
+            std::vector<std::pair<std::string, nfsnl::Bytes>> changedFiles;
+            changedFiles.reserve(outputs.size());
+            for (const auto& output : outputs) {
+                if (output.note == "asset list" ||
+                    outputPathEndsWith(output.path, "asset_list_base.txtcache.txt")) continue;
+                changedFiles.emplace_back(output.path, output.data);
+            }
+            nfsnl::Bytes updatedAssetList =
+                rr3RemoveAssetListEntries(assetRaw, removedTextPaths, changedFiles);
+            if (assetListOutputIndex == outputs.size())
+                outputs.push_back({assetListPath, std::move(updatedAssetList), "asset list"});
+            else {
+                outputs[assetListOutputIndex].path = assetListPath;
+                outputs[assetListOutputIndex].data = std::move(updatedAssetList);
+                outputs[assetListOutputIndex].note = "asset list";
+            }
+            report += " Removed inherited promotion data from custom season hubs.";
+        }
+
         std::string why;
         if (!rr3NativeWriteOutputs(outputRoot, outputs, why))
             return toJava(env, errorJson(why));
@@ -3878,11 +3978,17 @@ Java_com_sf12_rr3tool_NativeBridge_nativeHideRr3SeriesPackage(
         }
         if (!removed)
             return toJava(env, errorJson("This series is not listed in a standard career menu. No files were changed."));
+        if (!rr3CareerSanitizeCustomHubPromotions(career, nullptr, why))
+            return toJava(env, errorJson(why.empty()
+                ? "Could not remove inherited promotions from custom season hubs." : why));
 
         nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
         nfsnl::Rr3Career check;
         if (!nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), check, why))
             return toJava(env, errorJson("The updated career file failed its read-back check: " + why));
+        if (rr3CareerHasCustomHubPromotions(check, nullptr))
+            return toJava(env, errorJson(
+                "The updated career still contains inherited promotion data in a custom season hub."));
         nfsnl::Bytes encoded = rr3EncodeNct(rebuilt, "events.dat");
         std::vector<std::pair<std::string, nfsnl::Bytes>> changed = {{eventsPath, encoded}};
         std::vector<nfsnl::Rr3CarOutput> outputs = {{eventsPath, encoded, "career"}};
@@ -4093,13 +4199,18 @@ bool rr3CareerHubHasSpecialEventsPromotion(
 bool rr3CareerHubHasSeasonCardFields(
     const Rr3CareerHubData& hub, const nfsnl::Rr3Texts* texts = nullptr) {
     // A real season card needs its complete title/description/screen-name
-    // set. A single leftover description key is not a valid card template.
+    // set, including valid English rows when a text table is available.
+    const auto hasLocalizedField = [&](const std::string& field) {
+        return !field.empty() && (!texts || !texts->get(field).empty());
+    };
     const bool headerFields = !rr3CareerHubHasSpecialEventsPromotion(hub, texts) &&
-        !hub.headerStrings[1].empty() && !hub.headerStrings[2].empty() &&
-        !hub.headerStrings[4].empty();
+        hasLocalizedField(hub.headerStrings[1]) &&
+        hasLocalizedField(hub.headerStrings[2]) &&
+        hasLocalizedField(hub.headerStrings[4]);
     const bool footerFields =
-        !hub.footerStrings[1].empty() && !hub.footerStrings[2].empty() &&
-        !hub.footerStrings[4].empty();
+        hasLocalizedField(hub.footerStrings[1]) &&
+        hasLocalizedField(hub.footerStrings[2]) &&
+        hasLocalizedField(hub.footerStrings[4]);
     return headerFields || footerFields;
 }
 
@@ -4160,6 +4271,48 @@ bool rr3CareerRepairCustomHubPromotions(
             changed = true;
     }
     return changed;
+}
+
+bool rr3CareerHasCustomHubPromotionsInNodes(
+    const std::vector<nfsnl::Rr3GroupNode>& nodes,
+    const nfsnl::Rr3Texts* texts) {
+    for (const auto& node : nodes) {
+        const bool customHub = node.type == 2 && !node.base.empty() &&
+            (node.base[0].s.rfind("STREAM_GROUP_CUSTOM_", 0) == 0 ||
+             node.base[0].s.rfind("STREAM_GROUP_RR3_CUSTOM_", 0) == 0);
+        if (customHub) {
+            Rr3CareerHubData hub;
+            if (node.type2.empty() || !rr3CareerHubRead(node.type2, hub))
+                return true;
+            if (rr3CareerHubHasSpecialEventsPromotion(hub, texts) ||
+                rr3CareerHubIsSpecialEventsPromotionField(hub.headerStrings[3], texts))
+                return true;
+        }
+        if (rr3CareerHasCustomHubPromotionsInNodes(node.children, texts))
+            return true;
+    }
+    return false;
+}
+
+bool rr3CareerHasCustomHubPromotions(
+    const nfsnl::Rr3Career& career, const nfsnl::Rr3Texts* texts) {
+    for (const auto& group : career.superGroups) {
+        if (rr3CareerHasCustomHubPromotionsInNodes(group.groups, texts))
+            return true;
+    }
+    return false;
+}
+
+bool rr3CareerSanitizeCustomHubPromotions(
+    nfsnl::Rr3Career& career, const nfsnl::Rr3Texts* texts, std::string& why) {
+    why.clear();
+    for (auto& group : career.superGroups)
+        rr3CareerRepairCustomHubPromotions(group.groups, texts);
+    if (rr3CareerHasCustomHubPromotions(career, texts)) {
+        why = "A custom season hub still contains inherited Special Events/Exhibition promotion data, or its hub payload could not be inspected.";
+        return false;
+    }
+    return true;
 }
 
 bool rr3CareerClearCustomCareerLockMetadata(
@@ -4426,26 +4579,25 @@ bool rr3CareerSetHubLabels(
     const bool genericCareerSeason = node.base.size() > 3 &&
         node.base[3].s.find("events/career/") != std::string::npos;
     const std::string titleTemplate = hasSeasonFields
-        ? rr3CareerSeasonTemplateText(
-            texts, seasonField(1), "GAMETEXT_F1_HUB_2024_SEASON_CARD_TITLE")
+        ? rr3CareerSeasonTemplateText(texts, seasonField(1), "")
         : std::string();
     const std::string descriptionTemplate = hasSeasonFields
-        ? rr3CareerSeasonTemplateText(
-            texts, seasonField(2), "GAMETEXT_F1_HUB_2024_SEASON_CARD_BLURB")
+        ? rr3CareerSeasonTemplateText(texts, seasonField(2), "")
         : std::string();
     const std::string screenTemplate = hasSeasonFields
-        ? rr3CareerSeasonTemplateText(
-            texts, seasonField(4), "GAMETEXT_F1_HUB_2024_SEASON_SCREEN_NAME")
+        ? rr3CareerSeasonTemplateText(texts, seasonField(4), "")
         : std::string();
     const std::string genericSeasonTitle =
         year.empty() ? name : year + " SEASON";
+    const std::string genericSeasonDescription =
+        "Compete throughout the " + name + " season.";
 
     const std::string cardTitle = genericCareerSeason
         ? genericSeasonTitle
-        : rr3CareerReplaceTemplateYear(titleTemplate, year, name);
+        : rr3CareerReplaceTemplateYear(titleTemplate, year, genericSeasonTitle);
     const std::string cardDescription = genericCareerSeason
-        ? "Compete throughout the " + name + " season."
-        : rr3CareerReplaceTemplateYear(descriptionTemplate, year, name);
+        ? genericSeasonDescription
+        : rr3CareerReplaceTemplateYear(descriptionTemplate, year, genericSeasonDescription);
     const std::string screenName = genericCareerSeason
         ? name
         : rr3CareerReplaceTemplateYear(screenTemplate, year, name);
@@ -4652,8 +4804,9 @@ bool rr3CareerWritePackage(
     // inherited Special Events promotions from custom F1 hubs and stale lock
     // strings from custom Career groups. This must not depend on which editor
     // entry point happened to save the package.
+    if (!rr3CareerSanitizeCustomHubPromotions(career, nullptr, why))
+        return false;
     for (auto& group : career.superGroups) {
-        rr3CareerRepairCustomHubPromotions(group.groups, nullptr);
         // Custom selectable nodes must never retain donor season lock text.
         // Walk every category rather than relying on the category kind: a
         // copied custom Career node can be moved or nested without changing
@@ -4665,6 +4818,10 @@ bool rr3CareerWritePackage(
     if (rebuilt.empty() ||
         !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verify, why))
         return false;
+    if (rr3CareerHasCustomHubPromotions(verify, nullptr)) {
+        why = "The rebuilt events.dat still contains inherited promotion data in a custom season hub.";
+        return false;
+    }
     std::function<bool(const nfsnl::Rr3GroupNode&)> validateHubNodes =
         [&](const nfsnl::Rr3GroupNode& node) -> bool {
             if (node.type == 2) {
@@ -5429,6 +5586,15 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 ensureHeaderText(4, 2);
             }
 
+            const auto hasUsableCardArtwork = [](const Rr3CareerHubCard& item) {
+                std::string image = item.fields[0];
+                std::transform(image.begin(), image.end(), image.begin(),
+                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                return !image.empty() &&
+                    image.find("EXHIBITION") == std::string::npos &&
+                    image.find("SPECIAL_EVENTS") == std::string::npos;
+            };
+
             Rr3CareerHubCard categoryCardTemplate;
             bool hasCategoryCardTemplate = false;
             bool hasExactTemplateCard = false;
@@ -5453,7 +5619,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                                 const auto found = std::find_if(
                                     candidateHub.cards.begin(), candidateHub.cards.end(),
                                     [&](const Rr3CareerHubCard& item) {
-                                        return item.seriesId == cardTemplateSeriesId;
+                                        return item.seriesId == cardTemplateSeriesId &&
+                                            hasUsableCardArtwork(item);
                                     });
                                 if (found != candidateHub.cards.end()) {
                                     categoryCardTemplate = *found;
@@ -5464,14 +5631,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                                 if (!hasFallbackCardTemplate) {
                                     const auto artCard = std::find_if(
                                         candidateHub.cards.begin(), candidateHub.cards.end(),
-                                        [](const Rr3CareerHubCard& item) {
-                                            std::string image = item.fields[0];
-                                            std::transform(image.begin(), image.end(), image.begin(),
-                                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-                                            return !image.empty() &&
-                                                image.find("EXHIBITION") == std::string::npos &&
-                                                image.find("SPECIAL_EVENTS") == std::string::npos;
-                                        });
+                                        hasUsableCardArtwork);
                                     if (artCard != candidateHub.cards.end()) {
                                         fallbackCardTemplate = *artCard;
                                         hasFallbackCardTemplate = true;
@@ -5520,7 +5680,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                         [&](const Rr3CareerHubCard& item) {
                             return item.seriesId == *idIt;
                         });
-                    if (existingCard != hub.cards.end()) {
+                    if (existingCard != hub.cards.end() && hasUsableCardArtwork(*existingCard)) {
                         categoryCardTemplate = *existingCard;
                         hasCategoryCardTemplate = true;
                         break;
@@ -5529,9 +5689,13 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             }
             // A hub may have no card record in the selected group. Use its
             // last local card only as a final fallback.
-            if (!hasCategoryCardTemplate && !hub.cards.empty()) {
-                categoryCardTemplate = hub.cards.back();
-                hasCategoryCardTemplate = true;
+            if (!hasCategoryCardTemplate) {
+                for (auto it = hub.cards.rbegin(); it != hub.cards.rend(); ++it) {
+                    if (!hasUsableCardArtwork(*it)) continue;
+                    categoryCardTemplate = *it;
+                    hasCategoryCardTemplate = true;
+                    break;
+                }
             }
 
             if (replaceHubContent == JNI_TRUE) {
@@ -5579,7 +5743,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
             // leaves an older blank card visible beside the newly-added one.
             if (replaceHubContent != JNI_TRUE && hasCategoryCardTemplate) {
                 for (auto& existingCard : hub.cards) {
-                    if (!existingCard.fields[0].empty()) continue;
+                    if (hasUsableCardArtwork(existingCard)) continue;
                     const Rr3CareerHubCard previous = existingCard;
                     existingCard = categoryCardTemplate;
                     existingCard.seriesId = previous.seriesId;
@@ -5617,7 +5781,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                     created = categoryCardTemplate;
                 else if (!hub.cards.empty())
                     created = hub.cards.back();
-                if (created.fields[0].empty()) {
+                if (!hasUsableCardArtwork(created)) {
                     return toJava(env, errorJson(
                         "No usable series-card artwork template could be found. "
                         "The series was not linked, so a blank card was not written."));
@@ -5626,7 +5790,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 hub.cards.push_back(std::move(created));
                 card = std::prev(hub.cards.end());
                 hubChanged = true;
-            } else if (card->fields[0].empty() && hasCategoryCardTemplate) {
+            } else if (!hasUsableCardArtwork(*card) && hasCategoryCardTemplate) {
                 // Repair blank cards left by earlier builds while preserving the
                 // destination series ID and all of its own localized title text.
                 const int32_t destinationSeriesId = card->seriesId;
@@ -5634,7 +5798,7 @@ Java_com_sf12_rr3tool_NativeBridge_nativeLinkRr3CareerSeriesMenuPackage(
                 card->seriesId = destinationSeriesId;
                 hubChanged = true;
             }
-            if (card->fields[0].empty()) {
+            if (!hasUsableCardArtwork(*card)) {
                 return toJava(env, errorJson(
                     "The existing series card has no artwork and no valid donor was found. "
                     "No blank card was saved."));
@@ -6002,10 +6166,16 @@ Java_com_sf12_rr3tool_NativeBridge_nativeEditRr3CareerEventPackage(
                 std::to_string(eventType) + " as its format template.";
         }
 
+        if (!rr3CareerSanitizeCustomHubPromotions(career, nullptr, why))
+            return toJava(env, errorJson(why.empty()
+                ? "Could not remove inherited promotions from custom season hubs." : why));
         const nfsnl::Bytes rebuilt = nfsnl::rr3CareerWrite(career);
         nfsnl::Rr3Career verified;
         if (rebuilt.empty() || !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verified, why))
             return toJava(env, errorJson("The updated career database failed its read-back check: " + why));
+        if (rr3CareerHasCustomHubPromotions(verified, nullptr))
+            return toJava(env, errorJson(
+                "The updated career still contains inherited promotion data in a custom season hub."));
         const auto verifiedTier = std::find_if(verified.tiers.begin(), verified.tiers.end(),
             [&](const nfsnl::Rr3Tier& item) {
                 return item.id() == tierId && item.seriesId() == seriesId;
