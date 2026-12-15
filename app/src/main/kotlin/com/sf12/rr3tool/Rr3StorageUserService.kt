@@ -40,7 +40,9 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         val pipe = ParcelFileDescriptor.createPipe()
         Thread({
             ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
-                depot.walkTopDown().filter { it.isFile }.forEach { file ->
+                depot.walkTopDown()
+                    .onEnter { directory -> directory == depot || !directory.name.equals(".rr3tool", ignoreCase = true) }
+                    .filter { it.isFile }.forEach { file ->
                     // Include length with each path so the Android index can
                     // show byte sizes without opening every asset.
                     val record = file.length().toString() + "\t" + file.canonicalPath + "\n"
@@ -121,18 +123,32 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
         return deleted
     }
 
-    override fun writeFile(depotPath: String, relativePath: String, input: ParcelFileDescriptor) {
+    override fun writeFile(depotPath: String, relativePath: String, input: ParcelFileDescriptor, createOnly: Boolean) {
         if (relativePath.isBlank() || relativePath.startsWith("/") ||
             relativePath.split('/').any { it.isBlank() || it == "." || it == ".." }) {
             throw SecurityException("Invalid RR3 depot-relative file path.")
         }
         val depot = validateDepot(depotPath)
-        val target = File(depot, relativePath).canonicalFile
         val prefix = depot.path.trimEnd(File.separatorChar) + File.separator
-        if (!target.path.startsWith(prefix) || !target.isFile) {
-            throw SecurityException("The requested RR3 registry file does not exist inside the depot.")
+        val target = File(depot, relativePath).canonicalFile
+        if (!target.path.startsWith(prefix)) {
+            throw SecurityException("The requested RR3 file is outside the selected depot.")
         }
-        val temporary = File(target.parentFile, target.name + ".rr3tool.tmp")
+        val parent = target.parentFile?.canonicalFile
+            ?: throw SecurityException("The requested RR3 file has no parent directory.")
+        if (parent.path != depot.path && !parent.path.startsWith(prefix)) {
+            throw SecurityException("The requested RR3 parent directory is outside the selected depot.")
+        }
+        if (!parent.isDirectory && !parent.mkdirs()) {
+            throw IllegalStateException("Could not create the depot directory for " + relativePath + ".")
+        }
+        if (target.exists() && !target.isFile) {
+            throw IllegalStateException("A directory already exists at the requested file path.")
+        }
+        if (createOnly && target.exists()) {
+            throw IllegalStateException("An unindexed file already exists at the requested path.")
+        }
+        val temporary = File(parent, ".${target.name}.rr3tool-${System.nanoTime()}.tmp")
         try {
             ParcelFileDescriptor.AutoCloseInputStream(input).use { source ->
                 FileOutputStream(temporary, false).use { destination ->
@@ -140,14 +156,45 @@ class Rr3StorageUserService : IRr3StorageService.Stub() {
                     destination.fd.sync()
                 }
             }
-            FileInputStream(temporary).use { source ->
-                FileOutputStream(target, false).use { destination ->
-                    source.copyTo(destination, 256 * 1024)
-                    destination.fd.sync()
+            try {
+                if (createOnly) {
+                    java.nio.file.Files.move(
+                        temporary.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                    )
+                } else {
+                    java.nio.file.Files.move(
+                        temporary.toPath(), target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                    )
                 }
+            } catch (error: java.nio.file.AtomicMoveNotSupportedException) {
+                throw IllegalStateException(
+                    "This depot filesystem does not support atomic file replacement. " +
+                        "The existing RR3 file was left untouched.",
+                    error
+                )
             }
         } finally {
             temporary.delete()
+        }
+    }
+
+    override fun deleteFile(depotPath: String, relativePath: String) {
+        if (relativePath.isBlank() || relativePath.startsWith("/") ||
+            relativePath.split('/').any { it.isBlank() || it == "." || it == ".." }) {
+            throw SecurityException("Invalid RR3 depot-relative file path.")
+        }
+        val depot = validateDepot(depotPath)
+        val target = File(depot, relativePath).canonicalFile
+        val prefix = depot.path.trimEnd(File.separatorChar) + File.separator
+        if (!target.path.startsWith(prefix)) {
+            throw SecurityException("The requested RR3 file is outside the selected depot.")
+        }
+        if (!target.exists()) return
+        if (!target.isFile || !target.delete()) {
+            throw IllegalStateException("Could not remove the newly created depot file: " + relativePath + ".")
         }
     }
     override fun destroy() {

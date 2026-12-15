@@ -27,7 +27,7 @@ set(MONKEY_TOOL_CORE_SOURCES
     "${MT_SRC}/nfsnl_core.cpp"
     "${MT_SRC}/nfsnl_image.cpp"
     "${MT_SRC}/nfsnl_model.cpp"
-    "${MT_SRC}/nfsnl_m3g.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/rr3_m3g.cpp"
     "${MT_SRC}/nfsnl_render.cpp"
     "${MT_SRC}/nfsnl_audio.cpp"
     "${MT_SRC}/nfsnl_text.cpp"
