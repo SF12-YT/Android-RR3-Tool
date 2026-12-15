@@ -3634,6 +3634,11 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
     };
     std::vector<nfsnl::Rr3Tier> templateTiers;
     std::string templateEventsPath;
+    // Snapshot the source series before the builder runs. A create operation
+    // must append exactly one new series; it must never reuse an existing ID.
+    std::map<int32_t, std::pair<std::string, std::string>> originalSeriesKeys;
+    int32_t originalMaxSeriesId = -1;
+    size_t originalSeriesCount = 0;
 
     try {
         if (job.seriesId < 0) {
@@ -3663,6 +3668,18 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
                 return toJava(env, errorJson(
                     "The English text table (text_en.txt) and gametext.txt must both be indexed. "
                     "Re-index the RR3 depot before creating a series so its title and description do not appear as raw keys."));
+            originalSeriesCount = career.series.size();
+            for (const auto& series : career.series) {
+                originalMaxSeriesId = std::max(originalMaxSeriesId, series.id());
+                if (!originalSeriesKeys.emplace(
+                        series.id(), std::make_pair(series.titleKey(), series.descKey())).second) {
+                    return toJava(env, errorJson(
+                        "The source career file contains duplicate series IDs; refusing to create a series."));
+                }
+            }
+            if (originalMaxSeriesId == std::numeric_limits<int32_t>::max())
+                return toJava(env, errorJson(
+                    "The highest series ID is already at the numeric limit; no new ID can be allocated."));
             bool templateFound = false;
             for (const auto& series : career.series)
                 if (series.id() == job.templateId) templateFound = true;
@@ -3733,6 +3750,51 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             std::string why;
             if (!nfsnl::rr3CareerRead(generatedPlain.data(), generatedPlain.size(), generatedCareer, why))
                 return toJava(env, errorJson("The generated career events.dat could not be parsed: " + why));
+
+            // The upstream builder is expected to allocate max(series ID) + 1
+            // and append one record. Verify this before any package is written.
+            auto verifyNewSeriesAppend = [&](const nfsnl::Rr3Career& candidate,
+                                             std::string& validationError) -> bool {
+                if (madeId != originalMaxSeriesId + 1) {
+                    validationError = "Series creation returned ID " + std::to_string(madeId) +
+                        ", but the next unused ID is " + std::to_string(originalMaxSeriesId + 1) +
+                        ". Existing series were not accepted as a creation target.";
+                    return false;
+                }
+                if (candidate.series.size() != originalSeriesCount + 1) {
+                    validationError = "Series creation did not append exactly one record " +
+                        "(expected " + std::to_string(originalSeriesCount + 1) +
+                        ", found " + std::to_string(candidate.series.size()) + ").";
+                    return false;
+                }
+                size_t newIdCount = 0;
+                std::map<int32_t, const nfsnl::Rr3Series*> byId;
+                for (const auto& series : candidate.series) {
+                    if (!byId.emplace(series.id(), &series).second) {
+                        validationError = "The generated career file contains duplicate series IDs.";
+                        return false;
+                    }
+                    if (series.id() == madeId) ++newIdCount;
+                }
+                if (newIdCount != 1) {
+                    validationError = "The newly created series ID is missing or duplicated in the generated career file.";
+                    return false;
+                }
+                for (const auto& original : originalSeriesKeys) {
+                    auto found = byId.find(original.first);
+                    if (found == byId.end() ||
+                        found->second->titleKey() != original.second.first ||
+                        found->second->descKey() != original.second.second) {
+                        validationError = "Creating the new series changed or removed existing series " +
+                            std::to_string(original.first) + ". The package was rejected.";
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (!verifyNewSeriesAppend(generatedCareer, why))
+                return toJava(env, errorJson(why));
+
             // rr3SeriesBuild adds new series to its default Amateur menu page.
             // This workflow links the new series to a chosen season separately,
             // so remove the default page references before the explicit link.
@@ -3791,6 +3853,8 @@ Java_com_sf12_rr3tool_NativeBridge_nativeBuildRr3SeriesPackage(
             nfsnl::Rr3Career verified;
             if (rebuilt.empty() || !nfsnl::rr3CareerRead(rebuilt.data(), rebuilt.size(), verified, why))
                 return toJava(env, errorJson("The tier-corrected career file failed read-back verification: " + why));
+            if (!verifyNewSeriesAppend(verified, why))
+                return toJava(env, errorJson("The final serialized career file failed series integrity verification: " + why));
             if (rr3CareerHasCustomHubPromotions(verified, nullptr))
                 return toJava(env, errorJson(
                     "The generated career still contains inherited promotion data in a custom season hub."));
